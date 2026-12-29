@@ -1,0 +1,25 @@
+# Outils portables et bibliotheques : setup.cmd les retelecharge
+tools/
+deps/*
+# SDK Epic : seule la version chiffree est publiee (voir dev/epic_sdk.ps1)
+!deps/epic_sdk.bin
+
+# Produits de la compilation, jeu et sauvegardes (toutes les copies de dist)
+build/
+.temp/
+dist*/
+out/
+*.exe
+*.dll
+*.old
+
+# Archives locales : certaines contiennent les identifiants Epic
+archives/
+*.zip
+
+# Identifiants Epic : ne jamais publier
+eos_config_local*
+epic*.txt
+eos.ini
+# Etat local de la compilation
+dev/ETAT.txt

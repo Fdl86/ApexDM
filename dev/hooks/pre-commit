@@ -1,0 +1,3 @@
+#!/bin/sh
+# Refuse un commit qui contiendrait un identifiant Epic
+exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File dev/check_secrets.ps1

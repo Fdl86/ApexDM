@@ -1,0 +1,864 @@
+#pragma once
+
+#include "raylib.h"
+#include <cmath>
+#include <cstdint>
+
+namespace game {
+
+inline constexpr const char* kGameTitle   = "APEX DEATHMATCH";
+inline constexpr const char* kGameVersion = "3.7.0"; // First three numbers: GitHub adds the fourth one
+
+// Online and LAN play are kept in the code but stay unreachable from the menu until new Epic identifiers are supplied
+inline constexpr bool kMultiplayerEnabled = true;
+
+// ============================================================================
+// Core Enums
+// ============================================================================
+
+enum class SpeedUnit : int {
+    KMH = 0,
+    MPH = 1
+};
+
+enum class AIDifficulty : int {
+    Easy   = 0,
+    Normal = 1,
+    Hard   = 2
+};
+
+enum class CameraMode : int {
+    Chase      = 0,
+    ChaseClose = 1,
+    Cockpit    = 2
+};
+
+inline constexpr int kCameraModeCount = 3;
+
+enum class VisualQuality : int {
+    Standard  = 0, // Classic lightweight arcade sky & reflections
+    Realistic = 1  // Enriched atmospheric sky, multi-layer clouds & Fresnel reflections
+};
+
+inline constexpr int kVisualQualityCount = 2;
+
+enum class AntiAliasing : int {
+    MSAA = 0, // Multisample 4x rendered to a multisampled scene buffer, resolved before post-processing
+    FXAA = 1, // Luma-based FXAA pass inside post-processing
+    Off  = 2  // No anti-aliasing
+};
+
+inline constexpr int kAntiAliasingCount = 3;
+
+enum class MusicMode : int {
+    Auto    = 0, // Selection automatique selon le mode / circuit / heure
+    Shuffle = 1, // Lecture aleatoire parmi les 40 pistes
+    Loop    = 2, // Boucle sur la piste courante
+    Manual  = 3  // Piste choisie manuellement (01..40)
+};
+
+inline constexpr int kMusicModeCount  = 4;
+inline constexpr int kMusicTrackCount = 43;
+
+enum class MusicCategory : int {
+    MenuLobby       = 0, // 6 pistes (0..5)  : OutRun / Synthwave chaleureux
+    ArcadeFm        = 1, // 12 pistes (6..17): FM Synth arcade energique
+    NightUrban      = 2, // 8 pistes (18..25): Synthwave nocturne / Dreamwave
+    Percussive      = 3, // 8 pistes (26..33): Electro-percussif sec et nerveux
+    DarkSynth       = 4, // 6 pistes (34..39): Dark-Synth / Phonk leger
+    DeathmatchCyber = 5  // 3 pistes (40..42): Dark-Synth / Industrial Cyberpunk (136..144 BPM)
+};
+
+inline constexpr int kMusicCategoryCount = 6;
+
+// Deathmatch Cyberpunk enums
+enum class DmWinFormat : int {
+    TimeOnly     = 0,
+    KillsOnly    = 1,
+    TimeAndKills = 2
+};
+
+inline constexpr int kDmWinFormatCount = 3;
+
+enum class DmAmbiance : int {
+    CyberNight = 0,
+    NeonRain   = 1,
+    Dusk       = 2,
+    Sunny      = 3
+};
+
+inline constexpr int kDmAmbianceCount = 4;
+
+enum class DmCity : int {
+    Neon     = 0,
+    Miami    = 1, // Flat, sunny, beach, canals and Art deco
+    HongKong = 2, // Hills, narrow streets, neon signs and container port
+    TestGrid = 3  // Straight and flat, for the automatic tests only
+};
+
+inline constexpr int kDmCityCount = 3; // Offered to the player
+
+inline DmAmbiance DmCityAmbiance(DmCity c) {
+    return c == DmCity::Miami ? DmAmbiance::Sunny : (c == DmCity::HongKong ? DmAmbiance::NeonRain : DmAmbiance::CyberNight);
+}
+
+inline const char* DmCityLabel(DmCity c) {
+    return c == DmCity::Miami ? "MIAMI" : (c == DmCity::HongKong ? "HONG KONG" : "NEON CITY");
+}
+
+// Graphics level: a shortcut that sets the five heavy options below at once
+enum class GraphicsLevel : int { Low = 0, Medium, High, Ultra, Custom };
+inline constexpr int kGraphicsLevelCount = 4; // Custom is only a result
+
+struct GraphicsPreset {
+    const char*   name;
+    VisualQuality visualQuality;
+    int           reflections; // 0 off, 1 light (close buildings, quarter definition), 2 full
+    int           shadows;     // 0 off (dark disc under the cars), 1 light, 2 full
+    int           cityDetail;  // 0..3: distance where the buildings become simpler
+    int           renderScale; // % of the definition of the screen
+};
+
+inline constexpr GraphicsPreset kGraphicsPresets[kGraphicsLevelCount] = {
+    { "BAS",    VisualQuality::Standard,  0, 0, 0, 75 },
+    { "MOYEN",  VisualQuality::Realistic, 1, 1, 1, 85 },
+    { "ELEVE",  VisualQuality::Realistic, 1, 2, 2, 100 },
+    { "ULTRA",  VisualQuality::Realistic, 2, 2, 3, 100 }
+};
+
+struct GraphicsParams {
+    float lodDist[4]       = { 70.0f, 120.0f, 200.0f, 340.0f };  // Simplified buildings beyond this distance (m)
+    float viewDist[4]      = { 480.0f, 640.0f, 900.0f, 900.0f };
+    float lodDistRefl      = 130.0f;
+    float reflDist[3]      = { 0.0f, 190.0f, 460.0f };
+    int   farShadowPeriod  = 4;     // Far shadows drawn one frame out of four
+    float farShadowJump    = 25.0f; // ...unless the camera jumps by more than this (m)
+    int   scaleMin         = 50, scaleStep = 5;
+    float autoLowerSec     = 0.6f;  // Automatic definition: too slow for this long, one step down
+    float autoRaiseSec     = 5.0f;  // Comfortable for this long, one step up
+};
+
+enum class DmArchetype : int {
+    Interceptor   = 0, // Ultra-rapide, agile, fragile
+    ArmoredMuscle = 1, // Equilibree, drift lourd, polyvalente
+    Juggernaut    = 2  // Tank blinde, ecrase tout au contact
+};
+
+inline constexpr int kDmArchetypeCount = 3;
+
+enum class DmWeaponKind : uint8_t {
+    None           = 0,
+    Rockets        = 1,
+    HomingMissiles = 2,
+    Mines          = 3,
+    Emp            = 4,
+    NitroRam       = 5,
+    SuperOrbital   = 6
+};
+
+inline constexpr int kDmWeaponKindCount = 7;
+
+enum class AppState : int {
+    Menu = 0,
+    DeathmatchMenu,
+    MultiplayerMenu,
+    ServerBrowser,
+    Lobby,
+    Racing,
+    Paused,
+    Results
+};
+
+// ============================================================================
+// Centralized Tunable Gameplay Parameters (no hidden magic numbers)
+// ============================================================================
+
+struct PhysicsParams {
+    float fixedDt    = 1.0f / 120.0f; // 120 Hz fixed physics step
+    float maxFrameDt = 0.05f;
+};
+
+// Continuous audio layers (rain and wet asphalt)
+struct WeatherParams {
+    float rainAmbientGain = 0.13f;
+    float wetTireRollGain = 0.17f;
+};
+
+struct DayNightParams {
+    float duskHour             = 17.95f;  // Hours on the 24 h clock used by the sky shader
+    float nightHour            = 22.8f;
+    float streetLightRange     = 44.0f;   // Lamp pool radius (m)
+    float headlightRoadRange   = 165.0f;  // Player headlights: reach (m) and exponential falloff
+    float headlightSpillRange  = 150.0f;
+    float headlightRoadDecay   = 0.0175f;
+    float headlightSpillDecay  = 0.0215f;
+};
+
+struct SkyCelestialParams {
+    float skyDomeRadius      = 2800.0f;
+    float farClipPlane       = 3800.0f;
+    float sunDiscOuterCos    = 0.9972f;
+    float sunDiscInnerCos    = 0.9988f;
+    float sunDiscIntensity   = 1.75f;
+    float sunCoronaIntensity = 0.72f;
+    float moonPhase          = 0.78f;   // 0.5 = half, 1.0 = full
+    float moonDiscOuterCos   = 0.9976f;
+    float moonDiscInnerCos   = 0.9989f;
+    float moonDiscIntensity  = 1.48f;
+    float moonEarthshine     = 0.16f;
+    float moonHaloIntensity  = 0.26f;
+    float starPoleY          = 0.72f;
+    float starPoleZ          = 0.69f;
+    float starPhaseOffsetRad = 0.45f;
+    float starBrightness     = 1.35f;
+    float milkyWayStrength   = 0.13f;
+    float cloudOcclStrength  = 0.92f;
+};
+
+// Optional stylized rendering: Cel-Shading, ink outlines, halftone, micro-relief & post-processing
+struct CelShadingParams {
+    float bandMid           = 0.08f;   // N.L threshold: cool shadow band -> mid tone
+    float bandLight         = 0.46f;   // N.L threshold: mid tone -> warm light band
+    float bandSoftness      = 0.045f;  // Anti-aliased band edge width
+    float shadowStrength    = 0.92f;   // Cool shadow band brightness
+    float midStrength       = 0.96f;   // Mid tone band brightness
+    float lightStrength     = 1.04f;   // Warm light band brightness
+    float rimPower          = 3.0f;    // Rim-light falloff pow(1 - N.V, 3)
+    float rimStrength       = 0.90f;   // Dynamic sky / lamp / headlight rim intensity
+    float specEdge          = 0.93f;   // Crisp bodywork specular smoothstep start
+    float specStrength      = 0.85f;   // Crisp specular highlight strength
+    float halftoneScale     = 7.5f;    // Screen-space halftone cell size (px)
+    float halftoneStrength  = 0.42f;   // Darkness of halftone dots / hatching in shadow zones
+    float halftoneFadeDist  = 150.0f;  // Distance where halftone pattern fades out (m)
+    float inkThickness      = 0.040f;  // Base inverted-hull outline thickness (m)
+    float inkDistRef        = 14.0f;   // Distance where ink thickness scale = 1.0 (m)
+    float inkMinScale       = 0.45f;   // Min thickness scale (close camera)
+    float inkMaxScale       = 2.20f;   // Max thickness scale (far)
+    float inkFadeStart      = 70.0f;   // Outline starts fading with distance (m)
+    float inkFadeEnd        = 230.0f;  // Outline fully faded (m)
+    float inkAlpha          = 0.92f;   // Anthracite outline opacity
+    unsigned char inkR      = 30;      // Anthracite ink color
+    unsigned char inkG      = 32;
+    unsigned char inkB      = 40;
+};
+
+struct PostFxParams {
+    float bloomThreshold    = 0.86f;   // Bright pass threshold on scene output luminance
+    float bloomKnee         = 0.18f;   // Soft knee width
+    float bloomIntensity    = 0.28f;   // Subtle additive bloom strength
+    int   bloomDivisor      = 4;       // Bloom buffer downscale factor
+    int   msaaSamples       = 4;       // MSAA sample count for the multisampled scene buffer
+    float exposure          = 1.00f;   // Post-process gain (ACES already applied once in kArcadeFS)
+    float saturation        = 1.00f;   // Base color grading saturation (neutral)
+    float vignetteBase      = 0.10f;   // Constant subtle vignette
+    float vignetteBoost     = 0.16f;   // Extra vignette at high speed / slipstream
+    float chromaBase        = 0.15f;   // Base chromatic aberration (px)
+    float chromaBoost       = 1.15f;   // Extra chromatic aberration at high speed / slipstream
+    float speedFxStart      = 0.72f;   // Speed fraction where vignette/CA boost starts
+};
+
+struct MusicParams {
+    float crossfadeSec     = 2.0f;  // Equal-power crossfade between tracks (s)
+    float masterHeadroom   = 0.44f; // Mix headroom so music blends with engine & SFX
+    float menuVolumeScale  = 0.95f;
+    float pauseVolumeScale = 0.52f;
+    float toastDurationSec = 3.4f;  // Track title toast duration (s)
+};
+
+// Control sensitivity, deadzone & default keys
+// Codes: 1..511 = keyboard key, 1000 + n = mouse button, 2000 + n = gamepad button (triggers included), 0 = nothing
+inline constexpr int kMouseCode = 1000;
+inline constexpr int kPadCode   = 2000;
+
+enum class GameAction : int {
+    Throttle = 0, Brake, SteerLeft, SteerRight, Handbrake, Nitro, FirePrimary, FireSecondary, Flares, Camera, LookBack, Reset, NextTrack, Pause, Count
+};
+inline constexpr int kActionCount = static_cast<int>(GameAction::Count);
+
+struct ControlBinding {
+    int key[2] = { 0, 0 }; // Keyboard or mouse, two possibilities
+    int pad    = 0;        // Gamepad; the left stick always steers
+    int& Slot(int column)       { return column < 2 ? key[column] : pad; }
+    int  Slot(int column) const { return column < 2 ? key[column] : pad; }
+};
+
+struct ActionSpec {
+    const char*    id;    // Name in config.ini
+    const char*    label;
+    ControlBinding def;
+};
+
+inline const ActionSpec kActions[kActionCount] = {
+    { "throttle",  "Accelerer",              { { KEY_UP,    KEY_W }, kPadCode + GAMEPAD_BUTTON_RIGHT_TRIGGER_2 } },
+    { "brake",     "Freiner / reculer",      { { KEY_DOWN,  KEY_S }, kPadCode + GAMEPAD_BUTTON_LEFT_TRIGGER_2 } },
+    { "left",      "Tourner a gauche",       { { KEY_LEFT,  KEY_A }, kPadCode + GAMEPAD_BUTTON_LEFT_FACE_LEFT } },
+    { "right",     "Tourner a droite",       { { KEY_RIGHT, KEY_D }, kPadCode + GAMEPAD_BUTTON_LEFT_FACE_RIGHT } },
+    { "handbrake", "Frein a main",           { { KEY_SPACE, 0 },     kPadCode + GAMEPAD_BUTTON_RIGHT_FACE_LEFT } },
+    { "nitro",     "Nitro",                  { { KEY_LEFT_SHIFT, 0 }, kPadCode + GAMEPAD_BUTTON_RIGHT_FACE_DOWN } },
+    { "fire1",     "Gatling",                { { kMouseCode + MOUSE_BUTTON_LEFT, KEY_LEFT_CONTROL }, kPadCode + GAMEPAD_BUTTON_RIGHT_TRIGGER_1 } },
+    { "fire2",     "Arme speciale",          { { kMouseCode + MOUSE_BUTTON_RIGHT, KEY_E }, kPadCode + GAMEPAD_BUTTON_LEFT_TRIGGER_1 } },
+    { "flares",    "Leurres",                { { KEY_F, 0 },         kPadCode + GAMEPAD_BUTTON_RIGHT_FACE_RIGHT } },
+    { "camera",    "Changer de camera",      { { KEY_C, 0 },         kPadCode + GAMEPAD_BUTTON_RIGHT_FACE_UP } },
+    { "lookback",  "Regarder derriere",      { { KEY_V, 0 },         kPadCode + GAMEPAD_BUTTON_LEFT_THUMB } },
+    { "reset",     "Replacer la voiture",    { { KEY_R, 0 },         kPadCode + GAMEPAD_BUTTON_MIDDLE_LEFT } },
+    { "nexttrack", "Musique suivante",       { { KEY_N, 0 },         0 } },
+    { "pause",     "Pause",                  { { KEY_P, 0 },         kPadCode + GAMEPAD_BUTTON_MIDDLE_RIGHT } }
+};
+
+struct ControlParams {
+    float kbSteerSensMin  = 0.60f;
+    float kbSteerSensMax  = 1.50f;
+    float kbSteerSensStep = 0.10f;
+    float gpSteerSensMin  = 0.60f;
+    float gpSteerSensMax  = 1.50f;
+    float gpSteerSensStep = 0.10f;
+    float gpDeadzoneMin   = 0.08f;
+    float gpDeadzoneMax   = 0.28f;
+    float gpDeadzoneStep  = 0.02f;
+
+};
+
+struct ProximityRadarParams {
+    float detectRangeM = 14.0f; // Cars closer than this light up a directional sector
+    float dangerRangeM = 7.0f;  // Red instead of yellow below this distance
+    float radiusPx     = 34.0f;
+};
+
+// Bending, flutter and loss of the detachable car parts
+struct VisualDamageParams {
+    float tier2BendThresh   = 0.28f;
+    float tier3DetachThresh = 0.74f;
+    float maxBendAngleRad   = 0.30f;
+    float vibrationAmpRad   = 0.072f;
+};
+
+// Centralized Deathmatch Cyberpunk parameters (all gameplay constants in one place)
+struct DmArchetypeSpec {
+    const char* name;
+    const char* trait;
+    float maxHp;
+    float topSpeed;      // m/s
+    float accel;         // m/s^2
+    float brakeDecel;    // m/s^2
+    float mass;          // Collision impulse weight
+    float baseRamDmg;    // Base ramming damage
+    float turnRate;      // rad/s
+    float lateralGrip;   // Normal lateral damping
+    float driftGrip;     // Drift lateral damping
+    float statSpeed;     // 0..1 UI bar
+    float statArmor;     // 0..1 UI bar
+    float statRam;       // 0..1 UI bar
+    float statHandling;  // 0..1 UI bar
+};
+
+struct DeathmatchParams {
+    // 3 Carmageddon / Quarantine archetypes
+    DmArchetypeSpec archetypes[kDmArchetypeCount] = {
+        { "INTERCEPTOR",    "Ultra rapide, esquive, fragile",            100.0f, 60.0f, 26.0f, 48.0f, 0.85f, 20.0f, 2.75f, 10.6f, 3.6f, 1.00f, 0.45f, 0.38f, 1.00f },
+        { "MUSCLE BLINDEE", "Equilibree, drift lourd, polyvalente",      150.0f, 54.0f, 24.0f, 44.0f, 1.15f, 35.0f, 2.45f,  9.2f, 2.9f, 0.82f, 0.68f, 0.66f, 0.84f },
+        { "JUGGERNAUT",     "Tank blinde, ecrase tout au contact",       220.0f, 47.0f, 21.0f, 40.0f, 1.60f, 55.0f, 2.15f,  8.4f, 3.2f, 0.62f, 1.00f, 1.00f, 0.66f }
+    };
+
+    // City grid geometry (9x9 blocks, 120m per block including 24m avenue -> 1080m x 1080m)
+    int   gridBlocks           = 9;
+    float blockSize            = 120.0f;
+    float avenueWidth          = 24.0f;
+    float arenaHalfExtent      = 540.0f; // 9 * 120 * 0.5
+    float ringRoadRadius       = 420.0f; // Above the outermost avenue, 1 block inside the arena edge
+    float ringRoadY            = 10.5f;  // Level +1
+    float ringRoadHalfWidth    = 10.5f;
+    float tunnelY              = -7.5f;  // Level -1
+    float tunnelHalfWidth      = 10.0f;
+    float tunnelClearance      = 6.2f;
+    float tunnelFlatHalf       = 205.0f; // Flat tunnel floor spans |coord| <= 205
+    float tunnelTopCoord       = 290.0f; // Access trench reaches street level here
+    float surfaceStepUp        = 1.4f;   // Highest ledge a car may climb onto in one step (m)
+    float rampSlope            = 0.12f;
+    float rampLength           = 85.0f;
+    float spatialCellSize      = 40.0f;
+
+    // Destructible buildings
+    float buildingMedHp        = 100.0f;
+    float buildingTallHp       = 180.0f;
+    float buildingTallThreshH  = 45.0f;
+    float collapseDur          = 3.4f;
+    float collapseCrushStart   = 0.5f;
+    float collapseCrushEnd     = 3.0f;
+    float collapseLandStart    = 1.7f;   // The top of the building reaches the street
+    float collapseCrushPad     = 4.0f;
+    float collapseCrushDmg     = 150.0f;
+    float rubbleHeight         = 2.2f;
+
+    // Explosive props (chain reactions)
+    float propHp               = 25.0f;
+    float propFuseDelay        = 0.15f;
+    float propChainDelay       = 0.22f;
+    float propBlastRadius      = 12.0f;
+    float propBlastCarDmg      = 85.0f;
+    float propBlastBldgDmg     = 120.0f;
+
+    // Civilian traffic & security drones
+    int   civilCount           = 8;
+    float civilSpeedMin        = 18.0f;
+    float civilSpeedMax        = 25.0f;
+    float civilHp              = 35.0f;
+    float civilCrushMinSpeed   = 35.0f;
+    int   droneCount           = 4;
+    float droneHeightY         = 3.5f;
+    float droneSpeed           = 22.0f;
+    float droneHp              = 25.0f;
+    float trafficRespawnSec    = 12.0f;
+    int   trafficKillPts       = 15;
+    float trafficKillHeal      = 10.0f;
+    float trafficKillCoolPct   = 20.0f;
+
+    // Primary weapon: Gatling + Semi-Aimbot
+    float gatlingRateHz        = 14.0f;
+    float gatlingCooldown      = 1.0f / 14.0f;
+    float gatlingCarDmg        = 3.0f;   // Point blank TTK: 2.4 s / 3.5 s / 5.2 s (Interceptor / Muscle / Juggernaut)
+    float gatlingFalloffStart  = 35.0f;  // Full damage up to this distance (m)...
+    float gatlingFarDmgFrac    = 0.50f;  // ...then linear loss down to this share at maximum range
+    float gatlingTrafficDmg    = 6.0f;
+    float gatlingBldgDmg       = 8.0f;
+    float gatlingHeatPerSec    = 18.0f;  // 5.5 s of continuous fire
+    float gatlingCoolPerSec    = 32.0f;
+    float gatlingOverheatLock  = 2.0f;
+    float gatlingRange         = 90.0f;
+    float gatlingConeDeg       = 18.0f;
+    float gatlingConeCos       = 0.9510565f; // cos(18 deg)
+    float gatlingSpreadM       = 0.4f;
+    float bulletHitShake       = 0.17f;  // Camera shake when the player takes a bullet (0..1)
+
+    // Countermeasures: Flares
+    float flaresCooldown       = 9.0f;
+    int   flaresCount          = 8;
+    float flaresLife           = 1.2f;
+    float flaresBreakRadius    = 45.0f;
+
+    // Secondary weapons
+    int   rocketAmmo           = 4;
+    float rocketDirectDmg      = 65.0f;
+    float rocketSplashDmg      = 40.0f;
+    float rocketSplashRadius   = 9.0f;
+    float rocketBldgDmg        = 110.0f;
+    float rocketSpeed          = 135.0f;
+    float rocketCooldown       = 0.4f;
+
+    int   missileAmmo          = 2;
+    float missileDirectDmg     = 85.0f;
+    float missileSplashDmg     = 45.0f;
+    float missileSplashRadius  = 8.0f;
+    float missileBldgDmg       = 80.0f;
+    float missileSpeed         = 105.0f;
+    float missileTurnRate      = 3.4f;
+    float missileLockTime      = 0.85f;
+    float missileLockRange     = 170.0f;
+    float missileLockConeDeg   = 22.0f;      // Bots only: the player locks anything visible on the screen
+    float missileLockConeCos   = 0.9271839f; // cos(22 deg)
+
+    int   mineAmmo             = 3;
+    float mineDirectDmg        = 90.0f;
+    float mineSplashDmg        = 55.0f;
+    float mineSplashRadius     = 7.0f;
+    float mineBldgDmg          = 60.0f;
+    float mineArmDelay         = 0.8f;
+    float mineLife             = 35.0f;
+    float mineTriggerRadius    = 3.8f;
+    int   mineMaxActive        = 16;
+
+    int   empAmmo              = 1;
+    float empDmg               = 20.0f;
+    float empRadius            = 22.0f;
+    float empDuration          = 3.0f;
+    float empSpeedCapFrac      = 0.35f;
+
+    int   nitroRamAmmo         = 1;
+    float nitroRamImpactDmg    = 95.0f;
+    float nitroRamSplashDmg    = 30.0f;
+    float nitroRamSplashRadius = 5.0f;
+    float nitroRamBldgDmg      = 60.0f;
+    float nitroRamDuration     = 3.5f;
+    float nitroRamSpeedMult    = 1.45f;
+    float nitroRamKnockback    = 28.0f;
+
+    int   superOrbitalAmmo     = 1;
+    int   superSalvoCount      = 8;
+    float superDirectDmg       = 120.0f;
+    float superSplashDmg       = 55.0f;
+    float superSplashRadius    = 11.0f;
+    float superBldgDmg         = 180.0f;
+    float superSpeed           = 150.0f;
+    float superSalvoInterval   = 0.08f;
+
+    // Pads & wreck orbs
+    int   weaponPadCount       = 14;
+    float weaponPadCooldown    = 10.0f;
+    int   repairPadCount       = 6;
+    float repairPadCooldown    = 15.0f;
+    float repairPadHealFrac    = 0.60f;
+    float wreckOrbLife         = 12.0f;
+    float wreckOrbHealFrac     = 0.30f;
+
+    // Dynamic city events & Most Wanted
+    float cityEventInterval    = 90.0f;
+    float blackoutDuration     = 25.0f;
+    float orbitalHealFrac      = 0.50f;
+    float orbitalBeamHeight    = 80.0f;
+    int   mostWantedMinKills   = 3;
+    int   mostWantedMinStreak  = 3;
+
+    // Respawn, killcam & Overtime
+    float killcamDuration      = 2.5f;
+    float killcamWreckPhase    = 1.2f;
+    float killcamSlowMoScale   = 0.45f;
+    float respawnDelay         = 3.0f;
+    float spawnInvulnDur       = 2.5f;
+    float minRespawnDist       = 90.0f;
+    float respawnMoveDist      = 130.0f; // Never back to the place of the wreck
+    // HUD
+    float nameplateRange       = 240.0f;
+    float mapRangeSlow         = 95.0f;  // Radar: half-width shown when stopped / at top speed (m)
+    float mapRangeFast         = 340.0f;
+    float mapLevelGap          = 5.0f;   // Up / down triangles beyond this height difference (m)
+    float pickupToastSec       = 2.8f;
+    //
+    float overtimeStartRadius  = 550.0f;
+    float overtimeEndRadius    = 140.0f;
+    float overtimeShrinkDur    = 45.0f;
+    float overtimeDmgPerSec    = 18.0f;
+
+    // Functional damage (when dmFunctionalDamage == true)
+    float funcEngineThresh     = 0.55f;
+    float funcEngineVmaxLoss   = 0.15f;
+    float funcRearThresh       = 0.55f;
+    float funcRearGripLoss     = 0.18f;
+
+    // Crashes, anti-stuck reset & combat AI
+    float wallDmgMinSpeed      = 26.0f;  // Impact speed into a wall that starts to hurt (m/s)
+    float wallDmgScale         = 0.55f;  // HP lost per m/s above that speed
+    float propCrashSpeed       = 14.0f;  // Impact speed that sets off an explosive prop (m/s)
+    float carRadius            = 1.9f;
+    float wallSlideOut         = 9.0f;   // Speed at which a car overlapping a solid slides out of it (m/s)
+    float pinnedResetSec       = 2.6f;   // Pinned against a wall with the throttle on: put back on the road
+    float canalDmg             = 35.0f;  // Falling into a canal
+    float resetCooldown        = 5.0f;
+    float aiCornerSpeed        = 22.0f;  // Bot speed in a 90 degree corner (m/s)
+    float aiWaypointRadius     = 14.0f;
+    float aiBurstOn            = 0.9f;   // Bot gatling burst / pause durations (s)
+    float aiBurstOff           = 0.8f;
+
+    // Nitro: gauge from 0 to 1
+    float nitroStart           = 0.60f;
+    float nitroDrainPerSec     = 0.36f;  // Full gauge: 2.8 s
+    float nitroRegenPerSec     = 0.022f;
+    float nitroMinStart        = 0.06f;
+    float nitroSpeedMult       = 1.24f;
+    float nitroAccelMult       = 1.70f;
+    float nitroKill            = 0.30f;  // Given by a kill
+    // Near misses: the closer and the faster, the more nitro
+    float nearMissMinSpeed     = 24.0f;
+    float nearMissCarGap       = 1.7f;   // Free space between the bodies (m)
+    float nearMissWallGap      = 1.0f;
+    float nearMissCarNitro     = 0.16f;
+    float nearMissWallPerSec   = 0.20f;  // Skimming along a wall, per second
+    float nearMissCooldown     = 0.9f;
+
+    // Pedestrians
+    int   pedCount             = 240;
+    float pedWalkSpeed         = 1.5f;
+    float pedRunSpeed          = 6.2f;
+    float pedFearRadius        = 24.0f;  // A car heading for them from this distance (m)
+    float pedHitMinSpeed       = 6.0f;
+    float pedRespawnSec        = 14.0f;
+    int   ptsPed               = 5;
+    int   skewerMax            = 8;      // Pedestrians on the spikes of one car
+    float skewerMultStep       = 0.25f;  // Points multiplier: +25 % each
+    float skewerShake          = 15.0f;  // Shock that throws them off (m/s)
+
+    // Collapses
+    float collapseFallSpread   = 0.75f;  // Crush zone towards the fall, in heights of the building
+    float collapseNeighbourDmg = 115.0f; // Damage of a falling tower to the buildings it lands on
+    int   collapseChainMax     = 3;
+    float collapseNearTunnel   = 12.0f;
+
+    // Construction cranes and their wrecking balls
+    float craneCableHp         = 30.0f;
+    float craneBallDmg         = 160.0f;
+    float craneBallRadius      = 2.4f;
+    float craneBallBldgDmg     = 120.0f;
+    float craneRepairSec       = 45.0f;
+
+    // Mad tanker
+    float tankerHp             = 90.0f;
+    float tankerSpeed          = 21.0f;
+    float tankerFirstSec       = 50.0f;  // First one, then
+    float tankerPeriodSec      = 100.0f;
+    float tankerLife           = 60.0f;
+    float tankerBlastRadius    = 27.0f;
+    float tankerBlastDmg       = 190.0f;
+    float tankerBlastBldgDmg   = 230.0f;
+    int   ptsTanker            = 60;
+
+    // Scoring & assists
+    int   ptsKill              = 100;
+    int   ptsMostWanted        = 200;
+    int   ptsEnvironmental     = 150;
+    int   ptsRamKill           = 125;
+    int   ptsAssist            = 40;
+    float assistMinDmg         = 15.0f;
+    float assistWindowSec      = 8.0f;
+    int   ptsMultiOrRevenge    = 50;
+    float multiKillWindowSec   = 6.0f;
+    int   ptsSuicide           = -50;
+    int   awardXpBonus         = 50;
+
+    // Juice
+    float hitstopKillSec       = 0.035f;
+    float hitstopCollapseSec   = 0.040f;
+    float shakeMaxDist         = 90.0f;
+};
+
+inline constexpr int kLookSpikes = 0x10000;
+
+struct Settings {
+    SpeedUnit     speedUnit     = SpeedUnit::KMH;
+    AIDifficulty  difficulty    = AIDifficulty::Normal;
+    int           masterVolume  = 75;    // 0..100 (engine & SFX)
+    int           musicVolume   = 40;    // 0..100 (independent from SFX)
+    MusicMode     musicMode     = MusicMode::Auto;
+    int           musicTrackIndex = 0;   // 0..kMusicTrackCount-1
+    bool          muted         = false;
+    bool          fullscreen    = false;
+    CameraMode    cameraMode    = CameraMode::Chase;
+    VisualQuality visualQuality = VisualQuality::Realistic; // Sky & reflections
+    int           reflections   = 2;                        // See GraphicsPreset
+    int           shadows       = 2;
+    int           cityDetail    = 3;
+    int           renderScale   = 100;                      // 50..100 %
+    bool          autoScale     = false;                    // Lowers the definition by itself when the PC struggles
+    bool          celShading    = false;                    // 3-band shading + rim + halftone
+    bool          inkOutlines   = false;                    // Ink outlines (exclusive with Cel-Shading)
+    bool          postProcessing = true;                    // Bloom / ACES / grading / vignette
+    AntiAliasing  antialiasing  = AntiAliasing::FXAA;
+    bool          chaseRearviewMirror = false;              // Rear-view mirror in the chase views (always on in cockpit)
+    bool          proximityRadar      = true;               // Blind-spot radar around the reticle
+    float         kbSteerSensitivity  = 1.0f;
+    float         gpSteerSensitivity  = 1.0f;
+    float         gpStickDeadzone     = 0.16f;
+    ControlBinding binds[kActionCount] = {};                // Filled by the constructor
+    int           playerLook          = 2077;               // Style number of the car: paint and equipment (0..65535)
+    bool          playerSpikes        = true;               // Spiked bumper: impales the pedestrians
+    bool          showBlood           = false;
+    bool          autoUpdate          = true;               // Looks for a newer release when the game starts
+    char          playerName[16]  = "PILOTE";
+    bool          showDriverNames = true;                   // Name plates above the cars
+    bool          showFps         = false;
+    bool          vsync           = true;
+    int           fpsLimit        = 120;                    // 60 / 120 / 144 / 240 / 0 (unlimited)
+    char          lastRoomCode[16] = "";
+    char          lastLanIp[24]    = "127.0.0.1";
+    // Match setup
+    DmWinFormat   dmFormat           = DmWinFormat::TimeAndKills;
+    int           dmTimeLimitSec     = 300;                 // 180 / 300 / 480 s
+    int           dmKillLimit        = 15;                  // 10 / 15 / 25
+    int           dmBotCount         = 10;                  // Total combatants: 6 / 8 / 10 / 12
+    uint32_t      dmCitySeed         = 2077u;               // 1..99999
+    DmAmbiance    dmAmbiance         = DmAmbiance::NeonRain;
+    DmCity        dmCity             = DmCity::Neon;
+    DmArchetype   dmVehicleArchetype = DmArchetype::ArmoredMuscle;
+    bool          dmFunctionalDamage = true;
+    uint32_t      dmMatchSeed        = 0;                   // Not saved: makes every solo match different
+
+    Settings() { for (int i = 0; i < kActionCount; ++i) binds[i] = kActions[i].def; }
+    const ControlBinding& Bind(GameAction a) const { return binds[static_cast<int>(a)]; }
+    // What the others see: the style number, and bit 16 for the spiked bumper
+    int FullLook() const { return (playerLook & 0xFFFF) | (playerSpikes ? kLookSpikes : 0); }
+};
+
+// Multiplayer network tuning
+struct NetParams {
+    int      maxHumanPlayers = 8;
+    float    sendRateHz      = 20.0f;  // Car state broadcast rate
+    float    lobbySyncHz     = 2.0f;   // Lobby roster & settings refresh rate
+    float    peerTimeoutSec  = 8.0f;   // Disconnect a peer silent for longer than this
+    uint16_t lanDefaultPort  = 27055;
+    float    quickChatDuration = 3.5f;
+    float    quickChatCooldown = 0.6f;
+    float    browserRefreshSec      = 4.0f;
+    float    browserScanWindowSec   = 1.25f;
+    float    browserEntryTimeoutSec = 9.0f;
+};
+
+// Global read-only tuning tables
+inline const PhysicsParams        kPhysics{};
+inline const WeatherParams        kWeather{};
+inline const DayNightParams       kDayNight{};
+inline const SkyCelestialParams   kSky{};
+inline const CelShadingParams     kCel{};
+inline const PostFxParams         kPost{};
+inline const MusicParams          kMusic{};
+inline const NetParams            kNet{};
+inline const ControlParams        kControls{};
+inline const ProximityRadarParams kRadar{};
+inline const VisualDamageParams   kVisDmg{};
+inline const DeathmatchParams     kDM{};
+inline const GraphicsParams       kGfx{};
+
+inline void ResetControlsToDefaults(Settings& s) {
+    s.kbSteerSensitivity = 1.0f;
+    s.gpSteerSensitivity = 1.0f;
+    s.gpStickDeadzone    = 0.16f;
+    for (int i = 0; i < kActionCount; ++i) s.binds[i] = kActions[i].def;
+}
+
+// Escape, F11, 1..4 (quick chat) and Print Screen keep their fixed role
+inline bool IsBindable(int column, int code) {
+    if (code == 0) return true;
+    if (column == 2) return code > kPadCode && code <= kPadCode + GAMEPAD_BUTTON_RIGHT_THUMB && code != kPadCode + GAMEPAD_BUTTON_MIDDLE;
+    if (code >= kMouseCode) return code <= kMouseCode + MOUSE_BUTTON_BACK;
+    return code > 0 && code < 512 && code != KEY_ESCAPE && code != KEY_F11 && code != KEY_PRINT_SCREEN
+        && !(code >= KEY_ONE && code <= KEY_FOUR) && !(code >= KEY_KP_1 && code <= KEY_KP_4);
+}
+
+// Gives a key to an action. When another one already used it, the two are exchanged: nothing is ever shared.
+// Returns the other action, or -1
+inline int AssignBinding(Settings& s, int action, int column, int code) {
+    int& slot = s.binds[action].Slot(column);
+    const int old = slot;
+    if (code == old || !IsBindable(column, code)) return -1;
+    int other = -1;
+    if (code != 0) {
+        for (int a = 0; a < kActionCount; ++a) {
+            for (int c = (column == 2 ? 2 : 0); c < (column == 2 ? 3 : 2); ++c) {
+                if (s.binds[a].Slot(c) != code) continue;
+                s.binds[a].Slot(c) = (a == action) ? 0 : old;
+                if (a != action) other = a;
+            }
+        }
+    }
+    slot = code;
+    return other;
+}
+
+inline void ApplyGraphicsLevel(Settings& s, int level) {
+    const GraphicsPreset& p = kGraphicsPresets[level < 0 ? 0 : (level >= kGraphicsLevelCount ? kGraphicsLevelCount - 1 : level)];
+    s.visualQuality = p.visualQuality;
+    s.reflections   = p.reflections;
+    s.shadows       = p.shadows;
+    s.cityDetail    = p.cityDetail;
+    s.renderScale   = p.renderScale;
+}
+
+inline GraphicsLevel GetGraphicsLevel(const Settings& s) {
+    for (int i = 0; i < kGraphicsLevelCount; ++i) {
+        const GraphicsPreset& p = kGraphicsPresets[i];
+        if (s.visualQuality == p.visualQuality && s.reflections == p.reflections && s.shadows == p.shadows && s.cityDetail == p.cityDetail && s.renderScale == p.renderScale)
+            return static_cast<GraphicsLevel>(i);
+    }
+    return GraphicsLevel::Custom;
+}
+
+inline const char* GraphicsLevelLabel(GraphicsLevel l) {
+    return l == GraphicsLevel::Custom ? "PERSONNALISE" : kGraphicsPresets[static_cast<int>(l)].name;
+}
+inline float SpeedToDisplay(float metersPerSec, SpeedUnit unit) {
+    if (unit == SpeedUnit::MPH) return metersPerSec * 2.236936f;
+    return metersPerSec * 3.6f;
+}
+
+inline const char* SpeedUnitLabel(SpeedUnit unit) {
+    return (unit == SpeedUnit::MPH) ? "MPH" : "KM/H";
+}
+
+inline const char* VisualQualityLabel(VisualQuality q) {
+    return (q == VisualQuality::Realistic) ? "REALISTE" : "STANDARD";
+}
+
+inline const char* AntiAliasingLabel(AntiAliasing aa) {
+    switch (aa) {
+        case AntiAliasing::MSAA: return "MSAA";
+        case AntiAliasing::FXAA: return "FXAA";
+        default:                 return "OFF";
+    }
+}
+
+inline const char* FpsLimitLabel(int fps) {
+    switch (fps) {
+        case 60:  return "60 FPS";
+        case 120: return "120 FPS";
+        case 144: return "144 FPS";
+        case 240: return "240 FPS";
+        default:  return "ILLIMITE";
+    }
+}
+
+inline const char* MusicModeLabel(MusicMode m) {
+    switch (m) {
+        case MusicMode::Shuffle: return "ALEATOIRE";
+        case MusicMode::Loop:    return "BOUCLE";
+        case MusicMode::Manual:  return "MANUEL 01..43";
+        default:                 return "AUTO";
+    }
+}
+
+inline const char* MusicCategoryLabel(MusicCategory c) {
+    switch (c) {
+        case MusicCategory::MenuLobby:       return "MENU";
+        case MusicCategory::ArcadeFm:       return "ARCADE FM";
+        case MusicCategory::NightUrban:      return "NUIT & URBAIN";
+        case MusicCategory::Percussive:        return "ELECTRO PERCUSSIF";
+        case MusicCategory::DarkSynth:     return "DARK SYNTH";
+        case MusicCategory::DeathmatchCyber: return "COMBAT CYBERPUNK";
+        default:                             return "OUTRUN";
+    }
+}
+
+inline const char* DmWinFormatLabel(DmWinFormat f) {
+    switch (f) {
+        case DmWinFormat::TimeOnly:  return "TEMPS";
+        case DmWinFormat::KillsOnly: return "KILLS";
+        default:                     return "TEMPS + KILLS";
+    }
+}
+
+inline const char* DmAmbianceLabel(DmAmbiance a) {
+    switch (a) {
+        case DmAmbiance::CyberNight: return "NUIT CYBERPUNK";
+        case DmAmbiance::Dusk:       return "CREPUSCULE";
+        case DmAmbiance::Sunny:      return "PLEIN SOLEIL";
+        default:                     return "PLUIE NEON";
+    }
+}
+
+inline const char* DmArchetypeLabel(DmArchetype a) {
+    int idx = static_cast<int>(a);
+    if (idx < 0 || idx >= kDmArchetypeCount) idx = 1;
+    return kDM.archetypes[idx].name;
+}
+
+inline const char* DmWeaponLabel(DmWeaponKind w) {
+    switch (w) {
+        case DmWeaponKind::Rockets:        return "ROQUETTES";
+        case DmWeaponKind::HomingMissiles: return "MISSILES GUIDES";
+        case DmWeaponKind::Mines:          return "MINES PROX.";
+        case DmWeaponKind::Emp:            return "ONDE EMP";
+        case DmWeaponKind::NitroRam:       return "BELIER NITRO";
+        case DmWeaponKind::SuperOrbital:   return "SALVE ORBITALE";
+        default:                           return "GATLING";
+    }
+}
+
+inline const char* CameraModeLabel(CameraMode m) {
+    switch (m) {
+        case CameraMode::ChaseClose: return "POURSUITE PROCHE";
+        case CameraMode::Cockpit:    return "COCKPIT / NEZ";
+        default:                     return "POURSUITE";
+    }
+}
+
+// Style rule: ink outlines are disabled while Cel-Shading is active
+inline void EnforceStyleRules(Settings& s) {
+    if (s.celShading) s.inkOutlines = false;
+}
+
+} // namespace game

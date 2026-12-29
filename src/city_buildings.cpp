@@ -1,0 +1,1030 @@
+#include "city_buildings.h"
+#include "city_plan.h"
+#include "raymath.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace game {
+
+namespace {
+
+// Wall styles, carried by the vertex alpha and decoded by the facade branch of the lighting shader
+constexpr unsigned char kWallPlain = 255;
+constexpr unsigned char kWallHomes = 204; // Framed windows
+constexpr unsigned char kWallGlass = 153; // Office curtain wall
+constexpr unsigned char kWallShops = 102; // Lit storefronts
+
+constexpr float kStreetFloorH = 5.0f;
+
+// One vertical side of a volume: u runs along t, v goes up, o goes outwards along n
+struct Face {
+    Vector3 base{ 0, 0, 0 }; // Center of the bottom edge
+    Vector3 t{ 1, 0, 0 };    // Always up x n, so that quads keep the same winding
+    Vector3 n{ 0, 0, 1 };
+    float   half = 1.0f;
+
+    Vector3 At(float u, float v, float o) const {
+        return { base.x + t.x * u + n.x * o, base.y + v, base.z + t.z * u + n.z * o };
+    }
+};
+
+struct Volume {
+    float cx, cz, hw, hd, y0, y1;
+};
+
+Face FaceOf(const Volume& v, int f) {
+    if (f == 0) return { { v.cx, v.y0, v.cz + v.hd }, {  1, 0, 0 }, { 0, 0,  1 }, v.hw };
+    if (f == 1) return { { v.cx, v.y0, v.cz - v.hd }, { -1, 0, 0 }, { 0, 0, -1 }, v.hw };
+    if (f == 2) return { { v.cx + v.hw, v.y0, v.cz }, { 0, 0, -1 }, {  1, 0, 0 }, v.hd };
+    return             { { v.cx - v.hw, v.y0, v.cz }, { 0, 0,  1 }, { -1, 0, 0 }, v.hd };
+}
+
+Color Shade(Color c, float k) {
+    auto s = [&](unsigned char v) { return static_cast<unsigned char>(std::clamp(static_cast<float>(v) * k, 0.0f, 255.0f)); };
+    return { s(c.r), s(c.g), s(c.b), c.a };
+}
+
+class BuildingWriter {
+public:
+    BuildingWriter(const CityArena& arena, const CityBuilding& b, int index, ArenaMeshBuilder& body, ArenaMeshBuilder& neon, std::vector<CityScreen>& screens, bool simple)
+        : arena_(arena), b_(b), index_(index), g_(body), n_(neon), screens_(screens), rng_(b.seed | 1u), simple_(simple) {}
+
+    void Build() {
+        static const Color kWalls[8] = {
+            Color{ 104,  72,  62, 255 }, Color{ 126, 118, 108, 255 }, Color{  86,  96, 112, 255 }, Color{ 112,  92,  76, 255 },
+            Color{  66,  74,  92, 255 }, Color{  74, 100, 104, 255 }, Color{ 132, 108,  92, 255 }, Color{  84,  72,  98, 255 }
+        };
+        wall_ = kWalls[RngNext(rng_) % 8u];
+        trim_ = Shade(wall_, 0.62f);
+        neonB_ = (Rng01(rng_) < 0.5f) ? Color{ 255, 70, 60, 255 } : Color{ 240, 248, 255, 255 };
+        uvSeed_ = static_cast<float>(RngNext(rng_) % 400u) * 8.0f;
+        switch (b_.style) {
+            case CityStyle::Deco:         DecoHotel();    return;
+            case CityStyle::Condo:        Condo();        return;
+            case CityStyle::Tenement:     Tenement();     return;
+            case CityStyle::HarbourTower: HarbourTower(); return;
+            case CityStyle::Containers:   Containers();   return;
+            default: break;
+        }
+
+        Podium();
+        const uint32_t pick = RngNext(rng_) % 10u;
+        if (b_.height >= kDM.buildingTallThreshH) {
+            if (pick < 3)      OfficeTower();
+            else if (pick < 5) DecoTower();
+            else if (pick < 7) RoundTower();
+            else if (pick < 8) TwinTowers();
+            else               StackedBlocks();
+        } else {
+            if (pick < 5)      Homes();
+            else if (pick < 7) Workshop();
+            else if (pick < 9) StackedBlocks();
+            else               OfficeTower();
+        }
+        BladeSigns();
+    }
+
+private:
+    const CityArena&         arena_;
+    const CityBuilding&      b_;
+    int                      index_;
+    ArenaMeshBuilder&        g_;
+    ArenaMeshBuilder&        n_;
+    std::vector<CityScreen>& screens_;
+    uint32_t                 rng_;
+    bool                     simple_; // Every random value is still drawn, so that both versions match
+    Color                    wall_{}, trim_{}, neonB_{};
+    float                    uvSeed_ = 0.0f;
+
+    // Box standing on a face, whatever the direction it looks at
+    void BoxOn(ArenaMeshBuilder& mb, const Face& f, float u, float v, float hu, float hv, float o0, float o1) const {
+        const bool lit = &mb == &n_;
+        if (simple_ && !lit && std::min(hu, hv) < 0.30f && std::max(std::min(hu, hv) * 2.0f, o1 - o0) < 0.9f) return;
+        const Vector3 c = f.At(u, v, (o0 + o1) * 0.5f);
+        Vector3 p[8];
+        for (int i = 0; i < 8; ++i) p[i] = f.At(u + ((i & 1) ? hu : -hu), v + ((i & 2) ? hv : -hv), (i & 4) ? o1 : o0);
+        mb.AddQuadOut(p[4], p[5], p[7], p[6], c);
+        if (simple_) { // Only the faces that still cover a few pixels
+            if (o1 - o0 > 0.45f && hv > 0.3f) { mb.AddQuadOut(p[0], p[4], p[6], p[2], c); mb.AddQuadOut(p[1], p[5], p[7], p[3], c); }
+            if (o1 - o0 > 0.45f && !lit)        mb.AddQuadOut(p[2], p[3], p[7], p[6], c);
+            return;
+        }
+        mb.AddQuadOut(p[0], p[1], p[3], p[2], c);
+        mb.AddQuadOut(p[0], p[4], p[6], p[2], c);
+        mb.AddQuadOut(p[1], p[5], p[7], p[3], c);
+        mb.AddQuadOut(p[2], p[3], p[7], p[6], c);
+        mb.AddQuadOut(p[0], p[1], p[5], p[4], c);
+    }
+
+    // Flat luminous rectangle lying on a face
+    void Pane(const Face& f, float u, float v, float hu, float hv, float o, Color c) {
+        n_.SetColor(c);
+        n_.AddQuad(f.At(u - hu, v - hv, o), f.At(u + hu, v - hv, o), f.At(u + hu, v + hv, o), f.At(u - hu, v + hv, o));
+    }
+
+    void WallPanel(const Face& f, float height, float cellW, float cellH, unsigned char style, Color c) {
+        const float cols = std::max(1.0f, std::round(2.0f * f.half / cellW));
+        const float rows = std::max(1.0f, std::round(height / cellH));
+        const float u0 = uvSeed_ + std::floor((f.n.x * 3.0f + f.n.z + 5.0f) * 23.0f), v0 = std::floor(f.base.y);
+        g_.SetColor(Color{ c.r, c.g, c.b, style });
+        const Vector3 p[4] = { f.At(-f.half, 0, 0), f.At(f.half, 0, 0), f.At(f.half, height, 0), f.At(-f.half, height, 0) };
+        const Vector2 t[4] = { { u0, v0 }, { u0 + cols, v0 }, { u0 + cols, v0 + rows }, { u0, v0 + rows } };
+        g_.AddTexturedQuad(p, t, f.n);
+    }
+
+    void Walls(const Volume& v, float cellW, float cellH, unsigned char style, Color c) {
+        for (int f = 0; f < 4; ++f) WallPanel(FaceOf(v, f), v.y1 - v.y0, cellW, cellH, style, c);
+        Cap(v, Shade(trim_, 0.8f));
+    }
+
+    // Roof slab, and the underside when the volume overhangs
+    void Cap(const Volume& v, Color c) {
+        g_.SetColor(Color{ c.r, c.g, c.b, kWallPlain });
+        g_.AddQuad({ v.cx - v.hw, v.y1, v.cz + v.hd }, { v.cx + v.hw, v.y1, v.cz + v.hd }, { v.cx + v.hw, v.y1, v.cz - v.hd }, { v.cx - v.hw, v.y1, v.cz - v.hd });
+        if (v.y0 > kStreetFloorH + 1.0f) {
+            g_.AddQuad({ v.cx - v.hw, v.y0, v.cz - v.hd }, { v.cx + v.hw, v.y0, v.cz - v.hd }, { v.cx + v.hw, v.y0, v.cz + v.hd }, { v.cx - v.hw, v.y0, v.cz + v.hd });
+        }
+    }
+
+    // Continuous ledge around a volume (cornice, balcony line, parapet or neon tube)
+    void Ledge(ArenaMeshBuilder& mb, const Volume& v, float y, float hv, float o0, float o1) const {
+        for (int f = 0; f < 4; ++f) {
+            Face fc = FaceOf(v, f);
+            fc.base.y = 0.0f;
+            BoxOn(mb, fc, 0.0f, y, fc.half + (f < 2 ? o1 : 0.0f), hv, o0, o1);
+        }
+    }
+
+    void Parapet(const Volume& v) {
+        g_.SetColor(trim_);
+        Ledge(g_, v, v.y1 + 0.35f, 0.55f, -0.35f, 0.15f);
+    }
+
+    // Invented script: mirrored 5 x 5 lit cells, one glyph after the other along 'step'
+    void Glyphs(Vector3 first, Vector3 right, Vector3 step, int count, float size, Color c) {
+        if (simple_) { // One dimmer strip instead of the lit cells
+            for (int k = 0; k < count; ++k) RngNext(rng_);
+            const float   len = 0.5f * static_cast<float>(count - 1);
+            const Vector3 mid = Vector3Add(first, Vector3Scale(step, len));
+            const bool    up  = std::fabs(step.y) > 0.01f;
+            const Vector3 r   = Vector3Scale(right, up ? size * 0.42f : size * 0.42f + len * Vector3Length(step));
+            const float   hy  = up ? size * 0.42f + len * std::fabs(step.y) : size * 0.42f;
+            n_.SetColor(Shade(c, 0.55f));
+            n_.AddQuad({ mid.x - r.x, mid.y - hy, mid.z - r.z }, { mid.x + r.x, mid.y - hy, mid.z + r.z },
+                       { mid.x + r.x, mid.y + hy, mid.z + r.z }, { mid.x - r.x, mid.y + hy, mid.z - r.z });
+            return;
+        }
+        n_.SetColor(c);
+        const float cell = size / 5.0f, h = cell * 0.44f;
+        for (int k = 0; k < count; ++k) {
+            const Vector3 o = Vector3Add(first, Vector3Scale(step, static_cast<float>(k)));
+            const uint32_t bits = RngNext(rng_) | 0x412u;
+            for (int y = 0; y < 5; ++y) {
+                for (int x = 0; x < 5; ++x) {
+                    const int m = (x < 3) ? x : 4 - x;
+                    if (((bits >> (y * 3 + m)) & 1u) == 0u) continue;
+                    const Vector3 q = Vector3Add(o, Vector3Scale(right, (static_cast<float>(x) - 2.0f) * cell));
+                    const float qy = q.y + (static_cast<float>(y) - 2.0f) * cell;
+                    const Vector3 r = Vector3Scale(right, h);
+                    n_.AddQuad({ q.x - r.x, qy - h, q.z - r.z }, { q.x + r.x, qy - h, q.z + r.z },
+                               { q.x + r.x, qy + h, q.z + r.z }, { q.x - r.x, qy + h, q.z - r.z });
+                }
+            }
+        }
+    }
+
+    void Screen(const Face& f, float u, float v, float hu, float hv, float o) {
+        g_.SetColor(Color{ 26, 28, 38, 255 });
+        BoxOn(g_, f, u, v, hu + 0.35f, hv + 0.35f, o - 0.5f, o);
+        screens_.push_back({ index_, f.At(u, v, o + 0.08f), f.t, hu, hv, static_cast<float>(RngNext(rng_) % 97u), b_.neonColor });
+    }
+
+    // ------------------------------------------------------------ Street level
+    void Podium() {
+        const Volume v{ 0.0f, 0.0f, b_.halfW, b_.halfD, 0.0f, kStreetFloorH };
+        static const Color kAwnings[5] = {
+            Color{ 170, 44, 48, 255 }, Color{ 34, 104, 112, 255 }, Color{ 186, 128, 40, 255 }, Color{ 70, 52, 116, 255 }, Color{ 52, 60, 76, 255 }
+        };
+        for (int f = 0; f < 4; ++f) {
+            const Face fc = FaceOf(v, f);
+            const bool shops = Rng01(rng_) < 0.78f;
+            const int  bays  = std::max(3, static_cast<int>(std::round(2.0f * fc.half / 5.6f)));
+            const float bw   = 2.0f * fc.half / static_cast<float>(bays);
+            WallPanel(fc, kStreetFloorH, bw, kStreetFloorH, shops ? kWallShops : kWallPlain, shops ? Shade(wall_, 0.8f) : trim_);
+            for (int k = 0; k <= bays; ++k) {
+                g_.SetColor(trim_);
+                BoxOn(g_, fc, -fc.half + bw * static_cast<float>(k), kStreetFloorH * 0.5f, 0.28f, kStreetFloorH * 0.5f, 0.0f, 0.28f);
+            }
+            for (int k = 0; k < bays; ++k) {
+                const float u = -fc.half + bw * (static_cast<float>(k) + 0.5f);
+                const float roll = Rng01(rng_);
+                if (!shops) {
+                    // Service side: roller shutter, vents or a cable duct
+                    g_.SetColor(roll < 0.4f ? Color{ 92, 96, 108, 255 } : Shade(trim_, 0.7f));
+                    if (roll < 0.4f)      for (int s = 0; s < 7; ++s) BoxOn(g_, fc, u, 0.35f + 0.45f * static_cast<float>(s), bw * 0.36f, 0.17f, 0.0f, 0.10f);
+                    else if (roll < 0.7f) BoxOn(g_, fc, u, 3.2f, 0.9f, 0.6f, 0.0f, 0.55f);
+                    if (roll > 0.85f)     Pane(fc, u, 3.9f, 0.9f, 0.10f, 0.12f, Color{ 255, 226, 170, 255 });
+                    continue;
+                }
+                if (roll < 0.45f) {
+                    // Slanted canvas awning over the window
+                    g_.SetColor(kAwnings[RngNext(rng_) % 5u]);
+                    const Vector3 a = fc.At(u - bw * 0.42f, 3.75f, 0.05f), b = fc.At(u + bw * 0.42f, 3.75f, 0.05f);
+                    const Vector3 c = fc.At(u + bw * 0.42f, 3.10f, 1.45f), d = fc.At(u - bw * 0.42f, 3.10f, 1.45f);
+                    g_.AddQuad(d, c, b, a);
+                    g_.AddQuad(a, b, c, d);
+                    BoxOn(g_, fc, u, 3.0f, bw * 0.42f, 0.12f, 1.40f, 1.46f);
+                }
+                if (Rng01(rng_) < 0.55f) {
+                    const Color sc = (Rng01(rng_) < 0.6f) ? b_.neonColor : neonB_;
+                    g_.SetColor(Color{ 22, 24, 34, 255 });
+                    BoxOn(g_, fc, u, 4.35f, bw * 0.40f, 0.42f, 0.0f, 0.22f);
+                    const int cnt = 4;
+                    Glyphs(fc.At(u - 0.80f * 1.5f, 4.35f, 0.27f), fc.t, Vector3Scale(fc.t, 0.80f), cnt, 0.62f, sc);
+                }
+            }
+        }
+        Cap(v, Shade(trim_, 0.9f));
+        g_.SetColor(Shade(wall_, 1.15f));
+        Ledge(g_, v, kStreetFloorH + 0.18f, 0.22f, -0.3f, 0.45f);
+        n_.SetColor(b_.neonColor);
+        Ledge(n_, v, kStreetFloorH - 0.10f, 0.05f, 0.40f, 0.48f);
+    }
+
+    // ------------------------------------------------------------ Rooftops
+    void Rooftop(const Volume& v, bool tall) {
+        Parapet(v);
+        const float y = v.y1;
+        const float sx = v.hw * 0.45f, sz = v.hd * 0.45f;
+        g_.SetColor(Shade(wall_, 0.85f));
+        g_.AddBox({ v.cx - sx, y + 1.5f, v.cz - sz }, std::min(5.0f, v.hw * 0.7f), 3.0f, std::min(4.2f, v.hd * 0.7f)); // Stair hut
+        g_.SetColor(Color{ 118, 124, 134, 255 });
+        for (int k = 0; k < 4; ++k) {                                                                                   // Air conditioning
+            const float x = v.cx + RngRange(rng_, 0.0f, v.hw * 0.75f), z = v.cz + RngRange(rng_, -v.hd * 0.75f, v.hd * 0.1f);
+            g_.AddBox({ x, y + 0.7f, z }, 1.9f, 1.4f, 1.3f);
+            g_.AddCylinder({ x, y + 1.4f, z }, 0.42f, 0.18f, 8);
+        }
+        if (!tall && Rng01(rng_) < 0.6f) {
+            // Wooden water tower on its legs
+            const Vector3 c{ v.cx + sx, y, v.cz + sz };
+            g_.SetColor(Color{ 70, 66, 64, 255 });
+            for (int k = 0; k < 4; ++k) g_.AddBox({ c.x + ((k & 1) ? 1.1f : -1.1f), y + 1.5f, c.z + ((k & 2) ? 1.1f : -1.1f) }, 0.2f, 3.0f, 0.2f);
+            g_.SetColor(Color{ 116, 82, 58, 255 });
+            g_.AddCylinder({ c.x, y + 3.0f, c.z }, 1.8f, 3.0f, 10);
+            g_.AddPyramid({ c.x, y + 6.0f, c.z }, 1.5f, 1.5f, 1.3f);
+        } else {
+            // Antenna mast and its aircraft warning light
+            const float mh = tall ? RngRange(rng_, 9.0f, 17.0f) : RngRange(rng_, 4.0f, 7.0f);
+            g_.SetColor(Color{ 104, 110, 122, 255 });
+            g_.AddBox({ v.cx + sx, y + mh * 0.5f, v.cz + sz }, 0.28f, mh, 0.28f);
+            g_.AddBox({ v.cx + sx, y + mh * 0.62f, v.cz + sz }, 1.7f, 0.12f, 0.12f);
+            g_.AddBox({ v.cx + sx, y + mh * 0.78f, v.cz + sz }, 0.12f, 0.12f, 1.2f);
+            n_.SetColor(Color{ 255, 40, 36, 255 });
+            n_.AddOctahedron({ v.cx + sx, y + mh + 0.3f, v.cz + sz }, 0.35f, 0.45f);
+        }
+        if (Rng01(rng_) < (tall ? 0.30f : 0.42f) && std::max(v.hw, v.hd) > 6.0f) {
+            // Rooftop billboard on a steel frame, turned towards the closest avenue
+            const int f = (std::fabs(b_.center.x) > 1.0f && v.hd > v.hw) ? (Rng01(rng_) < 0.5f ? 2 : 3) : (Rng01(rng_) < 0.5f ? 0 : 1);
+            Face fc = FaceOf(v, f);
+            fc.base.y = y;
+            const float hu = std::min(fc.half * 0.78f, 9.0f), hv = 2.7f;
+            g_.SetColor(Color{ 62, 66, 78, 255 });
+            for (float u : { -hu * 0.7f, 0.0f, hu * 0.7f }) {
+                BoxOn(g_, fc, u, 1.1f, 0.14f, 1.2f, -1.6f, -1.3f);
+                BoxOn(g_, fc, u, 1.8f, 0.10f, 1.8f, -3.1f, -2.9f);
+            }
+            Screen(fc, 0.0f, 2.2f + hv, hu, hv, -1.0f);
+        }
+    }
+
+    // ------------------------------------------------------------ Styles
+    void Homes() {
+        const Volume v{ 0.0f, 0.0f, b_.halfW - 0.4f, b_.halfD - 0.4f, kStreetFloorH, b_.height };
+        const float h = v.y1 - v.y0;
+        Walls(v, 3.1f, 3.15f, kWallHomes, wall_);
+        const int rows = std::max(1, static_cast<int>(std::round(h / 3.15f)));
+        const float fh = h / static_cast<float>(rows);
+        for (int f = 0; f < 4; ++f) {
+            const Face fc = FaceOf(v, f);
+            const int cols = std::max(1, static_cast<int>(std::round(2.0f * fc.half / 3.1f)));
+            const float cw = 2.0f * fc.half / static_cast<float>(cols);
+            const uint32_t balconyCols = RngNext(rng_) & RngNext(rng_); // About one column out of four
+            for (int c = 0; c < cols; ++c) {
+                const float u = -fc.half + cw * (static_cast<float>(c) + 0.5f);
+                for (int r = 0; r < rows; ++r) {
+                    const float y = fh * static_cast<float>(r);
+                    if ((balconyCols >> (c % 24)) & 1u) {
+                        g_.SetColor(Shade(wall_, 1.12f));
+                        BoxOn(g_, fc, u, y + 0.10f, cw * 0.46f, 0.09f, 0.0f, 1.25f);
+                        g_.SetColor(trim_);
+                        BoxOn(g_, fc, u, y + 0.62f, cw * 0.46f, 0.42f, 1.18f, 1.25f);
+                    } else if (Rng01(rng_) < 0.10f) {
+                        g_.SetColor(Color{ 142, 146, 152, 255 });
+                        BoxOn(g_, fc, u, y + 0.42f, 0.55f, 0.34f, 0.0f, 0.62f);
+                    }
+                }
+            }
+            // Downpipe and floor bands
+            g_.SetColor(trim_);
+            BoxOn(g_, fc, fc.half - 0.35f, h * 0.5f, 0.10f, h * 0.5f, 0.0f, 0.22f);
+        }
+        g_.SetColor(Shade(wall_, 1.18f));
+        Ledge(g_, v, v.y0 + fh * std::max(1.0f, static_cast<float>(rows - 1)), 0.12f, 0.0f, 0.22f);
+        Ledge(g_, v, v.y1 - 0.15f, 0.30f, 0.0f, 0.55f);
+        Rooftop(v, false);
+    }
+
+    void OfficeTower() {
+        const Color glass{ 40, 52, 70, 255 };
+        const float split = b_.height > 40.0f ? kStreetFloorH + (b_.height - kStreetFloorH) * RngRange(rng_, 0.55f, 0.72f) : b_.height;
+        const Volume lo{ 0.0f, 0.0f, b_.halfW - 0.7f, b_.halfD - 0.7f, kStreetFloorH, split };
+        const Volume hi{ 0.0f, 0.0f, b_.halfW * 0.74f, b_.halfD * 0.74f, split, b_.height };
+        const Volume* top = &lo;
+        for (const Volume* v : { &lo, &hi }) {
+            if (v->y1 - v->y0 < 3.0f) continue;
+            top = v;
+            Walls(*v, 2.3f, 3.6f, kWallGlass, glass);
+            for (int f = 0; f < 4; ++f) {
+                const Face fc = FaceOf(*v, f);
+                const int fins = std::max(2, static_cast<int>(fc.half * 2.0f / 4.6f));
+                g_.SetColor(Color{ 122, 130, 144, 255 });
+                for (int k = 0; k <= fins; ++k) {
+                    BoxOn(g_, fc, -fc.half + 2.0f * fc.half * static_cast<float>(k) / static_cast<float>(fins),
+                          (v->y1 - v->y0) * 0.5f, 0.11f, (v->y1 - v->y0) * 0.5f, 0.0f, 0.34f);
+                }
+            }
+            n_.SetColor(b_.neonColor);
+            Ledge(n_, *v, v->y1 - 0.2f, 0.10f, 0.36f, 0.46f);
+            Parapet(*v);
+        }
+        if (Rng01(rng_) < 0.65f) {
+            const int f = static_cast<int>(RngNext(rng_) % 4u);
+            const Face fc = FaceOf(lo, f);
+            const float hu = std::min(fc.half * 0.62f, 8.0f), hv = std::min((lo.y1 - lo.y0) * 0.22f, 8.5f);
+            Screen(fc, 0.0f, (lo.y1 - lo.y0) * 0.52f, hu, hv, 0.9f);
+        }
+        Rooftop(*top, true);
+    }
+
+    void DecoTower() {
+        const float k[3] = { 1.0f, 0.76f, 0.50f };
+        const float yk[4] = { 0.0f, 0.46f, 0.78f, 1.0f };
+        const float h = b_.height - kStreetFloorH;
+        Volume v{};
+        for (int i = 0; i < 3; ++i) {
+            v = { 0.0f, 0.0f, (b_.halfW - 0.5f) * k[i], (b_.halfD - 0.5f) * k[i], kStreetFloorH + h * yk[i], kStreetFloorH + h * yk[i + 1] };
+            Walls(v, 2.7f, 3.4f, kWallHomes, Shade(wall_, 1.0f + 0.10f * static_cast<float>(i)));
+            for (int f = 0; f < 4; ++f) {
+                const Face fc = FaceOf(v, f);
+                g_.SetColor(Shade(wall_, 1.25f));
+                for (float u : { -0.92f, -0.31f, 0.31f, 0.92f }) {
+                    BoxOn(g_, fc, u * fc.half, (v.y1 - v.y0) * 0.5f + 0.7f, 0.42f, (v.y1 - v.y0) * 0.5f + 0.7f, 0.0f, 0.48f);
+                }
+            }
+            n_.SetColor(b_.neonColor);
+            Ledge(n_, v, v.y1 + 0.95f, 0.07f, 0.10f, 0.20f);
+            Parapet(v);
+        }
+        g_.SetColor(Shade(wall_, 1.1f));
+        g_.AddPyramid({ 0.0f, v.y1, 0.0f }, v.hw * 0.8f, v.hd * 0.8f, 7.0f);
+        g_.AddBox({ 0.0f, v.y1 + 10.0f, 0.0f }, 0.3f, 8.0f, 0.3f);
+        n_.SetColor(Color{ 255, 40, 36, 255 });
+        n_.AddOctahedron({ 0.0f, v.y1 + 14.3f, 0.0f }, 0.4f, 0.5f);
+    }
+
+    void RoundTower() {
+        const Volume pod{ 0.0f, 0.0f, b_.halfW - 0.5f, b_.halfD - 0.5f, kStreetFloorH, kStreetFloorH + 7.2f };
+        Walls(pod, 2.8f, 3.6f, kWallHomes, wall_);
+        Parapet(pod);
+        const float rx = (b_.halfW - 0.8f), rz = (b_.halfD - 0.8f), r = std::min(rx, rz);
+        const float y0 = pod.y1, h = b_.height - y0;
+        constexpr int kSides = 12;
+        const float ap = r * std::cos(PI / kSides), hs = r * std::sin(PI / kSides);
+        g_.SetColor(trim_);
+        const int bands = std::max(2, static_cast<int>(h / 10.8f));
+        for (int s = 0; s < kSides; ++s) {
+            const float a = 2.0f * PI * (static_cast<float>(s) + 0.5f) / kSides;
+            const Vector3 n{ std::sin(a), 0.0f, std::cos(a) };
+            const Face fc{ { n.x * ap, y0, n.z * ap }, { n.z, 0.0f, -n.x }, n, hs };
+            WallPanel(fc, h, 2.4f, 3.6f, kWallGlass, Color{ 44, 50, 74, 255 });
+            for (int b = 1; b <= bands; ++b) {
+                const float y = h * static_cast<float>(b) / static_cast<float>(bands);
+                g_.SetColor(Color{ 128, 134, 148, 255 });
+                BoxOn(g_, fc, 0.0f, y - 0.45f, hs + 0.12f, 0.45f, 0.0f, 0.45f);
+                if (b == bands || (b & 1)) Pane(fc, 0.0f, y - 0.45f, hs + 0.1f, 0.12f, 0.49f, b_.neonColor);
+            }
+            // Roof wedge
+            g_.SetColor(Shade(trim_, 0.8f));
+            const Vector3 p0 = fc.At(-hs, h, 0.0f), p1 = fc.At(hs, h, 0.0f);
+            g_.AddTri({ 0.0f, y0 + h, 0.0f }, p0, p1);
+        }
+        g_.SetColor(Color{ 112, 118, 132, 255 });
+        g_.AddCylinder({ 0.0f, y0 + h, 0.0f }, r * 0.45f, 2.6f, 12); // Landing pad on its drum
+        g_.AddCylinder({ 0.0f, y0 + h + 2.6f, 0.0f }, r * 0.72f, 0.4f, 16);
+        n_.SetColor(neonB_);
+        for (int s = 0; s < 12; ++s) {
+            const float a = 2.0f * PI * static_cast<float>(s) / 12.0f;
+            n_.AddBox({ std::cos(a) * r * 0.64f, y0 + h + 3.06f, std::sin(a) * r * 0.64f }, 0.5f, 0.1f, 0.5f);
+        }
+    }
+
+    void TwinTowers() {
+        const bool alongX = b_.halfW >= b_.halfD;
+        const float a = alongX ? b_.halfW : b_.halfD, c = (alongX ? b_.halfD : b_.halfW) - 0.6f;
+        const float half = a * 0.36f, off = a - half - 0.4f;
+        const float h2 = kStreetFloorH + (b_.height - kStreetFloorH) * RngRange(rng_, 0.72f, 0.90f);
+        for (int s = -1; s <= 1; s += 2) {
+            const float o = off * static_cast<float>(s);
+            const Volume v = alongX ? Volume{ o, 0.0f, half, c, kStreetFloorH, s < 0 ? b_.height : h2 }
+                                    : Volume{ 0.0f, o, c, half, kStreetFloorH, s < 0 ? b_.height : h2 };
+            Walls(v, 2.5f, 3.6f, s < 0 ? kWallGlass : kWallHomes, s < 0 ? Color{ 42, 54, 72, 255 } : wall_);
+            g_.SetColor(Shade(wall_, 1.2f));
+            for (int f = 0; f < 4; ++f) {
+                const Face fc = FaceOf(v, f);
+                for (float u : { -1.0f, 1.0f }) BoxOn(g_, fc, u * (fc.half - 0.3f), (v.y1 - v.y0) * 0.5f, 0.3f, (v.y1 - v.y0) * 0.5f, 0.0f, 0.35f);
+            }
+            n_.SetColor(b_.neonColor);
+            Ledge(n_, v, v.y1 - 0.4f, 0.10f, 0.36f, 0.45f);
+            Rooftop(v, true);
+        }
+        // Lit footbridges between the two towers
+        for (float k : { 0.42f, 0.70f }) {
+            const float y = kStreetFloorH + (h2 - kStreetFloorH) * k;
+            const Volume v = alongX ? Volume{ 0.0f, 0.0f, off - half + 0.2f, c * 0.35f, y, y + 3.6f } : Volume{ 0.0f, 0.0f, c * 0.35f, off - half + 0.2f, y, y + 3.6f };
+            Walls(v, 2.0f, 3.6f, kWallShops, Color{ 70, 78, 94, 255 });
+            n_.SetColor(neonB_);
+            Ledge(n_, v, v.y0 - 0.1f, 0.08f, 0.0f, 0.1f);
+        }
+    }
+
+    void StackedBlocks() {
+        const int tiers = b_.height > 45.0f ? 4 : 3;
+        const float h = (b_.height - kStreetFloorH) / static_cast<float>(tiers);
+        Volume v{};
+        for (int i = 0; i < tiers; ++i) {
+            const float k = (i == 0) ? 0.95f : RngRange(rng_, 0.70f, 0.86f);
+            const float hw = b_.halfW * k, hd = b_.halfD * k;
+            v = { RngRange(rng_, -1.0f, 1.0f) * (b_.halfW - hw), RngRange(rng_, -1.0f, 1.0f) * (b_.halfD - hd), hw, hd,
+                  kStreetFloorH + h * static_cast<float>(i), kStreetFloorH + h * static_cast<float>(i + 1) };
+            const bool glass = ((i + static_cast<int>(b_.seed)) & 1) != 0;
+            Walls(v, glass ? 2.3f : 3.2f, 3.4f, glass ? kWallGlass : kWallHomes, glass ? Color{ 46, 58, 76, 255 } : Shade(wall_, 1.08f));
+            g_.SetColor(Color{ 136, 140, 150, 255 });
+            Ledge(g_, v, v.y1 - 0.2f, 0.28f, -0.1f, 0.40f);
+            n_.SetColor(i & 1 ? neonB_ : b_.neonColor);
+            Ledge(n_, v, v.y0 + 0.25f, 0.06f, 0.05f, 0.12f);
+            // Hanging gardens on the terraces
+            g_.SetColor(Color{ 44, 92, 58, 255 });
+            for (int f = 0; f < 4; ++f) {
+                Face fc = FaceOf(v, f);
+                for (int q = 0; q < 3; ++q) {
+                    const float u = RngRange(rng_, -0.8f, 0.8f) * fc.half;
+                    BoxOn(g_, fc, u, v.y1 - v.y0 + 0.35f, RngRange(rng_, 0.8f, 1.8f), 0.45f, -0.9f, 0.30f);
+                }
+            }
+        }
+        Rooftop(v, b_.height > 45.0f);
+    }
+
+    void Workshop() {
+        const Volume v{ 0.0f, 0.0f, b_.halfW - 0.4f, b_.halfD - 0.4f, kStreetFloorH, b_.height * 0.80f };
+        const Color metal = Shade(Color{ 96, 98, 104, 255 }, 0.9f);
+        Walls(v, 5.0f, 6.0f, kWallHomes, metal);
+        for (int f = 0; f < 4; ++f) {
+            const Face fc = FaceOf(v, f);
+            const float h = v.y1 - v.y0;
+            // Bundles of pipes running up the walls, with their brackets
+            for (int k = 0; k < 2; ++k) {
+                const float u = RngRange(rng_, -0.8f, 0.8f) * fc.half;
+                for (int q = 0; q < 3; ++q) {
+                    g_.SetColor(q == 1 ? Color{ 166, 88, 44, 255 } : Color{ 124, 128, 138, 255 });
+                    BoxOn(g_, fc, u + 0.55f * static_cast<float>(q), h * 0.5f, 0.17f, h * 0.5f, 0.15f, 0.50f);
+                }
+                g_.SetColor(trim_);
+                for (float y = 2.0f; y < h; y += 5.0f) BoxOn(g_, fc, u + 0.55f, y, 0.95f, 0.12f, 0.0f, 0.58f);
+            }
+        }
+        Parapet(v);
+        // Chimneys and storage tanks
+        for (int k = 0; k < 2; ++k) {
+            const float x = v.hw * (k == 0 ? -0.5f : 0.05f), z = v.hd * 0.45f, r = 1.3f;
+            g_.SetColor(Color{ 122, 74, 62, 255 });
+            g_.AddCylinder({ x, v.y1, z }, r, b_.height * 0.30f, 10);
+            n_.SetColor(Color{ 255, 96, 32, 255 });
+            for (int s = 0; s < 8; ++s) {
+                const float a = 2.0f * PI * static_cast<float>(s) / 8.0f;
+                n_.AddBox({ x + std::cos(a) * r, v.y1 + b_.height * 0.27f, z + std::sin(a) * r }, 0.5f, 0.35f, 0.5f);
+            }
+        }
+        g_.SetColor(Color{ 138, 144, 152, 255 });
+        g_.AddCylinder({ v.hw * 0.5f, v.y1, -v.hd * 0.4f }, std::min(v.hw, v.hd) * 0.32f, 4.5f, 14);
+        g_.AddCylinder({ -v.hw * 0.4f, v.y1, -v.hd * 0.4f }, std::min(v.hw, v.hd) * 0.26f, 3.2f, 14);
+    }
+
+    // ------------------------------------------------------------ Miami and Hong Kong
+    // Sides of a volume whose corners are rounded
+    static std::vector<Face> RoundedFaces(const Volume& v, float r, int segs) {
+        std::vector<Face> out;
+        for (int f = 0; f < 4; ++f) {
+            Face fc = FaceOf(v, f);
+            fc.half -= r;
+            out.push_back(fc);
+        }
+        const float hs = r * std::tan(PI * 0.25f / static_cast<float>(segs));
+        for (int c = 0; c < 4; ++c) {
+            const float x = v.cx + ((c == 0 || c == 1) ? 1.0f : -1.0f) * (v.hw - r), z = v.cz + ((c == 0 || c == 3) ? 1.0f : -1.0f) * (v.hd - r);
+            for (int s = 0; s < segs; ++s) {
+                const float a = PI * 0.5f * (static_cast<float>(c) + (static_cast<float>(s) + 0.5f) / static_cast<float>(segs));
+                const Vector3 n{ std::sin(a), 0.0f, std::cos(a) };
+                out.push_back({ { x + n.x * r, v.y0, z + n.z * r }, { n.z, 0.0f, -n.x }, n, hs });
+            }
+        }
+        return out;
+    }
+
+    void RoundedVolume(const Volume& v, const std::vector<Face>& faces, float cellW, float cellH, unsigned char style, Color wall, Color roof) {
+        const float h = v.y1 - v.y0;
+        for (const Face& f : faces) WallPanel(f, h, cellW, cellH, style, wall);
+        g_.SetColor(Color{ roof.r, roof.g, roof.b, kWallPlain });
+        for (const Face& f : faces) g_.AddTri({ v.cx, v.y1, v.cz }, f.At(-f.half, h, 0.0f), f.At(f.half, h, 0.0f));
+        for (int k = 0; k < 4; ++k) { // Fills the notches between the fan and the corners
+            const Face &a = faces[static_cast<size_t>(k)];
+            g_.AddTri({ v.cx, v.y1, v.cz }, a.At(-a.half, h, 0.0f), a.At(a.half, h, 0.0f));
+        }
+    }
+
+    void RoundedLedge(ArenaMeshBuilder& mb, const std::vector<Face>& faces, float y, float hv, float o0, float o1) const {
+        for (const Face& f : faces) BoxOn(mb, f, 0.0f, y, f.half + 0.10f, hv, o0, o1);
+    }
+
+    // Stone base of the buildings standing on a slope. It follows the ground, one metre under it: always above the tunnels
+    void Foundation() {
+        g_.SetColor(Color{ 84, 82, 78, 255 });
+        for (int f = 0; f < 4; ++f) {
+            const Face fc = FaceOf({ 0.0f, 0.0f, b_.halfW, b_.halfD, 0.0f, 1.0f }, f);
+            const int  n  = std::max(1, static_cast<int>(std::ceil(fc.half * 2.0f / (simple_ ? 8.0f : 3.0f))));
+            auto bottom = [&](float u) {
+                const Vector3 l = fc.At(u, 0.0f, 0.0f), w = b_.PointToWorld(l.x, 0.0f, l.z);
+                return std::min(0.0f, arena_.TerrainY(w.x, w.z) - 0.9f - b_.center.y);
+            };
+            for (int k = 0; k < n; ++k) {
+                const float a = fc.half * (2.0f * static_cast<float>(k) / static_cast<float>(n) - 1.0f), b = a + 2.0f * fc.half / static_cast<float>(n);
+                g_.AddQuad(fc.At(a, bottom(a), 0.0f), fc.At(b, bottom(b), 0.0f), fc.At(b, 0.0f, 0.0f), fc.At(a, 0.0f, 0.0f));
+            }
+        }
+    }
+
+    // Would a part sticking out of a face hang over the ring road, at the height of the cars?
+    bool OverRing(const Face& f, float u, float o0, float o1, float y0, float y1) const {
+        for (int k = 0; k <= 6; ++k) {
+            const Vector3 l = f.At(u, 0.0f, o0 + (o1 - o0) * static_cast<float>(k) / 6.0f), w = b_.PointToWorld(l.x, 0.0f, l.z);
+            const Vector2 q = arena_.ToPlan(w.x, w.z);
+            const float   up = b_.center.y - arena_.TerrainY(w.x, w.z);
+            if (OnRingDeck(q.x, q.y, 0.5f) && y1 + up > kDM.ringRoadY - 1.5f && y0 + up < kDM.ringRoadY + 10.0f) return true;
+        }
+        return false;
+    }
+
+    void DecoHotel() {
+        static const Color kPastel[7] = {
+            Color{ 224, 116, 116, 255 }, Color{  88, 180, 154, 255 }, Color{ 228, 176,  72, 255 }, Color{  88, 156, 202, 255 },
+            Color{ 232, 138,  84, 255 }, Color{ 222, 208, 178, 255 }, Color{ 164, 126, 200, 255 }
+        };
+        static const Color kAccent[4] = { Color{ 226, 98, 112, 255 }, Color{ 46, 150, 160, 255 }, Color{ 236, 158, 62, 255 }, Color{ 92, 120, 186, 255 } };
+        wall_ = kPastel[RngNext(rng_) % 7u];
+        trim_ = Color{ 236, 230, 218, 255 };
+        const Color accent = kAccent[RngNext(rng_) % 4u];
+        Podium();
+        const Volume v{ 0.0f, 0.0f, b_.halfW - 0.5f, b_.halfD - 0.5f, kStreetFloorH, b_.height };
+        const float r = std::min({ 4.5f, v.hw * 0.4f, v.hd * 0.4f }), h = v.y1 - v.y0;
+        const std::vector<Face> faces = RoundedFaces(v, r, 4);
+        const int   rows = std::max(1, static_cast<int>(std::round(h / 3.3f)));
+        const float fh   = h / static_cast<float>(rows);
+        RoundedVolume(v, faces, 2.7f, fh, kWallHomes, wall_, Color{ 196, 188, 176, 255 });
+        for (int k = 0; k < rows; ++k) { // Eyebrows shading every floor
+            g_.SetColor(trim_);
+            RoundedLedge(g_, faces, fh * (static_cast<float>(k) + 0.90f), 0.10f, 0.0f, 0.75f);
+            g_.SetColor(accent);
+            RoundedLedge(g_, faces, fh * static_cast<float>(k) + 0.25f, 0.10f, 0.0f, 0.06f);
+        }
+        g_.SetColor(trim_);
+        RoundedLedge(g_, faces, h + 0.45f, 0.65f, -0.35f, 0.18f);
+        n_.SetColor(b_.neonColor);
+        RoundedLedge(n_, faces, h + 0.75f, 0.06f, 0.20f, 0.28f);
+        // Stepped fins in the middle of the two main fronts, topped by the name of the hotel
+        const int main = (v.hw >= v.hd) ? 0 : 2;
+        for (int f = main; f < main + 2; ++f) {
+            const Face fc = FaceOf(v, f);
+            const float top = h + RngRange(rng_, 2.5f, 5.0f);
+            for (int k = 0; k < 3; ++k) {
+                const float hv = (top - 1.3f * static_cast<float>(k)) * 0.5f;
+                g_.SetColor(k == 0 ? accent : trim_);
+                for (float s : { -1.0f, 1.0f }) BoxOn(g_, fc, s * 0.55f * static_cast<float>(k), hv, 0.26f, hv, -0.3f, 1.35f - 0.30f * static_cast<float>(k));
+            }
+            const int   count = std::clamp(rows, 3, 6);
+            const float size  = std::min(1.5f, h / static_cast<float>(count) * 0.8f);
+            g_.SetColor(trim_);
+            BoxOn(g_, fc, 0.0f, h * 0.55f, 0.16f, size * 0.62f * static_cast<float>(count), 1.3f, 1.5f + size * 1.15f);
+            const float y0 = h * 0.55f - size * 1.18f * 0.5f * static_cast<float>(count - 1);
+            Glyphs(fc.At(0.20f, y0, 1.45f + size * 0.575f), Vector3Negate(fc.n), { 0, size * 1.18f, 0 }, count, size, b_.neonColor);
+            Glyphs(fc.At(-0.20f, y0, 1.45f + size * 0.575f), fc.n, { 0, size * 1.18f, 0 }, count, size, b_.neonColor);
+        }
+        // Rooftop pool, umbrellas and stair hut
+        g_.SetColor(Color{ 226, 220, 208, 255 });
+        g_.AddBox({ v.hw * 0.35f, v.y1 + 0.25f, 0.0f }, v.hw * 0.75f, 0.5f, v.hd * 0.85f);
+        g_.SetColor(Color{ 60, 178, 206, 255 });
+        g_.AddBox({ v.hw * 0.35f, v.y1 + 0.48f, 0.0f }, v.hw * 0.60f, 0.1f, v.hd * 0.65f);
+        g_.SetColor(wall_);
+        g_.AddBox({ -v.hw * 0.45f, v.y1 + 1.5f, v.hd * 0.3f }, 4.0f, 3.0f, 3.4f);
+        for (int k = 0; k < 3; ++k) {
+            const float z = v.hd * (-0.55f + 0.4f * static_cast<float>(k));
+            g_.SetColor(trim_);
+            g_.AddBox({ -v.hw * 0.12f, v.y1 + 1.1f, z }, 0.08f, 2.2f, 0.08f);
+            g_.SetColor(accent);
+            g_.AddPyramid({ -v.hw * 0.12f, v.y1 + 2.1f, z }, 1.2f, 1.2f, 0.6f);
+        }
+    }
+
+    void Condo() {
+        static const Color kStripe[4] = { Color{ 236, 232, 224, 255 }, Color{ 222, 206, 184, 255 }, Color{ 204, 218, 224, 255 }, Color{ 236, 206, 192, 255 } };
+        wall_ = kStripe[RngNext(rng_) % 4u];
+        trim_ = Color{ 226, 222, 212, 255 };
+        Podium();
+        const Volume deck{ 0.0f, 0.0f, b_.halfW - 0.4f, b_.halfD - 0.4f, kStreetFloorH, kStreetFloorH + 4.2f }; // Car park under the pool deck
+        Walls(deck, 3.0f, 2.1f, kWallPlain, Shade(wall_, 0.92f));
+        Parapet(deck);
+        const Volume v{ 0.0f, 0.0f, b_.halfW * 0.78f, b_.halfD * 0.78f, deck.y1, b_.height };
+        const float r = std::min(v.hw, v.hd) * RngRange(rng_, 0.35f, 0.85f), h = v.y1 - v.y0;
+        const std::vector<Face> faces = RoundedFaces(v, r, 3);
+        const int   rows = std::max(2, static_cast<int>(std::round(h / 3.4f)));
+        const float fh   = h / static_cast<float>(rows);
+        RoundedVolume(v, faces, 2.4f, fh, kWallGlass, Color{ 78, 124, 142, 255 }, Color{ 190, 186, 178, 255 });
+        for (int k = 0; k <= rows; ++k) {
+            const float out = 1.35f + 0.45f * std::sin(static_cast<float>(k) * 0.55f + uvSeed_); // Waves of balconies
+            g_.SetColor(wall_);
+            RoundedLedge(g_, faces, fh * static_cast<float>(k), 0.16f, 0.0f, out);
+            if (k == rows) continue;
+            g_.SetColor(Color{ 170, 204, 210, 255 });
+            RoundedLedge(g_, faces, fh * static_cast<float>(k) + 0.62f, 0.44f, out - 0.12f, out - 0.05f);
+        }
+        g_.SetColor(wall_);
+        for (int f = 0; f < 4; ++f) {
+            const Face fc = FaceOf(v, f);
+            if (fc.half - r > 1.5f) BoxOn(g_, fc, 0.0f, h * 0.5f + 1.2f, 0.5f, h * 0.5f + 1.2f, 0.0f, 1.9f);
+        }
+        const Volume pent{ 0.0f, 0.0f, v.hw * 0.55f, v.hd * 0.55f, v.y1, v.y1 + 3.6f };
+        Walls(pent, 2.4f, 3.6f, kWallGlass, Color{ 78, 124, 142, 255 });
+        g_.SetColor(wall_);
+        g_.AddBox({ 0.0f, pent.y1 + 0.2f, 0.0f }, pent.hw * 2.0f + 2.4f, 0.4f, pent.hd * 2.0f + 2.4f);
+        n_.SetColor(b_.neonColor);
+        RoundedLedge(n_, faces, h + 0.25f, 0.08f, 1.7f, 1.9f);
+        g_.SetColor(Color{ 60, 178, 206, 255 });
+        g_.AddBox({ 0.0f, deck.y1 + 0.12f, b_.halfD * 0.89f }, b_.halfW * 1.1f, 0.12f, b_.halfD * 0.14f);
+    }
+
+    // Huge signs of Hong Kong, hanging right over the street
+    void HangingSigns(int f, int count) {
+        const Volume v{ 0.0f, 0.0f, b_.halfW, b_.halfD, 0.0f, b_.height };
+        static const Color kSigns[6] = { Color{ 255, 52, 48, 255 }, Color{ 255, 196, 60, 255 }, Color{ 70, 255, 150, 255 }, Color{ 60, 200, 255, 255 }, Color{ 255, 90, 190, 255 }, Color{ 246, 240, 226, 255 } };
+        for (int k = 0; k < count; ++k) {
+            const Color sc = kSigns[RngNext(rng_) % 6u];
+            const float side = RngRange(rng_, -0.9f, 0.9f), y0 = RngRange(rng_, 6.4f, std::min(17.0f, b_.height * 0.55f));
+            const bool  tall = Rng01(rng_) < 0.55f;
+            const float size = RngRange(rng_, 1.2f, 1.9f), step = size * 1.15f;
+            int         n    = 2 + static_cast<int>(RngNext(rng_) % 4u);
+            float       out  = tall ? size * 1.25f : step * static_cast<float>(n) + 0.5f;
+            const float high = tall ? step * static_cast<float>(n) + 0.5f : size * 1.3f;
+            const float o0   = RngRange(rng_, 0.8f, tall ? 3.2f : 1.4f);
+            if (y0 + high > b_.height) continue;
+            // Never over the ring road: shortened, or else moved to another side of the building
+            Face  fc = FaceOf(v, f);
+            float u  = side * fc.half;
+            if (!tall) while (n > 2 && OverRing(fc, u, o0, o0 + out, y0, y0 + high)) { --n; out = step * static_cast<float>(n) + 0.5f; }
+            for (int k2 = 1; k2 < 4 && OverRing(fc, u, o0, o0 + out, y0, y0 + high); ++k2) { fc = FaceOf(v, (f + k2) % 4); u = side * fc.half; }
+            if (OverRing(fc, u, o0, o0 + out, y0, y0 + high)) continue;
+            g_.SetColor(Color{ 24, 22, 28, 255 });
+            BoxOn(g_, fc, u, y0 + high * 0.5f, 0.17f, high * 0.5f, o0, o0 + out);
+            g_.SetColor(Color{ 70, 70, 74, 255 });
+            BoxOn(g_, fc, u, y0 + high - 0.2f, 0.06f, 0.06f, -0.5f, o0);
+            BoxOn(g_, fc, u, y0 + 0.2f, 0.06f, 0.06f, -0.5f, o0);
+            for (float s : { 1.0f, -1.0f }) {
+                const Vector3 right = Vector3Scale(fc.n, -s), dir = tall ? Vector3{ 0, step, 0 } : Vector3Scale(right, step);
+                const float along = tall ? o0 + out * 0.5f : o0 + out * 0.5f + s * step * 0.5f * static_cast<float>(n - 1);
+                Glyphs(fc.At(u + s * 0.21f, tall ? y0 + 0.25f + step * 0.5f : y0 + high * 0.5f, along), right, dir, n, size, sc);
+            }
+            n_.SetColor(Shade(sc, 0.85f)); // Tube all around
+            BoxOn(n_, fc, u, y0 + high + 0.04f, 0.19f, 0.05f, o0, o0 + out);
+            BoxOn(n_, fc, u, y0 - 0.04f, 0.19f, 0.05f, o0, o0 + out);
+            BoxOn(n_, fc, u, y0 + high * 0.5f, 0.19f, high * 0.5f, o0 + out, o0 + out + 0.09f);
+        }
+    }
+
+    void Tenement() {
+        static const Color kOld[6] = { Color{ 138, 126, 106, 255 }, Color{ 104, 128, 122, 255 }, Color{ 148, 108, 90, 255 }, Color{ 124, 122, 120, 255 }, Color{ 150, 136, 90, 255 }, Color{ 112, 106, 130, 255 } };
+        wall_ = kOld[RngNext(rng_) % 6u];
+        trim_ = Shade(wall_, 0.60f);
+        Foundation();
+        Podium();
+        Homes();
+        const Volume v{ 0.0f, 0.0f, b_.halfW - 0.4f, b_.halfD - 0.4f, kStreetFloorH, b_.height };
+        static const Color kCloth[5] = { Color{ 220, 220, 214, 255 }, Color{ 188, 62, 60, 255 }, Color{ 66, 104, 160, 255 }, Color{ 220, 180, 80, 255 }, Color{ 92, 150, 112, 255 } };
+        for (int f = 0; f < 4; ++f) {
+            const Face fc = FaceOf(v, f);
+            for (int k = 0; k < 7; ++k) { // Laundry on its poles, and window cages
+                const float u = RngRange(rng_, -0.85f, 0.85f) * fc.half, y = 1.6f + 3.15f * static_cast<float>(RngNext(rng_) % static_cast<uint32_t>(std::max(1.0f, (v.y1 - v.y0) / 3.15f - 1.0f)));
+                if (k < 4) {
+                    g_.SetColor(Color{ 130, 130, 132, 255 });
+                    BoxOn(g_, fc, u, y + 0.9f, 0.03f, 0.03f, 0.0f, 2.1f);
+                    for (int c = 0; c < 3; ++c) { g_.SetColor(kCloth[RngNext(rng_) % 5u]); BoxOn(g_, fc, u, y + 0.45f, 0.03f, 0.42f, 0.35f + 0.6f * static_cast<float>(c), 0.80f + 0.6f * static_cast<float>(c)); }
+                } else {
+                    g_.SetColor(Color{ 96, 98, 100, 255 });
+                    for (int c = 0; c < 5; ++c) BoxOn(g_, fc, u, y - 0.6f + 0.38f * static_cast<float>(c), 1.05f, 0.035f, 0.0f, 0.70f);
+                }
+            }
+            HangingSigns(f, 2 + static_cast<int>(RngNext(rng_) % 2u));
+        }
+    }
+
+    void HarbourTower() {
+        static const Color kTall[5] = { Color{ 134, 122, 116, 255 }, Color{ 114, 124, 136, 255 }, Color{ 146, 128, 104, 255 }, Color{ 108, 128, 122, 255 }, Color{ 142, 110, 112, 255 } };
+        wall_ = kTall[RngNext(rng_) % 5u];
+        trim_ = Shade(wall_, 0.62f);
+        Foundation();
+        Podium();
+        for (int f = 0; f < 4; ++f) if (Rng01(rng_) < 0.75f) HangingSigns(f, 1 + static_cast<int>(RngNext(rng_) % 2u));
+        if (Rng01(rng_) < 0.42f) {
+            // Glass tower wrapped in lines of light
+            const Volume v{ 0.0f, 0.0f, b_.halfW - 0.9f, b_.halfD - 0.9f, kStreetFloorH, b_.height };
+            const float h = v.y1 - v.y0;
+            Walls(v, 2.2f, 3.4f, kWallGlass, Color{ 40, 56, 72, 255 });
+            for (int f = 0; f < 4; ++f) {
+                const Face fc = FaceOf(v, f);
+                n_.SetColor(b_.neonColor);
+                for (float s : { -1.0f, 1.0f }) BoxOn(n_, fc, s * fc.half, h * 0.5f, 0.10f, h * 0.5f, 0.0f, 0.14f);
+                const int   bays = std::max(2, static_cast<int>(h / (fc.half * 2.4f)));
+                const float bh   = h / static_cast<float>(bays);
+                for (int k = 0; k < bays; ++k) { // Diagonal bracing
+                    const float s = ((k + f) & 1) ? 1.0f : -1.0f, y = bh * static_cast<float>(k);
+                    const Vector3 a = fc.At(-s * fc.half, y, 0.16f), b = fc.At(s * fc.half, y + bh, 0.16f);
+                    n_.SetColor(neonB_);
+                    n_.AddQuad({ a.x, a.y - 0.16f, a.z }, { b.x, b.y - 0.16f, b.z }, { b.x, b.y + 0.16f, b.z }, { a.x, a.y + 0.16f, a.z });
+                    n_.AddQuad({ a.x, a.y + 0.16f, a.z }, { b.x, b.y + 0.16f, b.z }, { b.x, b.y - 0.16f, b.z }, { a.x, a.y - 0.16f, a.z });
+                }
+            }
+            Rooftop(v, true);
+            return;
+        }
+        // Residential tower in the shape of a cross
+        const float h = b_.height - kStreetFloorH;
+        const Volume a{ 0.0f, 0.0f, b_.halfW - 0.6f, b_.halfD * 0.56f, kStreetFloorH, b_.height }, c{ 0.0f, 0.0f, b_.halfW * 0.56f, b_.halfD - 0.6f, kStreetFloorH, b_.height + 1.5f };
+        for (const Volume* v : { &a, &c }) {
+            Walls(*v, 2.3f, 2.9f, kWallHomes, wall_);
+            for (int f = 0; f < 4; ++f) {
+                const Face fc = FaceOf(*v, f);
+                g_.SetColor(Shade(wall_, 1.22f));
+                for (float s : { -0.93f, 0.0f, 0.93f }) BoxOn(g_, fc, s * fc.half, h * 0.5f, 0.24f, h * 0.5f, 0.0f, 0.42f);
+                g_.SetColor(Color{ 132, 136, 140, 255 });
+                for (float y = 2.0f; y < h - 2.0f; y += 2.9f) if (Rng01(rng_) < 0.55f) BoxOn(g_, fc, RngRange(rng_, -0.8f, 0.8f) * fc.half, y, 0.45f, 0.28f, 0.0f, 0.5f);
+            }
+            g_.SetColor(trim_);
+            for (float y = 11.6f; y < h; y += 11.6f) Ledge(g_, *v, kStreetFloorH + y, 0.22f, 0.0f, 0.30f);
+            n_.SetColor(b_.neonColor);
+            Ledge(n_, *v, v->y1 - 0.4f, 0.14f, 0.32f, 0.42f);
+        }
+        Rooftop(c, true);
+    }
+
+    // Stacks of the port: two rows of two containers per layer
+    void Containers() {
+        static const Color kBox[7] = { Color{ 168, 50, 42, 255 }, Color{ 34, 88, 146, 255 }, Color{ 36, 118, 88, 255 }, Color{ 204, 134, 38, 255 }, Color{ 148, 152, 158, 255 }, Color{ 108, 60, 118, 255 }, Color{ 64, 74, 84, 255 } };
+        const int   layers = std::max(1, static_cast<int>(std::round(b_.height / 2.6f)));
+        const float hw = b_.halfW * 0.5f - 0.10f, hd = b_.halfD / 3.0f - 0.05f;
+        for (int y = 0; y < layers; ++y) {
+            for (int i = 0; i < 2; ++i) {
+                for (int k = 0; k < 3; ++k) {
+                    const Color c = kBox[RngNext(rng_) % 7u];
+                    const Volume v{ (i ? 0.5f : -0.5f) * b_.halfW, (static_cast<float>(k) - 1.0f) * b_.halfD * 2.0f / 3.0f, hw, hd, 2.6f * static_cast<float>(y) + 0.06f, 2.6f * static_cast<float>(y) + 2.55f };
+                    g_.SetColor(Shade(c, 0.86f));
+                    g_.AddBox({ v.cx, 0.5f * (v.y0 + v.y1), v.cz }, hw * 2.0f, v.y1 - v.y0, hd * 2.0f);
+                    for (int f = 0; f < 4; ++f) {
+                        if ((f == 0 && k != 2) || (f == 1 && k != 0) || (f == 2 && i != 1) || (f == 3 && i != 0)) continue;
+                        const Face fc = FaceOf(v, f);
+                        g_.SetColor(c);
+                        const int ribs = f < 2 ? 15 : 4;
+                        for (int q = 0; q < ribs; ++q) BoxOn(g_, fc, fc.half * (-0.94f + 1.88f * static_cast<float>(q) / static_cast<float>(ribs - 1)), 1.24f, f < 2 ? 0.16f : 0.12f, 1.12f, 0.0f, 0.07f);
+                        g_.SetColor(Shade(c, 0.6f));
+                        for (float yy : { 0.07f, 2.42f }) BoxOn(g_, fc, 0.0f, yy, fc.half, 0.08f, 0.0f, 0.09f);
+                    }
+                }
+            }
+        }
+    }
+
+    // Tall signs sticking out over the pavement, readable from both directions of the avenue
+    void BladeSigns() {
+        const Volume v{ 0.0f, 0.0f, b_.halfW, b_.halfD, 0.0f, b_.height };
+        const float topY = std::min(b_.height * 0.82f, 30.0f);
+        for (int f = 0; f < 4; ++f) {
+            if (Rng01(rng_) > 0.55f) continue;
+            const Face fc = FaceOf(v, f);
+            const float size = RngRange(rng_, 1.3f, 1.9f), step = size * 1.18f;
+            const int count = std::clamp(static_cast<int>((topY - 8.0f) / step), 2, 7);
+            const float u  = ((RngNext(rng_) & 1u) ? 1.0f : -1.0f) * fc.half * RngRange(rng_, 0.45f, 0.85f);
+            const float y0 = 7.2f, hv = step * static_cast<float>(count) * 0.5f + 0.25f;
+            const Color sc = (Rng01(rng_) < 0.65f) ? b_.neonColor : neonB_;
+            g_.SetColor(Color{ 20, 22, 32, 255 });
+            BoxOn(g_, fc, u, y0 + hv, 0.16f, hv, 0.5f, 0.7f + size * 1.15f);
+            g_.SetColor(trim_);
+            BoxOn(g_, fc, u, y0 + 0.4f, 0.07f, 0.07f, -0.6f, 0.6f);
+            BoxOn(g_, fc, u, y0 + hv * 2.0f - 0.4f, 0.07f, 0.07f, -0.6f, 0.6f);
+            const float mid = 0.6f + size * 0.575f;
+            const float gy  = y0 + 0.25f + step * 0.5f;
+            Glyphs(fc.At(u + 0.20f, gy, mid), Vector3Negate(fc.n), { 0, step, 0 }, count, size, sc); // Seen from +t
+            Glyphs(fc.At(u - 0.20f, gy, mid), fc.n,                { 0, step, 0 }, count, size, sc); // Seen from -t
+            n_.SetColor(sc);
+            BoxOn(n_, fc, u, y0 + hv * 2.0f + 0.06f, 0.18f, 0.06f, 0.5f, 0.72f + size * 1.15f);
+        }
+    }
+};
+
+} // namespace
+
+void BuildCityBuildingMesh(const CityArena& arena, const CityBuilding& b, int index, ArenaMeshBuilder& body, ArenaMeshBuilder& neon,
+                           std::vector<CityScreen>& screens, bool simple) {
+    BuildingWriter(arena, b, index, body, neon, screens, simple).Build();
+    // Steep streets: the buried side of a building stays above the ceiling of the tunnel that runs under it
+    for (ArenaMeshBuilder* m : { &body, &neon }) {
+        for (size_t i = 0; i + 2 < m->verts.size(); i += 3) {
+            if (m->verts[i + 1] > 0.5f) continue;
+            const Vector3 w = b.PointToWorld(m->verts[i], m->verts[i + 1], m->verts[i + 2]);
+            const Vector2 q = arena.ToPlan(w.x, w.z);
+            if (InTunnelFlat(q.x, q.y, 6.0f)) m->verts[i + 1] = std::max(m->verts[i + 1], arena.TerrainY(w.x, w.z) - 1.0f - b.center.y);
+        }
+    }
+}
+
+void BuildStreetPropMesh(CityLightPropKind kind, ArenaMeshBuilder& g) {
+    // Leaf card seen from both sides: the shader cuts the leaves out of it (u from 10 = twigs, from 20 = palm frond)
+    auto card = [&](const Vector3 (&p)[4], float u0, float v0, float v1, Vector3 n) {
+        const Vector2 t[4] = { { u0, v0 }, { u0 + 0.999f, v0 }, { u0 + 0.999f, v1 }, { u0, v1 } };
+        g.AddTexturedQuad(p, t, n);
+        const Vector3 r[4] = { p[3], p[2], p[1], p[0] };
+        const Vector2 q[4] = { t[3], t[2], t[1], t[0] };
+        g.AddTexturedQuad(r, q, n);
+    };
+    auto limb = [&](Vector3 a, Vector3 b, float ra, float rb, int segs) {
+        const Vector3 d = Vector3Normalize(Vector3Subtract(b, a)), x = Vector3Normalize(Vector3CrossProduct(d, std::fabs(d.y) > 0.9f ? Vector3{ 1, 0, 0 } : Vector3{ 0, 1, 0 })), z = Vector3CrossProduct(d, x);
+        auto on = [&](Vector3 c, float r, float an) { return Vector3Add(c, Vector3Add(Vector3Scale(x, std::cos(an) * r), Vector3Scale(z, std::sin(an) * r))); };
+        const Vector3 mid = Vector3Scale(Vector3Add(a, b), 0.5f);
+        for (int i = 0; i < segs; ++i) {
+            const float a0 = 2.0f * PI * static_cast<float>(i) / static_cast<float>(segs), a1 = 2.0f * PI * static_cast<float>(i + 1) / static_cast<float>(segs);
+            g.AddQuadOut(on(a, ra, a0), on(a, ra, a1), on(b, rb, a1), on(b, rb, a0), mid);
+        }
+    };
+    auto foliage = [&](Color c) {
+        uint32_t rng = 0x5EED1234u + c.r * 77u;
+        g.SetColor(Color{ 74, 78, 88, 255 });
+        g.AddBox({ 0.0f, 0.24f, 0.0f }, 1.5f, 0.48f, 1.5f);
+        g.SetColor(Color{ 58, 42, 32, 255 });
+        g.AddBox({ 0.0f, 0.50f, 0.0f }, 1.3f, 0.06f, 1.3f);
+        g.SetColor(Color{ 92, 72, 58, 255 });
+        limb({ 0, 0.4f, 0 }, { 0.06f, 1.6f, 0.03f }, 0.17f, 0.12f, 9);
+        limb({ 0.06f, 1.6f, 0.03f }, { 0.0f, 3.4f, 0.0f }, 0.12f, 0.06f, 8);
+        const float o[8][4] = { { 0.0f, 4.1f, 0.0f, 1.45f }, { 1.05f, 3.4f, 0.35f, 1.05f }, { -0.95f, 3.5f, -0.45f, 1.10f }, { 0.25f, 3.3f, -1.10f, 1.0f },
+                                { -0.35f, 3.2f, 1.10f, 1.0f }, { 0.25f, 5.0f, 0.15f, 0.95f }, { -0.65f, 4.4f, 0.55f, 0.95f }, { 0.75f, 4.35f, -0.55f, 0.95f } };
+        for (int i = 1; i < 5; ++i) limb({ 0.04f, 2.0f + 0.25f * static_cast<float>(i), 0.0f }, { o[i][0] * 0.8f, o[i][1], o[i][2] * 0.8f }, 0.06f, 0.025f, 5);
+        for (int i = 0; i < 8; ++i) {
+            const int n = static_cast<int>(46.0f * o[i][3] * o[i][3]);
+            for (int k = 0; k < n; ++k) {
+                const float y = RngRange(rng, -1.0f, 1.0f), a = RngRange(rng, 0.0f, 2.0f * PI), r = std::sqrt(1.0f - y * y);
+                const Vector3 d{ std::cos(a) * r, y, std::sin(a) * r };
+                const float rad = o[i][3] * std::pow(RngRange(rng, 0.25f, 1.0f), 0.4f), s = RngRange(rng, 0.28f, 0.44f);
+                const Vector3 q{ o[i][0] + d.x * rad, o[i][1] + d.y * rad * 0.88f, o[i][2] + d.z * rad };
+                Vector3 t = Vector3Normalize(Vector3CrossProduct(d, { RngRange(rng, -1, 1), RngRange(rng, -1, 1), RngRange(rng, -1, 1) }));
+                Vector3 b = Vector3Normalize(Vector3Add(Vector3CrossProduct(d, t), Vector3Scale(d, RngRange(rng, -0.7f, 0.7f))));
+                t = Vector3Scale(t, s); b = Vector3Scale(b, s);
+                // Darker inside the crown and at the bottom: light is already partly stopped there
+                const float shade = (0.52f + 0.48f * rad / o[i][3]) * (0.72f + 0.28f * std::clamp((q.y - 2.4f) / 2.4f, 0.0f, 1.0f)) * RngRange(rng, 0.80f, 1.12f);
+                g.SetColor(Shade(c, shade));
+                const Vector3 p[4] = { Vector3Subtract(Vector3Subtract(q, t), b), Vector3Subtract(Vector3Add(q, t), b), Vector3Add(Vector3Add(q, t), b), Vector3Add(Vector3Subtract(q, t), b) };
+                card(p, 10.0f + std::floor(RngRange(rng, 0.0f, 8.0f)), 0.0f, 0.999f, Vector3Normalize(Vector3Add(d, { 0.0f, 0.35f, 0.0f })));
+            }
+        }
+    };
+    switch (kind) {
+        case CityLightPropKind::Tree:    foliage(Color{ 62, 128, 74, 255 });  break;
+        case CityLightPropKind::Blossom: foliage(Color{ 226, 122, 168, 255 }); break;
+        case CityLightPropKind::Bench:
+            g.SetColor(Color{ 122, 86, 58, 255 });
+            for (float z : { -0.22f, 0.0f, 0.22f }) g.AddBox({ 0.0f, 0.55f, z }, 2.0f, 0.07f, 0.17f);
+            for (float y : { 0.80f, 1.02f })        g.AddBox({ 0.0f, y, -0.34f }, 2.0f, 0.16f, 0.06f);
+            g.SetColor(Color{ 58, 62, 74, 255 });
+            for (float x : { -0.8f, 0.8f }) { g.AddBox({ x, 0.27f, 0.0f }, 0.09f, 0.54f, 0.52f); g.AddBox({ x, 0.80f, -0.38f }, 0.09f, 0.60f, 0.07f); }
+            break;
+        case CityLightPropKind::Vending:
+            g.SetColor(Color{ 46, 54, 78, 255 });
+            g.AddBox({ 0.0f, 1.05f, 0.0f }, 1.15f, 2.1f, 0.85f);
+            g.SetColor(Color{ 210, 240, 255, 255 });
+            g.AddBox({ -0.12f, 1.35f, 0.44f }, 0.72f, 1.15f, 0.04f);
+            for (int r = 0; r < 3; ++r) {
+                for (int c = 0; c < 4; ++c) {
+                    g.SetColor((r + c) % 3 == 0 ? Color{ 235, 60, 70, 255 } : ((r + c) % 3 == 1 ? Color{ 50, 170, 235, 255 } : Color{ 250, 190, 50, 255 }));
+                    g.AddBox({ -0.38f + 0.17f * static_cast<float>(c), 0.98f + 0.36f * static_cast<float>(r), 0.48f }, 0.11f, 0.22f, 0.04f);
+                }
+            }
+            break;
+        case CityLightPropKind::Stall:
+            g.SetColor(Color{ 92, 66, 50, 255 });
+            g.AddBox({ 0.0f, 0.55f, 0.55f }, 3.4f, 1.1f, 0.5f);
+            g.SetColor(Color{ 66, 58, 62, 255 });
+            g.AddBox({ 0.0f, 1.35f, -0.95f }, 3.4f, 2.7f, 0.12f);
+            for (float x : { -1.62f, 1.62f }) g.AddBox({ x, 1.35f, 0.85f }, 0.12f, 2.7f, 0.12f);
+            for (int k = 0; k < 6; ++k) {
+                g.SetColor((k & 1) ? Color{ 236, 230, 218, 255 } : Color{ 204, 48, 52, 255 });
+                g.AddSlabRamp({ -1.55f + 0.62f * static_cast<float>(k), 2.95f, -1.05f }, { -1.55f + 0.62f * static_cast<float>(k), 2.45f, 1.35f }, 0.31f, 0.08f);
+            }
+            for (int k = 0; k < 3; ++k) {
+                g.SetColor(Color{ 255, 176, 84, 255 });
+                g.AddOctahedron({ -1.0f + static_cast<float>(k), 2.05f, 1.1f }, 0.2f, 0.28f);
+            }
+            break;
+        case CityLightPropKind::Bin:
+            g.SetColor(Color{ 54, 84, 78, 255 });
+            g.AddBox({ 0.0f, 0.55f, 0.0f }, 0.75f, 1.0f, 0.70f);
+            g.SetColor(Color{ 38, 44, 52, 255 });
+            g.AddBox({ 0.0f, 1.09f, 0.0f }, 0.85f, 0.10f, 0.80f);
+            break;
+        case CityLightPropKind::Palm: {
+            Vector3 p{ 0.0f, 0.0f, 0.0f };
+            for (int k = 0; k < 26; ++k) { // Curved trunk, ringed by the scars of the old fronds
+                const float t = static_cast<float>(k) / 26.0f, r = 0.25f - 0.10f * t + (k == 0 ? 0.08f : 0.0f);
+                const Vector3 q{ 1.0f * std::pow(static_cast<float>(k + 1) / 26.0f, 2.0f), p.y + 0.30f, 0.0f };
+                g.SetColor(Shade(Color{ 150, 128, 104, 255 }, (k & 1) ? 0.88f : 1.0f));
+                limb(p, q, r, r * 0.90f, 10);
+                p = q;
+            }
+            uint32_t rng = 0xA17E5EEDu;
+            for (int k = 0; k < 22; ++k) { // Fronds: a folded ribbon along an arc
+                const float a = 2.0f * PI * (static_cast<float>(k) * 0.382f), lift = 1.15f - 1.75f * static_cast<float>(k) / 22.0f, len = RngRange(rng, 3.0f, 3.7f);
+                const float c = std::cos(a), s = std::sin(a);
+                const Color leafC = Shade(k > 18 ? Color{ 150, 128, 70, 255 } : Color{ 82, 140, 58, 255 }, RngRange(rng, 0.80f, 1.08f));
+                Vector3 prev = p;
+                const int n = 7;
+                for (int q = 1; q <= n; ++q) {
+                    const float t = static_cast<float>(q) / n, el = lift - 1.9f * t * t * (0.55f + 0.2f * lift);
+                    const Vector3 dir{ c * std::cos(el), std::sin(el), s * std::cos(el) };
+                    const Vector3 cur = Vector3Add(prev, Vector3Scale(dir, len / n));
+                    auto wid = [&](float x) { return 0.62f * std::sin(PI * std::min(1.0f, 0.10f + 0.86f * x)) + 0.05f; };
+                    const float w0 = wid(t - 1.0f / n), w1 = wid(t);
+                    const Vector3 sd{ -s, 0.0f, c }, up = Vector3CrossProduct(sd, dir);
+                    g.SetColor(leafC);
+                    for (float side : { 1.0f, -1.0f }) {
+                        auto edge = [&](Vector3 o, float w) { return Vector3Add(o, Vector3Add(Vector3Scale(sd, side * w), Vector3{ 0.0f, -0.42f * w, 0.0f })); };
+                        const Vector3 v[4] = { prev, cur, edge(cur, w1), edge(prev, w0) };
+                        const float u0 = 20.0f + (t - 1.0f / n), u1 = 20.0f + t - 0.001f;
+                        const Vector2 tx[4] = { { u0, 0.0f }, { u1, 0.0f }, { u1, 0.999f }, { u0, 0.999f } };
+                        const Vector3 nn = Vector3Normalize(Vector3Add(Vector3Scale(up, up.y < 0.0f ? -1.0f : 1.0f), Vector3Scale(sd, side * 0.45f)));
+                        g.AddTexturedQuad(v, tx, nn);
+                        const Vector3 r[4] = { v[3], v[2], v[1], v[0] };
+                        const Vector2 ry[4] = { tx[3], tx[2], tx[1], tx[0] };
+                        g.AddTexturedQuad(r, ry, nn);
+                    }
+                    prev = cur;
+                }
+            }
+            g.SetColor(Color{ 118, 80, 44, 255 });
+            for (int k = 0; k < 4; ++k) g.AddOctahedron({ p.x + 0.26f * std::cos(static_cast<float>(k) * 1.57f), p.y - 0.18f, p.z + 0.26f * std::sin(static_cast<float>(k) * 1.57f) }, 0.15f, 0.18f);
+            break;
+        }
+        case CityLightPropKind::Parasol:
+            g.SetColor(Color{ 238, 234, 226, 255 });
+            g.AddBox({ 0.0f, 1.2f, 0.0f }, 0.07f, 2.4f, 0.07f);
+            for (int k = 0; k < 10; ++k) {
+                const float a0 = 2.0f * PI * static_cast<float>(k) / 10.0f, a1 = a0 + 2.0f * PI / 10.0f;
+                g.SetColor((k & 1) ? Color{ 240, 236, 228, 255 } : Color{ 232, 82, 78, 255 });
+                const Vector3 p0{ std::cos(a0) * 1.55f, 2.0f, std::sin(a0) * 1.55f }, p1{ std::cos(a1) * 1.55f, 2.0f, std::sin(a1) * 1.55f }, t{ 0.0f, 2.6f, 0.0f };
+                g.AddTri(t, p1, p0);
+                g.AddTri(t, p0, p1);
+            }
+            g.SetColor(Color{ 74, 168, 196, 255 });
+            g.AddBox({ 1.1f, 0.10f, 0.6f }, 0.8f, 0.06f, 1.9f);
+            g.SetColor(Color{ 246, 210, 96, 255 });
+            g.AddBox({ -1.0f, 0.10f, 0.5f }, 0.8f, 0.06f, 1.9f);
+            break;
+        default: break;
+    }
+}
+
+void BuildSkyCarMesh(ArenaMeshBuilder& g) {
+    g.SetColor(Color{ 58, 66, 86, 255 });
+    g.AddBox({ 0.0f, 0.0f, 0.0f }, 2.1f, 0.55f, 5.0f);
+    g.AddBox({ 0.0f, 0.02f, 2.75f }, 1.6f, 0.38f, 0.7f);
+    g.SetColor(Color{ 24, 32, 48, 255 });
+    g.AddSlabRamp({ 0.0f, 0.75f, 0.6f }, { 0.0f, 0.30f, 1.9f }, 0.78f, 0.12f);
+    g.AddBox({ 0.0f, 0.52f, -0.5f }, 1.6f, 0.52f, 2.2f);
+    g.SetColor(Color{ 96, 104, 122, 255 });
+    for (float x : { -1.25f, 1.25f }) for (float z : { -1.6f, 1.6f }) g.AddBox({ x, -0.12f, z }, 0.55f, 0.42f, 1.3f);
+    g.AddBox({ 0.0f, 0.75f, -2.35f }, 2.3f, 0.08f, 0.45f);
+}
+
+} // namespace game

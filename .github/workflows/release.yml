@@ -1,0 +1,153 @@
+# Chaque envoi sur main compile le jeu, le teste et publie une release.
+# Version : les trois premiers nombres viennent de src/config.h, le quatrieme est donne par GitHub et ne fait que monter.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Une compilation a la fois, dans l'ordre des envois, sans en sauter
+concurrency:
+  group: release
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Secrets presents, et absents des fichiers publics
+        env:
+          EOS_PRODUCT_ID: ${{ secrets.EOS_PRODUCT_ID }}
+          EOS_SANDBOX_ID: ${{ secrets.EOS_SANDBOX_ID }}
+          EOS_DEPLOYMENT_ID: ${{ secrets.EOS_DEPLOYMENT_ID }}
+          EOS_CLIENT_ID: ${{ secrets.EOS_CLIENT_ID }}
+          EOS_CLIENT_SECRET: ${{ secrets.EOS_CLIENT_SECRET }}
+          EOS_SDK_KEY: ${{ secrets.EOS_SDK_KEY }}
+        run: |
+          $missing = 'EOS_PRODUCT_ID','EOS_SANDBOX_ID','EOS_DEPLOYMENT_ID','EOS_CLIENT_ID','EOS_CLIENT_SECRET','EOS_SDK_KEY' |
+            Where-Object { -not "$([Environment]::GetEnvironmentVariable($_))".Trim() }
+          if ($missing) {
+            Write-Output "::error::Secrets manquants : $($missing -join ', '). A ajouter dans Settings > Secrets and variables > Actions, puis relancer."
+            exit 1
+          }
+          ./dev/check_secrets.ps1
+          exit $LASTEXITCODE
+
+      - name: Numero de version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $m = [regex]::Match((Get-Content src/config.h -Raw), 'kGameVersion\s*=\s*"(\d+)\.(\d+)\.(\d+)"')
+          if (-not $m.Success) { Write-Output '::error::kGameVersion illisible dans src/config.h'; exit 1 }
+          $base = [version]"$($m.Groups[1].Value).$($m.Groups[2].Value).$($m.Groups[3].Value)"
+          $tags = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not) | .tag_name'
+          if ($LASTEXITCODE) { exit 1 }
+          $last = @($tags) | Where-Object { $_ -match '^v\d+\.\d+\.\d+\.\d+$' } | ForEach-Object { [version]$_.Substring(1) } | Sort-Object | Select-Object -Last 1
+          if ([int]$env:GITHUB_RUN_ATTEMPT -gt 1) {
+            $head = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_REF_NAME" --jq .sha
+            if ($head -ne $env:GITHUB_SHA) { Write-Output '::error::Un envoi plus recent existe : relancer une ancienne compilation publierait un jeu plus vieux.'; exit 1 }
+          }
+          $build = [int]$env:GITHUB_RUN_NUMBER
+          if ($last) { # Toujours au-dessus de la derniere release, meme si config.h a recule
+            $lastBase = [version]"$($last.Major).$($last.Minor).$($last.Build)"
+            if ($lastBase -gt $base) { $base = $lastBase }
+            if ($lastBase -eq $base -and $build -le $last.Revision) { $build = $last.Revision + 1 }
+          }
+          "APEX_VERSION=$base"         >> $env:GITHUB_ENV
+          "APEX_BUILD=$build"          >> $env:GITHUB_ENV
+          "APEX_REPO=$env:GITHUB_REPOSITORY" >> $env:GITHUB_ENV
+          "FULL_VERSION=$base.$build"  >> $env:GITHUB_ENV
+          Write-Output "Version $base.$build (release precedente : $last)"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            tools
+            deps/raylib-5.5
+            build/libraylib.a
+          key: outils-${{ hashFiles('setup.cmd', 'build.cmd') }}
+
+      - name: Outils (w64devkit, raylib)
+        shell: cmd
+        run: call .\setup.cmd
+
+      - name: SDK et identifiants Epic
+        env:
+          EOS_PRODUCT_ID: ${{ secrets.EOS_PRODUCT_ID }}
+          EOS_SANDBOX_ID: ${{ secrets.EOS_SANDBOX_ID }}
+          EOS_DEPLOYMENT_ID: ${{ secrets.EOS_DEPLOYMENT_ID }}
+          EOS_CLIENT_ID: ${{ secrets.EOS_CLIENT_ID }}
+          EOS_CLIENT_SECRET: ${{ secrets.EOS_CLIENT_SECRET }}
+          EOS_SDK_KEY: ${{ secrets.EOS_SDK_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./dev/epic_sdk.ps1 -Unpack
+          $lines = @('#pragma once')
+          foreach ($n in 'PRODUCT_ID','SANDBOX_ID','DEPLOYMENT_ID','CLIENT_ID','CLIENT_SECRET') {
+            $v = [Environment]::GetEnvironmentVariable("EOS_$n").Trim()
+            if ($v -notmatch '^[A-Za-z0-9+/=_\-]+$') { Write-Output "::error::Le secret EOS_$n contient un caractere inattendu (espace, guillemet...)"; exit 1 }
+            $lines += "#define EOS_CFG_$n `"$v`""
+          }
+          Set-Content src/eos_config_local.h $lines -Encoding ascii
+
+      - name: Compilation
+        shell: cmd
+        run: call .\build.cmd
+
+      - name: Controles
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmd /c "dist\game.exe --version > .temp\version.log"
+          $got = (Get-Content .temp/version.log -Raw).Trim()
+          if ($got -ne $env:FULL_VERSION) { Write-Output "::error::Le jeu annonce $got au lieu de $env:FULL_VERSION"; exit 1 }
+          $exe = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes("$PWD/dist/game.exe"))
+          foreach ($m in [regex]::Matches((Get-Content src/eos_config_local.h -Raw), '#define EOS_CFG_(\w+) "([^"]+)"')) {
+            if ($exe.Contains($m.Groups[2].Value)) { Write-Output "::error::$($m.Groups[1].Value) est lisible dans game.exe"; exit 1 }
+          }
+          foreach ($try in 1..2) {
+            cmd /c "dist\game.exe --dm-test > .temp\dm-test.log 2>&1"
+            $code = $LASTEXITCODE
+            if ($code -eq 0) { break }
+            Get-Content .temp/dm-test.log | Select-String 'FAIL'
+          }
+          if ($code -ne 0) { Write-Output "::error::Tests du jeu en echec ($code)"; exit 1 }
+          Write-Output "Version $got, identifiants masques, tests du jeu reussis"
+
+      - name: Publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = New-Item -ItemType Directory -Force out
+          $pack = New-Item -ItemType Directory -Force out/ApexDeathmatch
+          Copy-Item dist/game.exe, dist/EOSSDK-Win64-Shipping.dll, dist/README.txt $pack
+          Compress-Archive $pack "$out/ApexDeathmatch.zip"
+          $zip = Get-Item "$out/ApexDeathmatch.zip"
+          $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$out/version.txt", "version=$env:FULL_VERSION`nsha256=$sha`nsize=$($zip.Length)`n")
+          $text = git log -1 --pretty=%B
+          Set-Content "$out/notes.md" (@($text) + '', 'Pour jouer : telecharger `ApexDeathmatch.zip`, le decompresser, lancer `game.exe`. Les mises a jour suivantes se font au lancement du jeu.')
+          $tag = "v$env:FULL_VERSION"
+          # Brouillon d'abord : la release ne devient visible du jeu qu'une fois complete
+          gh release create $tag "$out/ApexDeathmatch.zip" "$out/version.txt" --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Apex Deathmatch $env:FULL_VERSION" --notes-file "$out/notes.md" --draft
+          if ($LASTEXITCODE) { exit 1 }
+          gh release edit $tag --repo $env:GITHUB_REPOSITORY --draft=false --latest
+          exit $LASTEXITCODE
+
+      - name: Effacement des identifiants
+        if: always()
+        run: Remove-Item src/eos_config_local.h -ErrorAction Ignore; exit 0
