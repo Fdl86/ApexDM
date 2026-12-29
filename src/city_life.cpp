@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 
 namespace game {
 
@@ -37,6 +38,49 @@ float WalkFrom(float x, float z, float h) { // Closest point of the same walk
 }
 
 } // namespace
+
+// ============================================================================
+// Light and weather
+// ============================================================================
+
+float DmSky::Power(uint32_t seed) const {
+    if (black <= 0.0f) return 1.0f;
+    const float left = (0.10f + 0.80f * static_cast<float>((seed * 2654435761u) >> 20 & 0xFFFu) / 4095.0f - black) / 0.10f;
+    if (left >= 1.0f || left <= 0.0f) return left >= 1.0f ? 1.0f : 0.0f;
+    const uint32_t h = (static_cast<uint32_t>(time * 19.0f) * 73856093u) ^ (seed * 19349663u);
+    return ((h >> 7) & 3u) == 0u ? 0.10f : 0.35f + 0.65f * left; // Tubes flickering before they die
+}
+
+DmSky DeathmatchWorld::GetSky() const {
+    auto ease = [](float x) { x = std::clamp(x, 0.0f, 1.0f); return x * x * (3.0f - 2.0f * x); };
+    DmSky s;
+    s.time = matchTime_;
+    s.day  = ambiance_ == DmAmbiance::Sunny ? 1.0f : 0.0f;
+    s.dusk = ambiance_ == DmAmbiance::Dusk ? 1.0f : 0.0f;
+    s.rain = s.wet = ambiance_ == DmAmbiance::NeonRain ? 1.0f : 0.0f;
+    if (ambiance_ == DmAmbiance::Dynamic) {
+        // Day, dusk, night, dawn: share of the day, then of the low sun, at each moment of the cycle
+        struct Key { float at, day, dusk; };
+        static const Key keys[] = { { 0.00f, 1, 0 }, { 0.28f, 1, 0 }, { 0.38f, 0, 1 }, { 0.45f, 0, 1 }, { 0.54f, 0, 0 }, { 0.84f, 0, 0 }, { 0.91f, 0, 1 }, { 0.94f, 0, 1 }, { 1.00f, 1, 0 } };
+        const float t = std::fmod(skyClock_ / kDM.skyCycleSec, 1.0f);
+        for (size_t i = 0; i + 1 < std::size(keys); ++i) {
+            if (t < keys[i].at || t > keys[i + 1].at) continue;
+            const float k = ease((t - keys[i].at) / (keys[i + 1].at - keys[i].at));
+            s.day  = keys[i].day  + (keys[i + 1].day  - keys[i].day)  * k;
+            s.dusk = keys[i].dusk + (keys[i + 1].dusk - keys[i].dusk) * k;
+            break;
+        }
+        const float r = std::fmod(skyClock_, kDM.rainPeriodSec) - 0.45f * kDM.rainPeriodSec;
+        s.rain = ease(std::min(r, kDM.rainDurationSec - r) / kDM.rainFadeSec);
+        s.wet  = std::max(s.rain, r > 0.0f ? ease(r / kDM.rainFadeSec) * ease((kDM.rainDurationSec + kDM.rainDrySec - r) / kDM.rainDrySec) : 0.0f);
+    }
+    s.night = std::max(0.0f, 1.0f - s.day - s.dusk);
+    if (blackoutTimer_ > 0.0f) {
+        s.black = std::min(ease((kDM.blackoutDuration - blackoutTimer_) / kDM.blackoutFadeIn), ease(blackoutTimer_ / kDM.blackoutFadeOut));
+        s.day *= 1.0f - s.black; s.dusk *= 1.0f - s.black; s.night *= 1.0f - s.black;
+    }
+    return s;
+}
 
 // ============================================================================
 // Pedestrians
@@ -349,8 +393,9 @@ void DeathmatchWorld::UpdateNitro(DmCar& car, bool wanted, float dt) {
     else if (!car.nitroOn && car.nitro >= kDM.nitroMinStart) {
         car.nitroOn = true;
         if (car.isPlayer) audioEvents_.nitroStart = true;
+        if (car.archetype == DmArchetype::ArmoredMuscle && city_) ShootHook(car, *city_);
     }
-    car.nitro = std::clamp(car.nitro + (car.nitroOn ? -kDM.nitroDrainPerSec : kDM.nitroRegenPerSec) * dt, 0.0f, 1.0f);
+    car.nitro = std::clamp(car.nitro + (car.nitroOn ? -kDM.nitroDrainPerSec : kDM.nitroRegenPerSec * kDM.archetypes[static_cast<int>(car.archetype)].nitroGain) * dt, 0.0f, 1.0f);
 }
 
 void DeathmatchWorld::UpdateNearMiss(DmCar& car, const CityArena& arena, float dt) {
@@ -359,7 +404,7 @@ void DeathmatchWorld::UpdateNearMiss(DmCar& car, const CityArena& arena, float d
     if (car.hitCooldown > 0.0f) { car.nearMissCd = std::max(car.nearMissCd, 0.5f); return; } // Touched: not a near miss
     const float speed = std::hypot(car.vel.x, car.vel.z);
     if (speed < kDM.nearMissMinSpeed || car.airborne) return;
-    const float gain = std::clamp(speed / 48.0f, 0.6f, 1.2f);
+    const float gain = std::clamp(speed / 48.0f, 0.6f, 1.2f) * kDM.archetypes[static_cast<int>(car.archetype)].nitroGain;
 
     if (car.nearMissCd <= 0.0f) {
         const Vector3 f = car.GetForward(), r = car.GetRight();
@@ -511,7 +556,8 @@ void DeathmatchWorld::UpdateCranes(CityArena& arena, float dt) {
             if (s.hitWall && b.speed > 3.0f) {
                 if (s.hitBuildingIdx >= 0 && s.hitBuildingIdx != b.lastBuilding) {
                     b.lastBuilding = s.hitBuildingIdx;
-                    if (IsAuthority()) arena.ApplyBuildingDamage(s.hitBuildingIdx, kDM.craneBallBldgDmg, b.ownerId);
+                    HitFacade(arena, s.hitBuildingIdx, b.pos, 2.8f, 8);
+            DamageBuilding(arena, s.hitBuildingIdx, kDM.craneBallBldgDmg, b.ownerId);
                 }
                 b.way = -b.way; b.speed *= 0.45f; // Bounces back
                 next  = Vector3{ b.pos.x, b.pos.y - R, b.pos.z };
@@ -695,7 +741,7 @@ void DeathmatchWorld::UpdateCollapse(CityArena& arena, int idx, float dt) {
             AddParticle(ParticleKind::Smoke, { c.x + std::cos(a) * (b.halfW + 1.0f), c.y + rnd(-0.6f, 1.6f), c.z + std::sin(a) * (b.halfW + 1.0f) },
                         { std::cos(a) * sp, rnd(0.2f, 1.8f), std::sin(a) * sp }, Color{ 150, 145, 138, 205 }, rnd(2.4f, 4.4f), rnd(2.0f, 3.6f), 2.4f);
         }
-        for (int k = 0; k < 28 && debris_.size() < 180; ++k) {
+        for (int k = 0; k < 28 && static_cast<int>(debris_.size()) < (fxHigh_ ? kDM.debrisMaxHigh : kDM.debrisMaxLow); ++k) {
             DmDebrisBlock db{};
             const float a = rnd(0.0f, 2.0f * PI), sp = rnd(5.0f, 17.0f);
             db.pos     = { c.x + std::cos(a) * b.halfW * 0.6f, c.y + rnd(1.0f, 6.0f), c.z + std::sin(a) * b.halfW * 0.6f };
@@ -716,7 +762,7 @@ void DeathmatchWorld::UpdateCollapse(CityArena& arena, int idx, float dt) {
         const bool under = now >= kDM.collapseCrushStart && now <= kDM.collapseCrushEnd, street = now >= kDM.collapseLandStart && now <= kDM.collapseCrushEnd;
         const float ex = b.halfW + kDM.collapseCrushPad, ez = b.halfD + kDM.collapseCrushPad;
         for (auto& c : cars_) {
-            if (!under || !c.alive || c.invulnTimer > 0.0f || (b.crushedMask & (1u << c.id)) != 0u || std::fabs(arena.RelativeY(c.pos)) > 4.5f) continue;
+            if (!under || !c.alive || c.invulnTimer > 0.0f || c.bulldozeTimer > 0.0f || (b.crushedMask & (1u << c.id)) != 0u || std::fabs(arena.RelativeY(c.pos)) > 4.5f) continue;
             const Vector2 l = b.ToLocal(c.pos.x, c.pos.z);
             if (!(std::fabs(l.x) <= ex && std::fabs(l.y) <= ez) && !(street && b.InFallZone(c.pos.x, c.pos.z, 1.0f))) continue;
             b.crushedMask |= (1u << c.id);
@@ -725,7 +771,7 @@ void DeathmatchWorld::UpdateCollapse(CityArena& arena, int idx, float dt) {
         for (auto& p : peds_) {
             if (street && p.state <= PedState::Panic && b.InFallZone(p.pos.x, p.pos.z, 1.0f)) ThrowPed(p, { b.fallDir.x * 12.0f, 8.0f, b.fallDir.y * 12.0f });
         }
-        // Domino effect: three buildings in a row at most
+        // Domino effect
         if (!b.neighboursHit && now >= kDM.collapseLandStart) {
             b.neighboursHit = true;
             auto& all = arena.GetBuildings();

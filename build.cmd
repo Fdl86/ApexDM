@@ -13,7 +13,7 @@ set "RL_OBJ_DIR=%BUILD_DIR%\raylib_obj"
 set "APP_OBJ_DIR=%BUILD_DIR%\obj"
 set "DIST_DIR=%ROOT%dist"
 set "TEMP_DIR=%ROOT%.temp"
-set "MODULES=persistence input city_arena city_ground city_buildings city_life car_look vehicle_build vehicles deathmatch deathmatch_tests music audio realism renderer net profile update hud main"
+set "MODULES=persistence input city_arena city_ground city_buildings city_life abilities launchers facades car_look vehicle_build vehicles deathmatch deathmatch_tests music audio realism renderer net profile update hud main"
 
 :: Verification des prerequis locaux
 if not exist "%W64_BIN%\g++.exe" (

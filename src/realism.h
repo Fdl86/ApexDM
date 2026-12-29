@@ -16,6 +16,7 @@ public:
         float   weather[4]{}, dayNight[4]{}, celestial[4]{};
         float   time = 0.0f, realistic = 1.0f;
         float   ground[3]{};  // Light sent back by the streets
+        float   sunFade = 1.0f; // 0 = hidden by a blackout
         int     key = 0;      // A change forces a new sky map
     };
     struct GatherParams {

@@ -25,6 +25,9 @@ enum class CityStyle : uint8_t {
     Containers = 5  // Hong Kong: stacks of the port
 };
 
+// Hole in a wall: position along the wall, height, side (0 +X, 1 -X, 2 +Z, 3 -Z), radius
+struct FacadeHole { float u, y, side, r; };
+
 struct CityBuilding {
     int               id             = 0;
     int               blockX         = 0; // 0..8
@@ -47,6 +50,11 @@ struct CityBuilding {
     bool              neighboursHit  = false;
     int               lastAttackerId = -1;
     uint32_t          crushedMask    = 0u;   // Cars already hit by this collapse (one bit per car id)
+    std::vector<FacadeHole> holes;            // Marks of the shots
+    Vector3           lastHit{ 0, 0, 0 };
+    int               stage          = 0;    // 0 sound, 1 damaged, 2 gutted
+    float             biteX = 0.0f, biteZ = 0.0f, biteY = 0.0f, biteSize = 0.0f; // Corner torn off: corner, lowest height, width (0 = none)
+    float             fxTimer        = 0.0f;
     int               archetypeIdx   = 0;    // 0..4
     int               neonIdx        = 0;    // 0..4 facade palette
     Color             neonColor{ 0, 238, 255, 255 };
@@ -221,7 +229,8 @@ public:
     void ResetDynamicState();
 
     // O(1) spatial-grid physics & collision query across all 3 vertical levels
-    CityArenaSample SampleGroundAndWalls(Vector3 pos, float radius, float prevY) const;
+    CityArenaSample SampleGroundAndWalls(Vector3 pos, float radius, float prevY, float throughHeight = 0.0f) const; // Buildings lower than throughHeight are ignored
+    int  BuildingAt(Vector3 pos, float radius, float maxHeight) const; // Standing or falling, -1 = none
     // Returns true if hit an intact building or arena border/wall/tunnel ceiling before max dist
     bool RaycastLOS(Vector3 from, Vector3 to, float& outHitDist, int& outHitBuildingIdx) const;
 

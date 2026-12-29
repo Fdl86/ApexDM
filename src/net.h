@@ -67,12 +67,14 @@ enum class DmNetEventKind : uint8_t {
     Respawn           = 9, // actorId, pos, targetId = yaw * 1000
     MineExploded      = 10,
     CraneDrop         = 11, // targetId = crane, actorId = shooter, px = direction (+1 / -1)
-    TankerExploded    = 12  // actorId = who destroyed it, pos
+    TankerExploded    = 12, // actorId = who destroyed it, pos
+    CarFlipped        = 13, // actorId = Interceptor, victimId
+    CarHooked         = 14  // actorId = Muscle, victimId
 };
 
 struct NetDmFirePacket {
     uint8_t shooterId    = 0;
-    uint8_t weaponKind   = 0; // 0=Gatling, 1..6=DmWeaponKind, 7=Flares
+    uint8_t weaponKind   = 0; // 0=Gatling, 1..6=DmWeaponKind, 7=Flares, 8=Harpoon, 9=Bulldozer (building = targetLo + 256 * flags)
     uint8_t lockedTarget = 255; // 255 = none
     uint8_t flags        = 0;
     float   px = 0.0f, py = 0.0f, pz = 0.0f;
@@ -132,6 +134,7 @@ struct NetDmPedPacket {
 struct NetDmScoreSyncPacket {
     float           timeRemaining  = 300.0f;
     float           overtimeRadius = 550.0f;
+    float           skyClock       = 0.0f; // Dynamic day and weather: the clock of the host
     uint8_t         mostWantedId   = 255;
     uint8_t         overtimeActive = 0;
     uint8_t         blackoutActive = 0;
@@ -141,7 +144,7 @@ struct NetDmScoreSyncPacket {
 
 struct NetCarPacket {
     uint8_t  carId          = 0;
-    uint8_t  flags          = 0; // bit0:alive bit1:nitro ram bit2:EMP bit3:invulnerable bit4:nitro
+    uint8_t  flags          = 0; // bit0:alive bit1:nitro ram bit2:EMP bit3:invulnerable bit4:nitro bit5:ability charging bit6:bulldozer
     uint8_t  health         = 100;
     uint8_t  visDmgFlags    = 0; // bit0:frontDet bit1:rearDet bit2:mirrorL bit3:mirrorR
     uint16_t seq            = 0;

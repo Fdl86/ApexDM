@@ -88,6 +88,9 @@ struct VehicleModelSet {
     Vector3 turretPivot{ 0.0f, 1.38f, 0.1f };
     Vector3 mountSide{ 0.6f, 1.5f, 0.0f };   // Launchers, mirrored on both sides of the roof
     Vector3 mountRear{ 0.0f, 1.0f, -1.9f };  // Mines, nitro and coil on the boot
+    Vector3 mountFlank{ 1.0f, 1.0f, -0.2f }; // Rocket tubes, on both shoulders
+    Vector3 mountTop{ 0.0f, 1.4f, -0.6f };   // Missile launcher, behind the cannon
+    Vector3 mountNose{ 0.0f, 0.5f, 2.2f };   // Blade of the nitro ram
     Vector3 exhaustPos{ 0.5f, 0.4f, -2.4f };
     Vector4 doorLines{ 0.4f, -0.8f, 0.4f, 1.0f }; // Door front z, door rear z, sill y, bonnet rear z
 };
@@ -96,7 +99,8 @@ struct VehicleModelSet {
 struct WeaponModelSet {
     Model turretBase{}, turretBarrel{};
     Model rocket{}, missile{}, microRocket{}, mine{};
-    Model rocketPod{}, missileRail{}, orbitalPod{}, empCoil{}, nitroRig{};
+    Model rocketPod[3]{}, missileRail[3]{}, orbitalPod[3]{}; // One per archetype: slim, standard, armoured
+    Model empCoil{}, nitroRig{}, ramBlade{}, mineRack{}, mineHatch{}, flareBox{};
     Model weaponCrate{}, repairKit{};
 };
 
@@ -108,7 +112,9 @@ struct CarDrawState {
     float        wheelSpin = 0.0f, steerAngle = 0.0f, turretYaw = 0.0f, turretSpin = 0.0f;
     float        recoil    = 0.0f;               // 0..1 just after a shot
     DmWeaponKind weapon    = DmWeaponKind::None; // Secondary weapon mounted on the car
-    int          ammo      = 0;
+    int          ammo      = 0;                  // Rounds still visible in the launcher
+    float        deploy    = 0.0f;               // 0 folded away .. 1 ready
+    float        launchKick = 0.0f, launcherYaw = 0.0f, launcherRise = 0.0f, hatch = 0.0f;
     bool         cockpit   = false;              // Seen from inside: no roof, no turret
     bool         charred   = false;
     bool         farAway   = false;

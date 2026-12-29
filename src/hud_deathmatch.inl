@@ -477,9 +477,9 @@ void HudAndMenus::DrawDeathmatchMenu(const Settings& s, bool gamepad, const Text
     DrawGlassCard({ rx, bottom - ctrlH, rw, ctrlH }, 0.10f, kUi.bgSubCard, kUi.borderSubtle, Color{ 0, 0, 0, 0 }, false, fade, false);
     auto key = [&](GameAction act) { return ActionLabel(s, act, gamepad); };
     const std::string help[3] = {
-        key(GameAction::FirePrimary) + " : gatling  |  " + key(GameAction::FireSecondary) + " : arme speciale  |  " + key(GameAction::Flares) + " : leurres",
-        key(GameAction::Nitro) + " : nitro  |  " + key(GameAction::Handbrake) + " : frein a main  |  " + key(GameAction::Throttle) + " / " + key(GameAction::Brake) + " : gaz, frein",
-        key(GameAction::Reset) + " : replacer la voiture  |  " + key(GameAction::Camera) + " : camera  |  " + key(GameAction::LookBack) + " : derriere"
+        key(GameAction::FirePrimary) + " : gatling  |  " + key(GameAction::FireSecondary) + " : arme speciale  |  " + key(GameAction::Nitro) + " : nitro + capacite " + kDM.archetypes[static_cast<int>(s.dmVehicleArchetype)].ability,
+        "Leurres et replacement : automatiques  |  " + key(GameAction::Handbrake) + " : frein a main",
+        key(GameAction::Camera) + " : camera  |  " + key(GameAction::LookBack) + " : derriere  |  " + key(GameAction::Throttle) + " / " + key(GameAction::Brake) + " : gaz, frein"
     };
     for (int k = 0; k < 3; ++k) {
         DrawTextFitted(help[k].c_str(), static_cast<int>(rx + 12.0f),
@@ -497,7 +497,7 @@ void HudAndMenus::DrawDeathmatchMenu(const Settings& s, bool gamepad, const Text
 
 void HudAndMenus::DrawDeathmatchHUD(const DeathmatchWorld& dm, const CityArena& arena,
                                     const Settings& settings, const Camera3D& camera,
-                                    bool gamepad, const Texture2D* mirrorTex, const NetSession* net) const {
+                                    bool /*gamepad*/, const Texture2D* mirrorTex, const NetSession* net) const {
     if (dm.GetCars().empty()) return;
     const UiMetrics m = ComputeUiMetrics();
     const float sc = m.scale;
@@ -604,6 +604,17 @@ void HudAndMenus::DrawDeathmatchHUD(const DeathmatchWorld& dm, const CityArena& 
                 DrawBracket({ tp.x - half, tp.y - half * 0.72f, half * 2.0f, half * 1.44f }, half * 0.42f, 2.0f, kDmPink);
             }
         }
+        // Car that the harpoon would catch
+        if (p.archetype == DmArchetype::ArmoredMuscle && p.abilityCd <= 0.0f && p.nitro >= kDM.nitroMinStart && p.empTimer <= 0.0f) {
+            const int hk = dm.FindHookTarget(p, arena);
+            Vector2 hs{};
+            const Vector3 hp = hk >= 0 ? dm.GetCars()[static_cast<size_t>(hk)].pos : Vector3{};
+            if (hk >= 0 && ProjectToScreen({ hp.x, hp.y + 0.9f, hp.z }, camera, hs)) {
+                const float r = (30.0f + 3.0f * std::sin(t * 9.0f)) * sc;
+                for (int k = 0; k < 4; ++k) DrawRing(hs, r, r + 4.0f * sc, 90.0f * static_cast<float>(k) - 24.0f + t * 40.0f, 90.0f * static_cast<float>(k) + 24.0f + t * 40.0f, 10, Color{ 255, 176, 64, 235 });
+                DrawCenteredCrisp("HARPON", hs.x, hs.y + r + 6.0f * sc, f12, Color{ 255, 176, 64, 255 }, 1.0f, 1);
+            }
+        }
         if (p.missileLockId >= 0 && p.missileLockId < static_cast<int>(dm.GetCars().size())) {
             const DmCar& tg = dm.GetCars()[static_cast<size_t>(p.missileLockId)];
             Vector2 tp{};
@@ -639,8 +650,9 @@ void HudAndMenus::DrawDeathmatchHUD(const DeathmatchWorld& dm, const CityArena& 
             for (int k = 0; k < 4; ++k) {
                 float ang = PI * 0.25f + static_cast<float>(k) * PI * 0.5f;
                 Vector2 d{ std::cos(ang), std::sin(ang) };
-                DrawLineEx({ rp.x + d.x * 7.0f * sc, rp.y + d.y * 7.0f * sc }, { rp.x + d.x * 15.0f * sc, rp.y + d.y * 15.0f * sc }, 2.6f, WHITE);
+                DrawLineEx({ rp.x + d.x * 7.0f * sc, rp.y + d.y * 7.0f * sc }, { rp.x + d.x * 15.0f * sc, rp.y + d.y * 15.0f * sc }, 2.6f, dm.IsWeakPointHit() ? Color{ 255, 170, 40, 255 } : WHITE);
             }
+            if (dm.IsWeakPointHit()) DrawCenteredCrisp("POINT FAIBLE", rp.x, rp.y - 38.0f * sc, f12, Color{ 255, 170, 40, 255 }, 1.0f, 1);
         }
     }
 
@@ -866,7 +878,7 @@ void HudAndMenus::DrawDeathmatchHUD(const DeathmatchWorld& dm, const CityArena& 
 
     // --- Bottom right: speed & arsenal
     {
-        const float w = std::round(236.0f * sc), h = std::round(158.0f * sc);
+        const float w = std::round(236.0f * sc), h = std::round(179.0f * sc);
         const float x = m.sw - w - m.pad, y = m.sh - h - m.pad;
         DrawGlassCard({ x, y, w, h }, 0.08f, kUi.bgPanel, kUi.borderSubtle, kDmPink, true, 1.0f, true);
         std::snprintf(buf, sizeof(buf), "%d", static_cast<int>(std::fabs(SpeedToDisplay(p.forwardSpeed, settings.speedUnit))));
@@ -899,12 +911,21 @@ void HudAndMenus::DrawDeathmatchHUD(const DeathmatchWorld& dm, const CityArena& 
         gy += 38.0f * sc;
         const bool ready = (p.flaresCooldown <= 0.0f);
         UiDrawText("LEURRES", static_cast<int>(gx), static_cast<int>(gy), f12, ready ? kUi.success : kUi.textMuted);
-        DrawGauge({ gx + 78.0f * sc, gy + 2.0f, gw - 78.0f * sc, 9.0f * sc }, 1.0f - p.flaresCooldown / kDM.flaresCooldown, ready ? kUi.success : kUi.textMuted);
+        DrawGauge({ gx + 78.0f * sc, gy + 2.0f, gw - 78.0f * sc, 9.0f * sc }, 1.0f - p.flaresCooldown / kDM.archetypes[static_cast<int>(p.archetype)].flaresCooldown, ready ? kUi.success : kUi.textMuted);
 
         gy += 21.0f * sc;
         const Color nc = p.nitroOn ? WHITE : Color{ 72, 160, 255, 255 };
         UiDrawText("NITRO", static_cast<int>(gx), static_cast<int>(gy), f12, p.nitro > kDM.nitroMinStart ? nc : kUi.textMuted);
         DrawGauge({ gx + 78.0f * sc, gy + 2.0f, gw - 78.0f * sc, 9.0f * sc }, p.nitro, nc);
+
+        // Ability: starts with the nitro as soon as this gauge is full
+        gy += 21.0f * sc;
+        const auto& spec = kDM.archetypes[static_cast<int>(p.archetype)];
+        const bool able = p.abilityCd <= 0.0f && p.empTimer <= 0.0f, busy = p.bulldozeTimer > 0.0f || p.hookTarget >= 0;
+        const Color ac = busy ? WHITE : (able ? Color{ 255, 176, 64, 255 } : kUi.textMuted);
+        DrawTextFitted(spec.ability, static_cast<int>(gx), static_cast<int>(gy), static_cast<int>(74.0f * sc), f12, 9, ac, able || busy, 1);
+        DrawGauge({ gx + 78.0f * sc, gy + 2.0f, gw - 78.0f * sc, 9.0f * sc }, busy ? 1.0f : 1.0f - p.abilityCd / spec.abilityCooldown,
+                  able && !busy ? WithAlpha(ac, 0.75f + 0.25f * std::sin(t * 6.0f)) : ac);
     }
 
     // --- Near miss: right next to the nitro gauge it fills
@@ -919,7 +940,7 @@ void HudAndMenus::DrawDeathmatchHUD(const DeathmatchWorld& dm, const CityArena& 
         const float in  = 1.0f - std::pow(1.0f - std::clamp(age / 0.22f, 0.0f, 1.0f), 3.0f);
         const float a   = in * std::clamp(pk.timer / 0.35f, 0.0f, 1.0f);
         const float w = std::round(236.0f * sc), h = std::round(66.0f * sc);
-        const float x = m.sw - w - m.pad + (1.0f - in) * 60.0f * sc, y = m.sh - std::round(158.0f * sc) - m.pad - h - 10.0f * sc;
+        const float x = m.sw - w - m.pad + (1.0f - in) * 60.0f * sc, y = m.sh - std::round(179.0f * sc) - m.pad - h - 10.0f * sc;
         const bool  repair = pk.weapon == DmWeaponKind::None;
         const Color c = repair ? kUi.success : DmWeaponColor(pk.weapon);
         DrawRectangleRounded({ x, y, w, h }, 0.16f, 5, WithAlpha(Color{ 8, 10, 22, 236 }, a));
@@ -938,7 +959,8 @@ void HudAndMenus::DrawDeathmatchHUD(const DeathmatchWorld& dm, const CityArena& 
     // --- Incoming missile warning
     if (p.alive && p.missileWarning) {
         const bool blink = (static_cast<int>(t * 9.0f) % 2) == 0;
-        std::snprintf(buf, sizeof(buf), "MISSILE EN APPROCHE   [%s] LEURRES", ActionLabel(settings, GameAction::Flares, gamepad).c_str());
+        if (p.flaresCooldown > 0.0f) std::snprintf(buf, sizeof(buf), "MISSILE EN APPROCHE   LEURRES DANS %.0f s", std::ceil(p.flaresCooldown));
+        else                         std::snprintf(buf, sizeof(buf), "MISSILE EN APPROCHE   LEURRES PRETS");
         DrawCenteredCrisp(buf, m.sw * 0.5f, m.sh * 0.66f, 20, blink ? kUi.danger : WHITE, 1.0f, 2);
     }
 

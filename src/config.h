@@ -7,7 +7,7 @@
 namespace game {
 
 inline constexpr const char* kGameTitle   = "APEX DEATHMATCH";
-inline constexpr const char* kGameVersion = "3.7.0"; // First three numbers: GitHub adds the fourth one
+inline constexpr const char* kGameVersion = "3.8.0"; // First three numbers: GitHub adds the fourth one
 
 // Online and LAN play are kept in the code but stay unreachable from the menu until new Epic identifiers are supplied
 inline constexpr bool kMultiplayerEnabled = true;
@@ -84,10 +84,11 @@ enum class DmAmbiance : int {
     CyberNight = 0,
     NeonRain   = 1,
     Dusk       = 2,
-    Sunny      = 3
+    Sunny      = 3,
+    Dynamic    = 4  // The day goes by and showers come and go during the match
 };
 
-inline constexpr int kDmAmbianceCount = 4;
+inline constexpr int kDmAmbianceCount = 5;
 
 enum class DmCity : int {
     Neon     = 0,
@@ -282,6 +283,7 @@ struct ControlBinding {
     int  Slot(int column) const { return column < 2 ? key[column] : pad; }
 };
 
+// Flares, reset and next track are automatic or in the pause menu since 3.8: they only keep a key if the player gives them one
 struct ActionSpec {
     const char*    id;    // Name in config.ini
     const char*    label;
@@ -297,11 +299,11 @@ inline const ActionSpec kActions[kActionCount] = {
     { "nitro",     "Nitro",                  { { KEY_LEFT_SHIFT, 0 }, kPadCode + GAMEPAD_BUTTON_RIGHT_FACE_DOWN } },
     { "fire1",     "Gatling",                { { kMouseCode + MOUSE_BUTTON_LEFT, KEY_LEFT_CONTROL }, kPadCode + GAMEPAD_BUTTON_RIGHT_TRIGGER_1 } },
     { "fire2",     "Arme speciale",          { { kMouseCode + MOUSE_BUTTON_RIGHT, KEY_E }, kPadCode + GAMEPAD_BUTTON_LEFT_TRIGGER_1 } },
-    { "flares",    "Leurres",                { { KEY_F, 0 },         kPadCode + GAMEPAD_BUTTON_RIGHT_FACE_RIGHT } },
+    { "flares",    "Leurres",                { { 0, 0 },             0 } },
     { "camera",    "Changer de camera",      { { KEY_C, 0 },         kPadCode + GAMEPAD_BUTTON_RIGHT_FACE_UP } },
     { "lookback",  "Regarder derriere",      { { KEY_V, 0 },         kPadCode + GAMEPAD_BUTTON_LEFT_THUMB } },
-    { "reset",     "Replacer la voiture",    { { KEY_R, 0 },         kPadCode + GAMEPAD_BUTTON_MIDDLE_LEFT } },
-    { "nexttrack", "Musique suivante",       { { KEY_N, 0 },         0 } },
+    { "reset",     "Replacer la voiture",    { { 0, 0 },             0 } },
+    { "nexttrack", "Musique suivante",       { { 0, 0 },             0 } },
     { "pause",     "Pause",                  { { KEY_P, 0 },         kPadCode + GAMEPAD_BUTTON_MIDDLE_RIGHT } }
 };
 
@@ -349,14 +351,36 @@ struct DmArchetypeSpec {
     float statArmor;     // 0..1 UI bar
     float statRam;       // 0..1 UI bar
     float statHandling;  // 0..1 UI bar
+    // What makes each car different besides its weight
+    float nitroGain;     // Speed at which the nitro gauge fills
+    float gatlingCool;   // Speed at which the cannon cools down
+    float flaresCooldown;
+    float rearDmgMult;   // Weak point: damage received from behind
+    const char* ability; // Triggered by the nitro once charged
+    float abilityCooldown;
+};
+
+// Bots, by difficulty (Easy, Normal, Hard)
+struct DmBotSkill {
+    float reaction;    // Seconds between seeing a target and the first bullet
+    float settle;      // Seconds for the aim to tighten
+    float startError;  // Aiming error of the first bullets, then of the last ones (m at 45 m)
+    float endError;
+    float lockTime;    // Homing missiles
+    int   maxOnHuman;  // Bots allowed to shoot at the same human player
 };
 
 struct DeathmatchParams {
     // 3 Carmageddon / Quarantine archetypes
     DmArchetypeSpec archetypes[kDmArchetypeCount] = {
-        { "INTERCEPTOR",    "Ultra rapide, esquive, fragile",            100.0f, 60.0f, 26.0f, 48.0f, 0.85f, 20.0f, 2.75f, 10.6f, 3.6f, 1.00f, 0.45f, 0.38f, 1.00f },
-        { "MUSCLE BLINDEE", "Equilibree, drift lourd, polyvalente",      150.0f, 54.0f, 24.0f, 44.0f, 1.15f, 35.0f, 2.45f,  9.2f, 2.9f, 0.82f, 0.68f, 0.66f, 0.84f },
-        { "JUGGERNAUT",     "Tank blinde, ecrase tout au contact",       220.0f, 47.0f, 21.0f, 40.0f, 1.60f, 55.0f, 2.15f,  8.4f, 3.2f, 0.62f, 1.00f, 1.00f, 0.66f }
+        { "INTERCEPTOR",    "Nitro +40 %, leurres rapides, fragile",     110.0f, 61.0f, 28.0f, 48.0f, 0.95f, 24.0f, 2.75f, 10.6f, 3.6f, 1.00f, 0.55f, 0.45f, 1.00f, 1.40f, 1.00f,  9.0f, 1.0f, "LAME",      14.0f },
+        { "MUSCLE BLINDEE", "Gatling refroidie 30 % plus vite",          150.0f, 55.0f, 25.0f, 44.0f, 1.15f, 35.0f, 2.45f,  9.2f, 2.9f, 0.86f, 0.76f, 0.70f, 0.84f, 1.00f, 1.30f, 12.0f, 1.0f, "HARPON",    13.0f },
+        { "JUGGERNAUT",     "Blindage lourd, point faible a l'arriere",  190.0f, 45.0f, 19.0f, 40.0f, 1.45f, 42.0f, 2.15f,  8.4f, 3.2f, 0.58f, 1.00f, 1.00f, 0.62f, 1.00f, 1.00f, 12.0f, 1.5f, "BULLDOZER", 15.0f }
+    };
+    DmBotSkill bots[3] = {
+        { 0.95f, 2.4f, 5.2f, 2.60f, 2.1f, 1 },
+        { 0.60f, 1.5f, 4.2f, 1.55f, 1.5f, 2 },
+        { 0.40f, 1.0f, 3.4f, 0.95f, 1.1f, 2 }
     };
 
     // City grid geometry (9x9 blocks, 120m per block including 24m avenue -> 1080m x 1080m)
@@ -395,7 +419,7 @@ struct DeathmatchParams {
     float propChainDelay       = 0.22f;
     float propBlastRadius      = 12.0f;
     float propBlastCarDmg      = 85.0f;
-    float propBlastBldgDmg     = 120.0f;
+    float propBlastBldgDmg     = 180.0f;
 
     // Civilian traffic & security drones
     int   civilCount           = 8;
@@ -415,11 +439,29 @@ struct DeathmatchParams {
     // Primary weapon: Gatling + Semi-Aimbot
     float gatlingRateHz        = 14.0f;
     float gatlingCooldown      = 1.0f / 14.0f;
-    float gatlingCarDmg        = 3.0f;   // Point blank TTK: 2.4 s / 3.5 s / 5.2 s (Interceptor / Muscle / Juggernaut)
+    float gatlingCarDmg        = 3.0f;   // Point blank TTK: 2.6 s / 3.5 s / 4.5 s (Interceptor / Muscle / Juggernaut, 3 s from behind)
     float gatlingFalloffStart  = 35.0f;  // Full damage up to this distance (m)...
     float gatlingFarDmgFrac    = 0.50f;  // ...then linear loss down to this share at maximum range
     float gatlingTrafficDmg    = 6.0f;
-    float gatlingBldgDmg       = 8.0f;
+    float gatlingBldgDmg       = 8.0f;    // Pumps, tankers, transformers
+    // Buildings: seconds of continuous fire to bring one down
+    float gatlingBldgLowSec    = 3.0f;
+    float gatlingBldgMedSec    = 3.5f;
+    float gatlingBldgTallSec   = 4.0f;
+    // Facades
+    int   facadeHoles          = 16;      // Marks per building (size of the array in the shader)
+    float facadeBulletHole     = 0.42f;   // Radius of the first bullet, wider when the next ones land there
+    float facadeHoleMax        = 3.4f;
+    float facadeFxDist         = 130.0f;  // Shards
+    float facadeFireDist       = 230.0f;  // Fire and smoke of the gutted buildings
+    float facadeDamagedFrac    = 0.66f;   // Health left
+    float facadeGuttedFrac     = 0.33f;
+    float facadeCarMinSpeed    = 22.0f;   // Car thrown into a wall
+    float facadeCarDmg         = 1.3f;    // Per m/s above that speed
+    float aiWallRest           = 11.0f;    // Bots without a target shoot at the buildings: seconds between two of them
+    float aiWallHold           = 5.5f;
+    int   debrisMaxHigh        = 260;
+    int   debrisMaxLow         = 120;
     float gatlingHeatPerSec    = 18.0f;  // 5.5 s of continuous fire
     float gatlingCoolPerSec    = 32.0f;
     float gatlingOverheatLock  = 2.0f;
@@ -430,7 +472,7 @@ struct DeathmatchParams {
     float bulletHitShake       = 0.17f;  // Camera shake when the player takes a bullet (0..1)
 
     // Countermeasures: Flares
-    float flaresCooldown       = 9.0f;
+    float flaresAutoSec        = 0.40f;  // They go off by themselves this long before the impact
     int   flaresCount          = 8;
     float flaresLife           = 1.2f;
     float flaresBreakRadius    = 45.0f;
@@ -440,15 +482,15 @@ struct DeathmatchParams {
     float rocketDirectDmg      = 65.0f;
     float rocketSplashDmg      = 40.0f;
     float rocketSplashRadius   = 9.0f;
-    float rocketBldgDmg        = 110.0f;
-    float rocketSpeed          = 135.0f;
+    float rocketBldgDmg        = 165.0f;
+    float rocketSpeed          = 111.0f;     // 400 km/h: can be followed with the eyes
     float rocketCooldown       = 0.4f;
 
     int   missileAmmo          = 2;
     float missileDirectDmg     = 85.0f;
     float missileSplashDmg     = 45.0f;
     float missileSplashRadius  = 8.0f;
-    float missileBldgDmg       = 80.0f;
+    float missileBldgDmg       = 120.0f;
     float missileSpeed         = 105.0f;
     float missileTurnRate      = 3.4f;
     float missileLockTime      = 0.85f;
@@ -460,7 +502,7 @@ struct DeathmatchParams {
     float mineDirectDmg        = 90.0f;
     float mineSplashDmg        = 55.0f;
     float mineSplashRadius     = 7.0f;
-    float mineBldgDmg          = 60.0f;
+    float mineBldgDmg          = 90.0f;
     float mineArmDelay         = 0.8f;
     float mineLife             = 35.0f;
     float mineTriggerRadius    = 3.8f;
@@ -476,7 +518,7 @@ struct DeathmatchParams {
     float nitroRamImpactDmg    = 95.0f;
     float nitroRamSplashDmg    = 30.0f;
     float nitroRamSplashRadius = 5.0f;
-    float nitroRamBldgDmg      = 60.0f;
+    float nitroRamBldgDmg      = 90.0f;
     float nitroRamDuration     = 3.5f;
     float nitroRamSpeedMult    = 1.45f;
     float nitroRamKnockback    = 28.0f;
@@ -486,7 +528,7 @@ struct DeathmatchParams {
     float superDirectDmg       = 120.0f;
     float superSplashDmg       = 55.0f;
     float superSplashRadius    = 11.0f;
-    float superBldgDmg         = 180.0f;
+    float superBldgDmg         = 270.0f;
     float superSpeed           = 150.0f;
     float superSalvoInterval   = 0.08f;
 
@@ -495,14 +537,25 @@ struct DeathmatchParams {
     float weaponPadCooldown    = 10.0f;
     int   repairPadCount       = 6;
     float repairPadCooldown    = 15.0f;
-    float repairPadHealFrac    = 0.60f;
+    float repairHeal           = 80.0f;  // HP, the same for every car: repair pads and orbital drop
     float wreckOrbLife         = 12.0f;
-    float wreckOrbHealFrac     = 0.30f;
+    float wreckOrbHeal         = 40.0f;
 
     // Dynamic city events & Most Wanted
     float cityEventInterval    = 90.0f;
     float blackoutDuration     = 25.0f;
-    float orbitalHealFrac      = 0.50f;
+    float blackoutFadeIn       = 3.0f;   // The lights die one district after the other...
+    float blackoutFadeOut      = 4.0f;   // ...and come back the same way
+    // Dynamic mode: one full day, showers on their own rhythm (seconds)
+    float skyCycleSec          = 240.0f;
+    float rainPeriodSec        = 165.0f;
+    float rainDurationSec      = 58.0f;
+    float rainFadeSec          = 13.0f;
+    float rainDrySec           = 30.0f;  // The streets stay wet a little longer
+    // End of a match: the city keeps living in slow motion until the scores
+    float endSlowMo            = 0.30f;
+    float endDelaySec          = 2.6f;
+    float endFadeSec           = 0.45f;
     float orbitalBeamHeight    = 80.0f;
     int   mostWantedMinKills   = 3;
     int   mostWantedMinStreak  = 3;
@@ -540,6 +593,24 @@ struct DeathmatchParams {
     float carRadius            = 1.9f;
     float wallSlideOut         = 9.0f;   // Speed at which a car overlapping a solid slides out of it (m/s)
     float pinnedResetSec       = 2.6f;   // Pinned against a wall with the throttle on: put back on the road
+    float stuckResetSec        = 3.2f;   // The same without any wall
+    float empChargeSec         = 0.32f;  // The coil loads up before the wave
+    // Abilities triggered by the nitro
+    float bladeMinSpeed        = 38.9f;  // Interceptor: 140 km/h, slides under the other car and flips it
+    float bladeDmg             = 20.0f;
+    float flipSec              = 1.5f;
+    float abilityImmuneSec     = 8.0f;   // A car just flipped or hooked is left alone
+    float hookRange            = 40.0f;  // Muscle: harpoon
+    float hookConeCos          = 0.970f; // cos(14 deg)
+    float hookSec              = 2.5f;
+    float hookReelPerSec       = 7.0f;   // The cable gets shorter
+    float hookMinLen           = 9.0f;
+    float hookWallMinSpeed     = 11.0f;  // Swung into a wall
+    float hookWallDmg          = 1.7f;   // HP per m/s above that speed
+    float bulldozeSec          = 3.0f;   // Juggernaut: through the buildings
+    float bulldozeMinSpeed     = 15.0f;
+    float botTellSec           = 0.5f;   // Bots show what they are about to do
+    float botAbilityPause      = 1.6f;   // and use it less often
     float canalDmg             = 35.0f;  // Falling into a canal
     float resetCooldown        = 5.0f;
     float aiCornerSpeed        = 22.0f;  // Bot speed in a 90 degree corner (m/s)
@@ -577,15 +648,15 @@ struct DeathmatchParams {
 
     // Collapses
     float collapseFallSpread   = 0.75f;  // Crush zone towards the fall, in heights of the building
-    float collapseNeighbourDmg = 115.0f; // Damage of a falling tower to the buildings it lands on
-    int   collapseChainMax     = 3;
+    float collapseNeighbourDmg = 190.0f; // Damage of a falling tower to the buildings it lands on
+    int   collapseChainMax     = 5;
     float collapseNearTunnel   = 12.0f;
 
     // Construction cranes and their wrecking balls
     float craneCableHp         = 30.0f;
     float craneBallDmg         = 160.0f;
     float craneBallRadius      = 2.4f;
-    float craneBallBldgDmg     = 120.0f;
+    float craneBallBldgDmg     = 180.0f;
     float craneRepairSec       = 45.0f;
 
     // Mad tanker
@@ -596,7 +667,7 @@ struct DeathmatchParams {
     float tankerLife           = 60.0f;
     float tankerBlastRadius    = 27.0f;
     float tankerBlastDmg       = 190.0f;
-    float tankerBlastBldgDmg   = 230.0f;
+    float tankerBlastBldgDmg   = 345.0f;
     int   ptsTanker            = 60;
 
     // Scoring & assists
@@ -826,6 +897,7 @@ inline const char* DmAmbianceLabel(DmAmbiance a) {
         case DmAmbiance::CyberNight: return "NUIT CYBERPUNK";
         case DmAmbiance::Dusk:       return "CREPUSCULE";
         case DmAmbiance::Sunny:      return "PLEIN SOLEIL";
+        case DmAmbiance::Dynamic:    return "CYCLE DYNAMIQUE";
         default:                     return "PLUIE NEON";
     }
 }

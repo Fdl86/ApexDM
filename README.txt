@@ -21,15 +21,16 @@ COMMANDES (par défaut)
   Conduire        : ZQSD, WASD ou flèches         Stick gauche, RT / LT
   Gatling         : Clic gauche / Ctrl gauche     RB
   Arme spéciale   : Clic droit / E                LB
-  Nitro           : Maj gauche                    A
-  Leurres         : F                             B
+  Nitro + capacité: Maj gauche                    A
   Frein à main    : Espace                        X
-  Replacer        : R                             Select / Back
   Caméra          : C                             Y
   Vue arrière     : V                             Clic stick gauche (L3)
   Pause           : Echap ou P                    Start
-  Musique         : N                             -
   Plein écran     : F11                           -
+
+Automatique : les leurres partent tout seuls quand un missile arrive (jauge
+pleine), et une voiture coincée est remise sur la route. Ces deux actions et la
+musique suivante (aussi dans le menu Pause) peuvent recevoir une touche.
 
 Changer une touche : Options > Contrôles. Choisir l'action et la colonne
 (clavier ou souris, deuxième touche, manette), valider, puis appuyer sur la
@@ -46,7 +47,16 @@ modifiable : reflets, ombres, détail de la ville, définition interne (50 à
 LE JEU
 ------------------------------------------------------------------------
 - Solo contre 5 à 11 voitures pilotées par l'ordinateur, ou jusqu'à 8 joueurs.
-- Trois véhicules : Interceptor, Muscle blindée, Juggernaut.
+- Trois véhicules, chacun avec une capacité déclenchée par la nitro quand sa
+  jauge est pleine :
+    Interceptor (110 PV, rapide)  : lame, passe sous une voiture et la retourne.
+    Muscle (150 PV)               : harpon, accroche et tire une voiture proche.
+    Juggernaut (190 PV, lent)     : bulldozer, traverse les immeubles moyens.
+      Son point faible est à l'arrière : +50 % de dégâts.
+- L'arme spéciale se voit sur la voiture, les tirs partent de son lanceur.
+- Les façades cassent sous les tirs : immeuble abîmé, éventré, puis effondré.
+- Ambiance « Dynamique » : le jour, la nuit et la météo changent en cours de
+  partie. Les ambiances fixes restent disponibles.
 - Pads orange : arme spéciale. Pads verts : réparation.
 - Durée, limite de kills, ville et ambiance au choix.
 - Nitro : la jauge remonte en frôlant voitures et murs à grande vitesse, et à

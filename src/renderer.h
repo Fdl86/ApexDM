@@ -70,7 +70,7 @@ private:
     int      locCarDamageFx_      = -1;
     int      locCarPaint_ = -1, locCarColB_ = -1, locCarColC_ = -1, locCarLines_ = -1;
     int      locFlashPos_ = -1, locFlashCol_ = -1;
-    int      locShadow_ = -1, locSlice_ = -1, locClip_ = -1, locReal_ = -1, locScreen_ = -1, locShVP_[2] = { -1, -1 }, locOccC_ = -1, locOccF_ = -1, locOccU_ = -1, locOccN_ = -1;
+    int      locShadow_ = -1, locSlice_ = -1, locClip_ = -1, locBite_ = -1, locHoles_ = -1, locHoleN_ = -1, locFacade_ = -1, locReal_ = -1, locScreen_ = -1, locShVP_[2] = { -1, -1 }, locOccC_ = -1, locOccF_ = -1, locOccU_ = -1, locOccN_ = -1;
     Realism  real_;
     Realism::GatherParams gather_{};
     int     autoScale_ = 100;

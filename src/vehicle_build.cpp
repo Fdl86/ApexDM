@@ -1107,6 +1107,13 @@ void BuildCarModels(VehicleModelSet& out, DmArchetype arch, const CarLook& k) {
     out.mountSide   = Vector3Add(roof.Roof(0.02f, 0.56f), { racer ? 0.10f : 0.02f, 0.14f, 0.0f });
     out.mountRear   = truck ? Vector3{ 0.0f, deckY + 0.03f, -1.45f } : s.Top(0.0f, zR + (racer ? 0.46f : 0.44f), 0.02f);
 
+    {
+        const BodySlice at = s.At(truck ? -0.45f : -0.30f);
+        out.mountFlank = { at.wTop + (truck ? 0.17f : 0.15f), at.yTop + (racer ? 0.10f : 0.13f), truck ? -0.45f : -0.30f };
+        const Vector3 back = roof.Roof(0.5f, 0.98f);
+        out.mountTop   = { 0.0f, std::max(back.y, out.turretPivot.y - 0.05f), out.turretPivot.z - 0.74f };
+        out.mountNose  = { 0.0f, nose.yBot + (truck ? 0.20f : 0.14f), zF + 0.10f };
+    }
     out.frontPart.detail = front.BuildModel();
     out.frontPart.pivot  = { 0.0f, nose.yBot + 0.2f, zF + 0.05f };
     out.frontPart.valid  = true;
@@ -1262,33 +1269,93 @@ void BuildWeaponModels(WeaponModelSet& out) {
         b.SetColor(kDarkSteel); b.AddTube({ 0, 0.25f, 0 }, { 0, 0.31f, 0 }, 0.10f, 0.05f, 12, false, true);
         out.mine = Finish(b);
     }
-    // Launchers bolted on both sides of the roof (left side model, mirrored by a rotation-free offset)
-    {
-        Builder b;
-        b.SetColor(Color{ 78, 88, 64, 255 });
-        for (float y : { -0.085f, 0.085f }) b.AddTube({ 0, y, -0.48f }, { 0, y, 0.44f }, 0.088f, 0.088f, 16, false, false);
-        b.SetColor(kDarkSteel);
-        for (float y : { -0.085f, 0.085f }) { b.AddTube({ 0, y, 0.38f }, { 0, y, 0.46f }, 0.098f, 0.098f, 16, true, false); b.AddTube({ 0, y, -0.52f }, { 0, y, -0.42f }, 0.098f, 0.098f, 16, true, false); b.AddTube({ 0, y, -0.40f }, { 0, y, -0.39f }, 0.082f, 0.082f, 16, true, true); }
-        b.AddBox(0, 0, -0.18f, 0.21f, 0.10f, 0.06f); b.AddBox(0, 0, 0.18f, 0.21f, 0.10f, 0.06f); b.AddBox(0, -0.20f, 0, 0.07f, 0.12f, 0.36f);
-        b.SetColor(kHazard); b.AddBox(0, 0.0f, 0.41f, 0.13f, 0.03f, 0.05f);
-        out.rocketPod = Finish(b);
-    }
-    {
-        Builder b;
-        b.SetColor(kDarkSteel); b.AddBox(0, -0.10f, -0.02f, 0.07f, 0.07f, 1.00f); b.AddBox(0, -0.18f, 0, 0.12f, 0.12f, 0.34f);
-        b.SetColor(kPlate); b.AddBox(0, -0.075f, -0.30f, 0.12f, 0.03f, 0.08f); b.AddBox(0, -0.075f, 0.30f, 0.12f, 0.03f, 0.08f);
-        out.missileRail = Finish(b);
-    }
-    {
-        Builder b; // 2 x 2 armoured box, golden
-        b.SetColor(Color{ 178, 138, 44, 255 });
-        b.AddTaperedBox(0.17f, -0.17f, -0.17f, 0.17f, -0.42f, 0.17f, -0.17f, -0.17f, 0.17f, 0.36f);
-        b.SetColor(kDarkSteel); b.AddBox(0, 0, 0.365f, 0.36f, 0.36f, 0.03f); b.AddBox(0, 0, -0.42f, 0.36f, 0.36f, 0.04f); b.AddBox(0, -0.22f, 0, 0.09f, 0.12f, 0.30f);
-        for (float x : { -0.08f, 0.08f }) for (float y : { -0.08f, 0.08f }) {
-            b.SetColor(kChrome);   b.AddTube({ x, y, 0.37f }, { x, y, 0.40f }, 0.068f, 0.068f, 12, false, true);
-            b.SetColor(kWellDark); b.AddTube({ x, y, 0.395f }, { x, y, 0.402f }, 0.056f, 0.056f, 12, false, true);
+    // Launchers, one per car: 0 = slim and faired, 1 = standard, 2 = armoured
+    for (int k = 0; k < 3; ++k) {
+        const Color shell = k == 0 ? Color{ 64, 70, 82, 255 } : (k == 1 ? Color{ 84, 92, 66, 255 } : Color{ 104, 96, 78, 255 });
+        { // Two rocket tubes, one above the other
+            Builder b;
+            for (float y : { -0.115f, 0.115f }) {
+                b.SetColor(shell);      b.AddTube({ 0, y, -0.56f }, { 0, y, 0.52f }, 0.108f, 0.108f, 18, false, false); b.AddTube({ 0, y, 0.52f }, { 0, y, -0.40f }, 0.094f, 0.094f, 18, false, false);
+                b.SetColor(kDarkSteel); b.AddTube({ 0, y, 0.46f }, { 0, y, 0.55f }, 0.118f, 0.118f, 18, false, false);  b.AddTube({ 0, y, -0.64f }, { 0, y, -0.52f }, 0.088f, 0.118f, 18, false, false);
+                b.SetColor(kWellDark);  b.AddTube({ 0, y, -0.42f }, { 0, y, -0.40f }, 0.094f, 0.094f, 18, true, true);
+            }
+            b.SetColor(kDarkSteel);
+            for (float z : { -0.26f, 0.24f }) b.AddBox(0, 0, z, 0.25f, 0.12f, 0.07f);
+            b.AddBox(0, -0.27f, 0, 0.09f, 0.14f, 0.44f);
+            b.SetColor(kHazard); b.AddBox(0, 0, 0.50f, 0.17f, 0.035f, 0.05f);
+            if (k == 0) { b.SetColor(shell); b.AddTaperedBox(0.022f, -0.022f, 0.21f, 0.36f, -0.52f, 0.010f, -0.010f, 0.21f, 0.23f, 0.10f); }
+            if (k == 2) {
+                b.SetColor(kPlate);
+                for (float x : { -0.15f, 0.15f }) b.AddBox(x, 0, -0.03f, 0.035f, 0.50f, 0.92f);
+                b.AddBox(0, 0.255f, -0.03f, 0.33f, 0.035f, 0.92f);
+                b.SetColor(kRust); for (float z : { -0.38f, 0.0f, 0.34f }) for (float y : { -0.18f, 0.18f }) { b.AddBox(0.172f, y, z, 0.02f, 0.045f, 0.045f); b.AddBox(-0.172f, y, z, 0.02f, 0.045f, 0.045f); }
+            }
+            out.rocketPod[k] = Finish(b);
         }
-        out.orbitalPod = Finish(b);
+        { // Twin missile launcher on a turntable
+            Builder b;
+            b.SetColor(kDarkSteel);
+            b.AddTube({ 0, -0.34f, 0 }, { 0, 0.02f, 0 }, 0.17f, 0.15f, 16, true, true); b.AddTube({ 0, 0.00f, 0 }, { 0, 0.05f, 0 }, 0.24f, 0.22f, 18, true, true);
+            b.AddBox(0, 0.13f, 0, 0.12f, 0.20f, 0.30f);
+            for (float x : { -0.21f, 0.21f }) { b.AddBox(x, 0.185f, 0.0f, 0.08f, 0.05f, 1.02f); b.AddBox(x, 0.155f, -0.02f, 0.13f, 0.05f, 0.30f); }
+            b.SetColor(shell); b.AddBox(0, 0.17f, 0, 0.44f, 0.05f, 0.16f); b.AddBox(0, 0.17f, -0.34f, 0.44f, 0.04f, 0.08f);
+            b.SetColor(kHazard); for (float x : { -0.21f, 0.21f }) b.AddBox(x, 0.213f, 0.46f, 0.085f, 0.012f, 0.08f);
+            b.SetColor(Color{ 60, 220, 255, 255 }); b.AddBox(0, 0.24f, 0.20f, 0.07f, 0.06f, 0.05f); // Seeker eye
+            if (k >= 1) { b.SetColor(shell); for (float x : { -0.36f, 0.36f }) b.AddTaperedBox(x + 0.018f, x - 0.018f, 0.14f, 0.40f, -0.46f, x + 0.018f, x - 0.018f, 0.14f, 0.32f, 0.30f); }
+            if (k == 2) { b.SetColor(kPlate); b.AddBox(0, 0.455f, -0.10f, 0.78f, 0.035f, 0.76f); b.AddBox(0, 0.30f, -0.02f, 0.03f, 0.30f, 0.70f); b.AddBox(0.37f, 0.40f, -0.10f, 0.04f, 0.10f, 0.76f); b.AddBox(-0.37f, 0.40f, -0.10f, 0.04f, 0.10f, 0.76f); }
+            out.missileRail[k] = Finish(b);
+        }
+        { // Orbital block of four tubes, golden
+            Builder b;
+            b.SetColor(Color{ 190, 146, 44, 255 });
+            for (float x : { -0.26f, 0.26f }) b.AddBox(x, 0, -0.02f, 0.03f, 0.55f, 0.92f);
+            for (float y : { -0.26f, 0.26f }) b.AddBox(0, y, -0.02f, 0.55f, 0.03f, 0.92f);
+            b.SetColor(kDarkSteel); b.AddBox(0, 0, -0.46f, 0.54f, 0.54f, 0.05f); b.AddBox(0, -0.33f, 0, 0.14f, 0.14f, 0.36f); b.AddBox(0, 0, 0.38f, 0.02f, 0.50f, 0.10f); b.AddBox(0, 0, 0.38f, 0.50f, 0.02f, 0.10f);
+            for (float x : { -0.125f, 0.125f }) for (float y : { -0.125f, 0.125f }) {
+                b.SetColor(kChrome);   b.AddTube({ x, y, 0.40f }, { x, y, 0.47f }, 0.112f, 0.112f, 14, false, false); b.AddTube({ x, y, 0.47f }, { x, y, -0.20f }, 0.098f, 0.098f, 14, false, false);
+                b.SetColor(kWellDark); b.AddTube({ x, y, -0.22f }, { x, y, -0.20f }, 0.098f, 0.098f, 14, true, true);
+            }
+            if (k == 2) { b.SetColor(kPlate); for (float x : { -0.295f, 0.295f }) b.AddBox(x, 0, 0.02f, 0.035f, 0.44f, 0.70f); b.AddBox(0, 0.295f, 0.02f, 0.44f, 0.035f, 0.70f); }
+            if (k == 0) { b.SetColor(kDarkSteel); b.AddTaperedBox(0.02f, -0.02f, 0.27f, 0.40f, -0.46f, 0.01f, -0.01f, 0.27f, 0.29f, 0.10f); }
+            out.orbitalPod[k] = Finish(b);
+        }
+    }
+    { // Mine dispenser: four posts around the stack, slide towards the road, and its hatch
+        Builder b;
+        b.SetColor(kDarkSteel); b.AddBox(0, -0.02f, 0, 0.92f, 0.06f, 0.86f);
+        for (float x : { -0.42f, 0.42f }) for (float z : { -0.36f, 0.36f }) b.AddBox(x, 0.32f, z, 0.05f, 0.66f, 0.05f);
+        for (float x : { -0.42f, 0.42f }) { b.AddBox(x, 0.64f, 0, 0.05f, 0.05f, 0.76f); b.AddBox(x, 0.30f, 0, 0.03f, 0.05f, 0.76f); }
+        b.SetColor(kPlate); b.AddBox(0, 0.32f, 0.40f, 0.86f, 0.62f, 0.03f);
+        for (float x : { -0.30f, 0.30f }) b.AddHexahedron({ x - 0.04f, -0.01f, -0.42f }, { x + 0.04f, -0.01f, -0.42f }, { x + 0.04f, 0.03f, -0.42f }, { x - 0.04f, 0.03f, -0.42f },
+                                                         { x - 0.04f, -0.36f, -0.80f }, { x + 0.04f, -0.36f, -0.80f }, { x + 0.04f, -0.32f, -0.80f }, { x - 0.04f, -0.32f, -0.80f });
+        out.mineRack = Finish(b);
+        Builder h; // Hinged at its bottom edge
+        h.SetColor(kPlate); h.AddBox(0, 0.13f, 0, 0.82f, 0.26f, 0.03f);
+        h.SetColor(kHazard); for (int i = -2; i <= 2; ++i) h.AddBox(i * 0.16f, 0.13f, -0.018f, 0.06f, 0.20f, 0.01f);
+        out.mineHatch = Finish(h);
+    }
+    { // Flare ejector: six short tubes in a box
+        Builder b;
+        b.SetColor(kDarkSteel); b.AddBox(0, 0.06f, 0, 0.22f, 0.13f, 0.20f);
+        for (int i = 0; i < 6; ++i) {
+            const float x = -0.065f + 0.065f * static_cast<float>(i % 3), y = 0.035f + 0.055f * static_cast<float>(i / 3);
+            b.SetColor(Color{ 226, 96, 40, 255 }); b.AddTube({ x, y, -0.10f }, { x, y, -0.135f }, 0.024f, 0.024f, 9, false, true);
+        }
+        out.flareBox = Finish(b);
+    }
+    { // Blade of the ram, one metre wide on each side: scaled to the car
+        Builder b;
+        for (float sd : { 1.0f, -1.0f }) {
+            b.SetColor(kPlate);
+            b.AddHexahedron({ 0, -0.16f, 0.42f }, { sd * 1.0f, -0.12f, 0.02f }, { sd * 1.0f, 0.26f, 0.0f }, { 0, 0.34f, 0.30f },
+                            { 0, -0.16f, 0.36f }, { sd * 1.0f, -0.12f, -0.05f }, { sd * 1.0f, 0.26f, -0.07f }, { 0, 0.34f, 0.24f });
+            b.SetColor(kChrome);
+            for (int i = 0; i < 4; ++i) { const float x = sd * (0.12f + 0.26f * static_cast<float>(i)), z = 0.36f - 0.40f * std::fabs(x); b.AddTube({ x, 0.06f, z }, { x * 1.04f, 0.05f, z + 0.52f }, 0.060f, 0.004f, 9, true, false); }
+            b.SetColor(kDarkSteel); b.AddBox(sd * 0.55f, 0.0f, -0.10f, 0.08f, 0.10f, 0.40f);
+            b.SetColor(kHazard);    b.AddHexahedron({ 0, 0.30f, 0.335f }, { sd * 1.0f, 0.22f, 0.012f }, { sd * 1.0f, 0.26f, 0.010f }, { 0, 0.34f, 0.31f },
+                                                    { 0, 0.30f, 0.30f }, { sd * 1.0f, 0.22f, -0.02f }, { sd * 1.0f, 0.26f, -0.02f }, { 0, 0.34f, 0.28f });
+        }
+        out.ramBlade = Finish(b);
     }
     {
         Builder b; // Tesla coil

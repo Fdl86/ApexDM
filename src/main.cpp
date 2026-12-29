@@ -55,6 +55,7 @@ struct Options {
     float       shotAt     = 3.0f;
     int         cam        = 0;
     bool        planView = false;
+    float       sky = -1.0f, blackout = -1.0f;
     bool        hasView    = false;
     float       view[6]    = {};
     int         width      = 1280;
@@ -90,6 +91,8 @@ Options ParseOptions(int argc, char** argv) {
         else if (a == "--seed")       { o.seed = std::atoi(v); ++i; }
         else if (a == "--city")       { o.city = std::atoi(v); ++i; }
         else if (a == "--ambiance")   { o.ambiance = std::atoi(v); ++i; }
+        else if (a == "--sky")        { o.sky = static_cast<float>(std::atof(v)); ++i; }      // Clock of the dynamic mode
+        else if (a == "--blackout")   { o.blackout = static_cast<float>(std::atof(v)); ++i; } // Seconds left
         else if (a == "--car")        { o.car = std::atoi(v); ++i; }
         else if (a == "--weapon")     { o.weapon = std::atoi(v); ++i; }
         else if (a == "--look")       { o.look = std::atoi(v); ++i; }
@@ -237,7 +240,15 @@ bool TestPersistence(const std::string& savesDir) {
     Settings o;
     p.LoadSettings(o);
     ok = ok && GetGraphicsLevel(o) == GraphicsLevel::Ultra && !o.autoScale && o.Bind(GameAction::Camera).key[0] == KEY_K
-            && o.Bind(GameAction::Handbrake).key[0] == KEY_F && o.Bind(GameAction::Flares).key[0] == KEY_SPACE; // F was the flares: exchanged
+            && o.Bind(GameAction::Handbrake).key[0] == KEY_F && o.Bind(GameAction::Reset).key[0] == 0;
+    // A 3.7 file with its default keys: flares, reset and next track lose theirs, a key chosen by the player stays
+    {
+        std::ofstream old(dir / "config.ini", std::ios::trunc);
+        old << "bind_flares=" << KEY_F << ",0," << kPadCode + GAMEPAD_BUTTON_RIGHT_FACE_RIGHT << "\nbind_reset=" << KEY_T << ",0,0\nbind_nitro=" << KEY_LEFT_SHIFT << ",0,0\n";
+    }
+    Settings o2;
+    p.LoadSettings(o2);
+    ok = ok && o2.Bind(GameAction::Flares).key[0] == 0 && o2.Bind(GameAction::Flares).pad == 0 && o2.Bind(GameAction::Reset).key[0] == KEY_T && o2.Bind(GameAction::Nitro).key[0] == KEY_LEFT_SHIFT;
 
     PlayerProfile pw, pr;
     ApplyDeathmatchToProfile(pw, 1, 9, 2, 1, 1);
@@ -417,9 +428,10 @@ int main(int argc, char** argv) {
             }
         }
         const WeaponModelSet& w = vehicles.Weapons();
-        for (const Model* m : { &w.turretBase, &w.turretBarrel, &w.rocket, &w.missile, &w.microRocket, &w.mine, &w.rocketPod, &w.missileRail,
-                                &w.orbitalPod, &w.empCoil, &w.nitroRig, &w.weaponCrate, &w.repairKit }) modelsOk = modelsOk && m->meshCount > 0;
-        TraceLog(modelsOk ? LOG_INFO : LOG_ERROR, "[MODEL-TEST] %d vehicules x 41 styles et 13 armes [%s]", kDmArchetypeCount, modelsOk ? "OK" : "FAIL");
+        for (const Model* m : { &w.turretBase, &w.turretBarrel, &w.rocket, &w.missile, &w.microRocket, &w.mine, &w.rocketPod[0], &w.rocketPod[1], &w.rocketPod[2],
+                                &w.missileRail[0], &w.missileRail[1], &w.missileRail[2], &w.orbitalPod[0], &w.orbitalPod[1], &w.orbitalPod[2],
+                                &w.ramBlade, &w.mineRack, &w.mineHatch, &w.flareBox, &w.empCoil, &w.nitroRig, &w.weaponCrate, &w.repairKit }) modelsOk = modelsOk && m->meshCount > 0;
+        TraceLog(modelsOk ? LOG_INFO : LOG_ERROR, "[MODEL-TEST] %d vehicules x 41 styles et 23 pieces d'armement [%s]", kDmArchetypeCount, modelsOk ? "OK" : "FAIL");
         if (!modelsOk)                                   exitCode = 12;
         if (!shadersOk)                                  exitCode = 8;
         if (!TestPersistence(persistence.GetSavesDir())) exitCode = 10;
@@ -438,6 +450,7 @@ int main(int argc, char** argv) {
     bool  resultsSaved  = false;
     bool  spectate      = false;
     float endTimer      = 0.0f;
+    float resultsClock  = 0.0f;
     float rebuildDelay  = 0.0f;
     float carSendAccum  = 0.0f;
     float scoreSendAccum = 0.0f;
@@ -801,7 +814,7 @@ int main(int argc, char** argv) {
                 }
                 if (dm.IsMatchOver() && !spectate) {
                     endTimer += frameDt;
-                    if (endTimer >= 2.2f) { // Leaves time for the last explosion and the final score sync
+                    if (endTimer >= kDM.endDelaySec) { // Leaves time for the last explosion and the final score sync
                         if (!resultsSaved) {
                             const DmCar& me = dm.GetPlayer();
                             int won = 0;
@@ -996,8 +1009,17 @@ int main(int argc, char** argv) {
         const bool inMatch    = (appState == AppState::Racing || appState == AppState::Paused);
         const bool background = !inMatch;
         if (!frozen) {
-            if (opt.weapon > 0 && devRun) {
+            if (opt.weapon > 0 && devRun && (opt.demo < 7 || shotClock < 1.0f)) {
                 dm.GiveWeaponForTest(static_cast<DmWeaponKind>(opt.weapon % 7), 4); // 7 = repair
+            }
+            if (opt.demo >= 6 && devRun) { // Staged shots and abilities: 7 = fires, 8 = blade, 9 = harpoon, 10 = bulldozer, 11 = cannon on a facade
+                static float next = 0.0f;
+                carCtrl = ControlInput{};
+                if (opt.demo == 7) { carCtrl.throttle = 0.4f; carCtrl.fireSecondary = shotClock > 1.4f && shotClock > next; if (carCtrl.fireSecondary) next = shotClock + 0.9f; }
+                if (opt.demo >= 8 && opt.demo <= 10) carCtrl.nitro = shotClock > 1.0f;
+                if (opt.demo == 11) carCtrl.firePrimary = shotClock > 0.5f;
+                static bool staged = false;
+                if (!staged && shotClock > 0.9f) { staged = true; dm.StageForTest(opt.demo, city); }
             }
             stepMatch(frameDt, carCtrl);
         }
@@ -1007,6 +1029,7 @@ int main(int argc, char** argv) {
             autoScale.Update(GetFrameTime(), static_cast<float>(settings.fpsLimit > 0 ? std::min(hz, settings.fpsLimit) : hz), settings.autoScale);
         }
         renderer.SetAutoScale(devRun || !settings.autoScale ? 100 : autoScale.Percent());
+        if (devRun && (opt.sky >= 0.0f || opt.blackout >= 0.0f)) dm.SetSkyForTest(std::max(0.0f, opt.sky), std::max(0.0f, opt.blackout));
         dm.BeginSmoothView(accumulator / kPhysics.fixedDt);
         if (!frozen) {
             renderer.UpdateDeathmatchCamera(frameDt, dm, city, vehicles, camMode, background,
@@ -1044,6 +1067,11 @@ int main(int argc, char** argv) {
             }
             if (opt.demo == 3 && dm.IsTankerActive()) renderer.OverrideCamera(Vector3Add(dm.GetTankerPos(), { 9.0f, 5.0f, 9.0f }), Vector3Add(dm.GetTankerPos(), { 0.0f, 1.8f, 0.0f }));
             if (opt.demo == 4) renderer.OverrideCamera({ me.pos.x + f.x * 7.5f + f.z * 3.5f, me.pos.y + 2.4f, me.pos.z + f.z * 7.5f - f.x * 3.5f }, { me.pos.x + f.x * 2.0f, me.pos.y + 0.9f, me.pos.z + f.z * 2.0f });
+            if (opt.demo >= 6) {
+                const float back = opt.cam == 1 ? -6.5f : 6.2f, side = opt.cam == 2 ? 0.6f : 3.6f;
+                renderer.OverrideCamera({ me.pos.x - f.x * back + f.z * side, me.pos.y + 3.0f, me.pos.z - f.z * back - f.x * side }, { me.pos.x + f.x * (opt.demo > 6 ? 6.0f : 0.0f), me.pos.y + 1.2f, me.pos.z + f.z * (opt.demo > 6 ? 6.0f : 0.0f) });
+            }
+            if (opt.demo == 11 && opt.look > 0) renderer.OverrideCamera({ me.pos.x - f.x * 18.0f + f.z * 22.0f, me.pos.y + 20.0f, me.pos.z - f.z * 18.0f - f.x * 22.0f }, { me.pos.x + f.x * 26.0f, me.pos.y + 15.0f, me.pos.z + f.z * 26.0f });
             if (opt.demo == 5) {
                 const DmPedestrian& p = dm.GetPeds()[static_cast<size_t>(opt.weapon > 0 ? opt.weapon : 0)];
                 renderer.OverrideCamera({ p.pos.x + 3.5f * std::sin(p.yaw + 0.5f), p.pos.y + 1.9f, p.pos.z + 3.5f * std::cos(p.yaw + 0.5f) }, { p.pos.x, p.pos.y + 1.1f, p.pos.z });
@@ -1080,6 +1108,12 @@ int main(int argc, char** argv) {
                 break;
             }
         }
+        // Match to scores: a short fade hides the change of camera
+        if (appState != AppState::Results) resultsClock = 0.0f;
+        else resultsClock += frameDt;
+        const float veil = shotMode ? 0.0f : (appState == AppState::Results ? 1.0f - resultsClock / kDM.endFadeSec
+                         : (appState == AppState::Racing && !spectate && dm.IsMatchOver() ? 1.0f - (kDM.endDelaySec - endTimer) / kDM.endFadeSec : 0.0f));
+        if (veil > 0.0f) DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(BLACK, std::min(1.0f, veil)));
         ui.DrawMusicToast();
         ui.DrawNotice();
         if (settings.showFps && background) ui.DrawFpsCounter(settings);

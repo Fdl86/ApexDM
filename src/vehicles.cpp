@@ -61,8 +61,9 @@ void VehicleAssets::ForEachModel(VehicleModelSet& s, F f) {
 template <typename F>
 void VehicleAssets::ForEachShared(F f) {
     WeaponModelSet& w = weapons_;
-    for (Model* m : { &w.turretBase, &w.turretBarrel, &w.rocket, &w.missile, &w.microRocket, &w.mine, &w.rocketPod, &w.missileRail,
-                      &w.orbitalPod, &w.empCoil, &w.nitroRig, &w.weaponCrate, &w.repairKit,
+    for (Model* m : { &w.turretBase, &w.turretBarrel, &w.rocket, &w.missile, &w.microRocket, &w.mine, &w.rocketPod[0], &w.rocketPod[1], &w.rocketPod[2],
+                      &w.missileRail[0], &w.missileRail[1], &w.missileRail[2], &w.orbitalPod[0], &w.orbitalPod[1], &w.orbitalPod[2],
+                      &w.empCoil, &w.nitroRig, &w.ramBlade, &w.mineRack, &w.mineHatch, &w.flareBox, &w.weaponCrate, &w.repairKit,
                       &civilSedan_, &civilVan_, &droneBody_, &droneGlow_ }) f(*m);
 }
 
@@ -156,29 +157,69 @@ void VehicleAssets::WalkCar(const VehicleModelSet& v, const CarDrawState& st, D 
         draw(weapons_.turretBarrel, L::Detail, Tint::Plain);
         rlPopMatrix();
 
+        // Flare ejectors, always there
+        if (!st.farAway) for (float sd : { 1.0f, -1.0f }) at(weapons_.flareBox, { sd * v.mountFlank.x * 0.74f, v.mountRear.y, v.mountRear.z - 0.12f });
+
         // Secondary weapon: its launcher and the rounds still loaded are really on the car
-        if (st.ammo > 0 && !st.farAway) {
-            const Vector3 l = v.mountSide, r{ -l.x, l.y, l.z };
+        if (st.deploy > 0.02f && !st.farAway) {
+            const int   k = static_cast<int>(st.arch);
+            const float d = st.deploy * st.deploy * (3.0f - 2.0f * st.deploy), kick = -0.16f * st.launchKick, size = k == 2 ? 1.22f : (k == 1 ? 1.08f : 0.95f);
+            auto open = [&](Vector3 p, float inX, float inY) { // Comes out of the body
+                rlPushMatrix();
+                rlTranslatef(p.x - inX * (1.0f - d), p.y - inY * (1.0f - d), p.z + kick);
+                rlScalef(size * (0.45f + 0.55f * d), size * (0.45f + 0.55f * d), size * (0.45f + 0.55f * d));
+            };
             switch (st.weapon) {
                 case DmWeaponKind::Rockets:
-                    at(weapons_.rocketPod, l); at(weapons_.rocketPod, r);
-                    for (int i = 0; i < std::min(4, st.ammo); ++i) {
-                        const Vector3 m = (i & 1) ? r : l;
-                        at(weapons_.rocket, { m.x, m.y + ((i & 2) ? 0.085f : -0.085f), m.z + 0.10f }, 0.98f);
+                    for (int side = 0; side < 2; ++side) {
+                        const float sd = side ? -1.0f : 1.0f;
+                        open({ sd * v.mountFlank.x, v.mountFlank.y, v.mountFlank.z }, sd * 0.45f, 0.20f);
+                        draw(weapons_.rocketPod[k], L::Detail, Tint::Plain);
+                        for (int up = 0; up < 2; ++up) if (side + 2 * up >= 4 - st.ammo) at(weapons_.rocket, { 0.0f, up ? 0.115f : -0.115f, 0.12f }, 1.15f);
+                        rlPopMatrix();
                     }
                     break;
                 case DmWeaponKind::HomingMissiles:
-                    at(weapons_.missileRail, l); at(weapons_.missileRail, r);
-                    for (int i = 0; i < std::min(2, st.ammo); ++i) { const Vector3 m = (i & 1) ? r : l; at(weapons_.missile, { m.x, m.y + 0.03f, m.z + 0.05f }); }
+                    open({ v.mountTop.x, v.mountTop.y + 0.30f * st.launcherRise, v.mountTop.z }, 0.0f, 0.45f);
+                    rlRotatef(-st.launcherYaw * RAD2DEG, 0.0f, 1.0f, 0.0f);
+                    rlRotatef(-(8.0f + 16.0f * st.launcherRise) * d, 1.0f, 0.0f, 0.0f);
+                    draw(weapons_.missileRail[k], L::Detail, Tint::Plain);
+                    for (int i = 0; i < 2; ++i) if (i >= 2 - st.ammo) at(weapons_.missile, { i ? -0.21f : 0.21f, 0.30f, 0.04f }, 1.12f);
+                    rlPopMatrix();
                     break;
                 case DmWeaponKind::SuperOrbital:
-                    at(weapons_.orbitalPod, { l.x + 0.06f, l.y + 0.05f, l.z }); at(weapons_.orbitalPod, { r.x - 0.06f, r.y + 0.05f, r.z });
+                    for (int side = 0; side < 2; ++side) {
+                        const float sd = side ? -1.0f : 1.0f;
+                        open({ sd * (v.mountSide.x + 0.14f), v.mountSide.y + 0.16f, v.mountSide.z - 0.25f }, 0.0f, 0.55f);
+                        draw(weapons_.orbitalPod[k], L::Detail, Tint::Plain);
+                        for (int t = 0; t < 4; ++t) if (side + 2 * t >= 8 - st.ammo) at(weapons_.microRocket, { (t & 1) ? 0.125f : -0.125f, (t & 2) ? 0.125f : -0.125f, 0.22f }, 1.25f);
+                        rlPopMatrix();
+                    }
                     break;
                 case DmWeaponKind::Mines:
-                    for (int i = 0; i < std::min(3, st.ammo); ++i) at(weapons_.mine, { v.mountRear.x, v.mountRear.y + 0.16f * static_cast<float>(i), v.mountRear.z }, 0.62f);
+                    open(v.mountRear, 0.0f, 0.35f);
+                    draw(weapons_.mineRack, L::Detail, Tint::Plain);
+                    for (int i = 0; i < std::min(3, st.ammo); ++i) at(weapons_.mine, { 0.0f, 0.06f + 0.20f * static_cast<float>(i), 0.0f }, 0.62f);
+                    rlTranslatef(0.0f, 0.04f, -0.42f);
+                    rlRotatef(-100.0f * st.hatch, 1.0f, 0.0f, 0.0f);
+                    draw(weapons_.mineHatch, L::Detail, Tint::Plain);
+                    rlPopMatrix();
                     break;
-                case DmWeaponKind::Emp:      at(weapons_.empCoil,  v.mountRear); break;
-                case DmWeaponKind::NitroRam: at(weapons_.nitroRig, v.mountRear); break;
+                case DmWeaponKind::Emp:
+                    open(v.mountRear, 0.0f, 0.45f);
+                    at(weapons_.empCoil, { 0, 0, 0 }, 1.25f);
+                    rlPopMatrix();
+                    break;
+                case DmWeaponKind::NitroRam:
+                    open(v.mountRear, 0.0f, 0.35f);
+                    at(weapons_.nitroRig, { 0, 0, 0 }, 1.20f);
+                    rlPopMatrix();
+                    rlPushMatrix();
+                    rlTranslatef(v.mountNose.x, v.mountNose.y, v.mountNose.z - 0.45f * (1.0f - d));
+                    rlScalef(v.mountFlank.x, 1.0f, 1.0f);
+                    draw(weapons_.ramBlade, L::Detail, Tint::Plain);
+                    rlPopMatrix();
+                    break;
                 default: break;
             }
         }

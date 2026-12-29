@@ -116,6 +116,7 @@ struct DmCar {
 
     // Active combat states & countermeasures
     float       flaresCooldown   = 0.0f;
+    float       missileEta       = 99.0f; // Seconds before the closest missile chasing this car hits
     float       empTimer         = 0.0f;  // >0 slowed & weapons blocked
     float       nitro            = kDM.nitroStart; // Gauge, 0..1
     bool        nitroOn          = false;
@@ -125,6 +126,26 @@ struct DmCar {
     float       nitroRamTimer    = 0.0f;  // >0 +45% Vmax, 0 collision self-damage, plasma aura
     bool        mostWanted       = false;
     int         lastKillerId     = -1;
+
+    // Launcher seen on the car
+    DmWeaponKind mountWeapon     = DmWeaponKind::None;
+    float       mountDeploy      = 0.0f;
+    float       launchKick       = 0.0f;
+    float       launcherYaw      = 0.0f;
+    float       launcherRise     = 0.0f;
+    float       empCharge        = 0.0f;  // Coil loading, then the wave
+
+    // Ability of the car, triggered by the nitro
+    float       abilityCd        = 0.0f;
+    float       abilityTell      = 0.0f;  // Bots: charging, visible from outside
+    float       flipTimer        = 0.0f;  // >0 lying on the roof: no control, no weapon
+    float       ccImmune         = 0.0f;  // Neither flipped nor hooked again
+    int         hookTarget       = -1;
+    float       hookTimer        = 0.0f;
+    float       hookLen          = 0.0f;
+    int         hookedBy         = -1;
+    float       bulldozeTimer    = 0.0f;
+    bool        aiBreach         = false; // Bot heading straight for a building
 
     // Score & match stats
     int         score            = 0;
@@ -156,6 +177,12 @@ struct DmCar {
     float       aiReverseSteer   = 1.0f;
     int         aiStuckCount     = 0;
     float       aiBurstTimer     = 0.0f;
+    int     aiWall          = -1;    // Building the bot is shooting down while nobody is in sight
+    float   aiWallTimer     = 0.0f;
+    int         aiAimId          = -1;    // Car in the sights, and for how long: reaction, then the aim tightens
+    float       aiAimTime        = 0.0f;
+    float       aiAimLost        = 0.0f;
+    bool        aiMayShoot       = false; // Only a few bots at a time are allowed to shoot at a human
     Vector3     aiGoal{ 0, 0, 0 };
     bool        aiDirect         = false; // Goal in plain sight: no need for the road graph
     std::vector<int> aiPath;
@@ -177,6 +204,7 @@ struct DmCar {
 
     Vector3 GetForward() const { return { std::sin(yaw), 0.0f, std::cos(yaw) }; }
     Vector3 GetRight()   const { return { -std::cos(yaw), 0.0f, std::sin(yaw) }; } // Driver's right-hand side
+    float   FlipAngle() const; // Turned over by the blade, 0..2 PI
     Matrix  BuildWorldMatrix() const;
     VehicleVisualDamage BuildVisualDamage(float animTime) const;
     bool    HasSpikes() const { return (look & kLookSpikes) != 0; }
@@ -194,6 +222,12 @@ struct DmProjectile {
     int          targetCarId  = -1; // Homing missile target
     int          decoyFlareId = -1; // Redirected flare target
     bool         active       = true;
+    // Drawing only: leaves the tube, then joins the simulated path (a missile climbs before it dives)
+    Vector3      tubeOff{ 0, 0, 0 };
+    float        age          = 0.0f;
+    float        trail        = 0.0f;
+    Vector3 DrawPos(float later = 0.0f) const;
+    Vector3 DrawDir() const;
 };
 
 struct DmMine {
@@ -203,6 +237,9 @@ struct DmMine {
     float   armTimer    = 0.8f;
     float   life        = 35.0f;
     bool    active      = true;
+    Vector3 from{ 0, 0, 0 };      // Mouth of the dispenser
+    float   age         = 1.0f;
+    Vector3 DrawPos() const;
 };
 
 struct DmFlare {
@@ -334,6 +371,8 @@ struct DmAudioEvents {
     bool  nearMiss        = false;
     bool  ballDrop        = false;
     bool  ballHit         = false;
+    bool  hookFire        = false;
+    bool  abilityCharge   = false;
     bool  tankerHorn      = false;
     bool bulletHit        = false; // The player's own bodywork is hit by a bullet
     bool rocketFire       = false;
@@ -373,6 +412,17 @@ struct DmPostFxState {
     float outOfZoneArc    = 0.0f;
 };
 
+// Light and weather of the moment. The four weights add up to 1, so that every mood melts into the next one
+struct DmSky {
+    float day = 0.0f, dusk = 0.0f, night = 1.0f, black = 0.0f;
+    float rain = 0.0f, wet = 0.0f;
+    float time = 0.0f;
+    float Mix(float d, float k, float n, float b) const { return d * day + k * dusk + n * night + b * black; }
+    Vector3 Mix3(Vector3 d, Vector3 k, Vector3 n, Vector3 b) const { return { Mix(d.x, k.x, n.x, b.x), Mix(d.y, k.y, n.y, b.y), Mix(d.z, k.z, n.z, b.z) }; }
+    // Electricity of one building or lamp, 0..1: during a blackout they go out, and come back, one after the other
+    float Power(uint32_t seed) const;
+};
+
 class DeathmatchWorld {
 public:
     void SetupMatch(CityArena& arena, const Settings& settings, bool attractMode = false);
@@ -403,11 +453,16 @@ public:
         if (pickupToast_.timer <= 0.0f) pickupToast_ = { w, ammo, 45.0f, false, kDM.pickupToastSec };
     }
     // What the local player sees: anything on the screen can be locked by the homing missiles
+    // Car that the harpoon would catch right now, -1 = none
+    int  FindHookTarget(const DmCar& car, const CityArena& arena) const;
     void SetPlayerView(Vector3 eye, Vector3 target, float fovyDeg, float aspect);
     // Drives a single car for one step (used by the automated tests)
     void UpdateCarForTest(int idx, const ControlInput& in, CityArena& arena, float dt) {
         UpdateCarPhysics(cars_[static_cast<size_t>(idx)], in, arena, dt);
     }
+    void HitBuildingForTest(CityArena& arena, int idx, float& seconds, int& stages);
+    void StageForTest(int demo, const CityArena& arena); // Screenshots of the abilities
+    void UpdatePairsForTest(CityArena& arena, float dt) { UpdateHooks(arena, dt); UpdateCarCollisions(arena); }
 
     void PlaceCarForTest(int idx, Vector3 pos, float yaw) { ResetCarAt(cars_[static_cast<size_t>(idx)], pos, yaw); }
 
@@ -477,6 +532,7 @@ public:
     bool  IsHost() const                     { return isHost_; }
     bool  IsAuthority() const                { return !isMultiplayer_ || isHost_; }
     bool  IsHitMarkerActive() const          { return hitMarkerTimer_ > 0.0f; }
+    bool  IsWeakPointHit() const             { return weakHitTimer_ > 0.0f; }
     DmWinFormat GetFormat() const            { return format_; }
     int   GetKillLimit() const               { return killLimit_; }
     bool  IsHighIntensityMusic() const;
@@ -488,6 +544,9 @@ public:
     Color GetAnnouncerColor() const          { return announcerColor_; }
     float GetAnnouncerTimer() const          { return announcerTimer_; }
     DmAmbiance GetAmbiance() const           { return ambiance_; }
+    DmSky GetSky() const;
+    void  SetSkyForTest(float clock, float blackoutLeft) { skyClock_ = clock; blackoutTimer_ = blackoutLeft; }
+    float GetEndTime() const                 { return endTime_; } // Seconds since the end of the match
 
     // Helper for semi-aimbot cone test
     int FindSemiAimbotTarget(const DmCar& shooter, const CityArena& arena,
@@ -520,6 +579,7 @@ private:
     uint32_t                     tick_ = 0;
     Vector3                      viewEye_{ 0, 0, 0 }; // Camera: effects are made around it
     bool                         blood_ = false;
+    bool                         fxHigh_ = true;   // Pieces and shards: fewer below the high graphics level
     uint8_t                      envCode_ = 0;    // Ball or tanker being applied: name of the weapon in the kill feed
     std::vector<DmKillfeedEntry> killfeed_;
     std::vector<DmAwardResult>   awards_;
@@ -544,6 +604,7 @@ private:
     int           killLimit_        = 15;
     DmAmbiance    ambiance_         = DmAmbiance::NeonRain;
     bool          functionalDmg_    = true;
+    int           difficulty_       = 1;
 
     float         matchTime_        = 0.0f;
     float         timeRemaining_    = 300.0f;
@@ -557,12 +618,15 @@ private:
     float         eventTimer_       = 90.0f;
     bool          nextEventOrbital_ = false;
     float         blackoutTimer_    = 0.0f;
+    float         skyClock_         = 0.0f; // Dynamic mode
+    float         endTime_          = 0.0f;
     bool          orbitalActive_    = false;
     Vector3       orbitalPos_{ 0, 0, 0 };
 
     uint32_t      tiedMask_         = 0u;   // Overtime: cars tied for the first place
     int           otWinnerId_       = -1;
     float         hitMarkerTimer_   = 0.0f;
+    float         weakHitTimer_     = 0.0f;
     float         hitFlushTimer_    = 0.0f;
     const NetDmFirePacket* remoteShot_ = nullptr; // Set while replaying a shot received from the network
 
@@ -590,6 +654,24 @@ private:
     void UpdatePedestrians(CityArena& arena, float dt);
     void ReleasePeds(int carId, int keep, Vector3 vel);
     void UpdateNitro(DmCar& car, bool wanted, float dt);
+    // Launchers (launchers.cpp)
+    void UpdateLauncher(DmCar& car, CityArena& arena, float dt);
+    Vector3 LauncherMouth(const DmCar& car, DmWeaponKind weapon, int round) const; // World position
+    void LaunchFx(DmCar& car, DmProjectile& pr, int round);
+    void TrailFx(DmProjectile& pr, Vector3 nextPos, float dt);
+    void ProjectileBlastFx(const DmProjectile& pr, float radius);
+    // Abilities (abilities.cpp)
+    bool AbilityReady(const DmCar& car) const;
+    bool CanBlade(const DmCar& att, const DmCar& vic) const;
+    void FlipCar(DmCar& vic, DmCar& att, CityArena& arena);
+    void ShootHook(DmCar& car, const CityArena& arena);
+    void AttachHook(DmCar& car, DmCar& vic);
+    void ReleaseHook(DmCar& car);
+    void UpdateHooks(CityArena& arena, float dt);
+    void Bulldoze(DmCar& car, CityArena& arena);
+    void BreachBuilding(DmCar& car, int buildingIdx, CityArena& arena);
+    bool BotWantsAbility(DmCar& car, const CityArena& arena, float dist, float diff) const;
+    void StartAbilityCooldown(DmCar& car) const;
     void UpdateNearMiss(DmCar& car, const CityArena& arena, float dt);
     bool BallTargetFor(const DmCar& shooter, const CityArena& arena, Vector3& outPos) const;
     int  BallOnRay(Vector3 origin, Vector3 dir, float maxDist, const CityArena& arena, float& outDist) const;
@@ -604,6 +686,13 @@ private:
     void SpawnTrafficAndDrones(const CityArena& arena);
     void PlaceTrafficUnit(DmTrafficUnit& u, const CityArena& arena, float minPlayerDist);
     float FloorUnder(Vector3 pos) const;
+    // Facades (facades.cpp)
+    void DamageBuilding(CityArena& arena, int idx, float dmg, int attackerId);
+    void GatlingOnFacade(CityArena& arena, int idx, Vector3 at, int attackerId);
+    void HitFacade(CityArena& arena, int idx, Vector3 at, float r, int chunks);
+    void PickBotWall(DmCar& car, const CityArena& arena, float dt);
+    void DropChunk(Vector3 pos, Vector3 vel, float size, float floorY, const CityBuilding& b);
+    void UpdateFacade(CityArena& arena, int idx, float dt);
     int  PickTrafficNode(const CityArena& arena, int from, int cameFrom);
     void DestroyTrafficUnit(DmTrafficUnit& u, int byCarId);
     void ResetCarAt(DmCar& car, Vector3 pos, float yaw);
@@ -618,15 +707,19 @@ private:
     bool IsLockable(const DmCar& shooter, const CityArena& arena, int targetId) const;
     void CollideWithProps(DmCar& car, CityArena& arena, float dt);
     void DetonateMine(DmMine& m, CityArena& arena, int directCarId);
-    void GivePickup(DmCar& car, int pickupId, DmWeaponKind weapon, float healFrac, Vector3 at);
+    void GivePickup(DmCar& car, int pickupId, DmWeaponKind weapon, float heal, Vector3 at);
     void PresentPickup(DmCar& car, int pickupId, float healed);
     void StartCityEvent(bool orbital, Vector3 at);
     void StartOvertime(CityArena& arena);
     void ResolveOvertimeKill(int killerId, int victimId);
+    bool IsBot(const DmCar& c) const { return !c.isRemoteHuman && (!c.isPlayer || attractMode_); }
+    const DmBotSkill& Skill() const  { return kDM.bots[std::clamp(difficulty_, 0, 2)]; }
+    void UpdateBotAim(DmCar& car, float dt);
     void ChooseAIGoal(DmCar& car, const CityArena& arena);
     Vector3 FollowAIPath(DmCar& car, const CityArena& arena, float dt, float& outMaxSpeed);
     void UpdateRemoteCar(DmCar& c, CityArena& arena, float dt);
     void FlushHitConfirms(float dt);
+    void StepAfterEnd(float dt, CityArena& arena, const ControlInput& playerInput);
     void UpdateEffects(float dt);
     void PlaceCarAtBestRespawn(DmCar& car, const CityArena& arena);
     void PushAnnouncer(const std::string& text, const std::string& sub, Color col, float dur = 2.4f);

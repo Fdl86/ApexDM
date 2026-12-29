@@ -540,7 +540,7 @@ void Realism::BakeSky(const SkyState& st) {
     envKey_  = st.key;
     envTime_ = st.time;
     SaveTarget();
-    const float sunP[4]  = { 0.99955f, 0.99985f, 26.0f, 0.55f }, moonP[4] = { 0.9994f, 0.9997f, 3.0f, 0.12f }, extra[4] = { 0.86f, 0.51f, 0.05f, 0.9f }, zero[4] = {};
+    const float sunP[4]  = { 0.99955f, 0.99985f, 26.0f * st.sunFade, 0.55f * st.sunFade }, moonP[4] = { 0.9994f, 0.9997f, 3.0f, 0.12f }, extra[4] = { 0.86f, 0.51f, 0.05f, 0.9f }, zero[4] = {};
     Uniform(envShader_, "uLightDir",   &st.light,    SHADER_UNIFORM_VEC3);
     Uniform(envShader_, "uSunTrueDir", &st.sun,      SHADER_UNIFORM_VEC3);
     Uniform(envShader_, "uMoonDir",    &st.moon,     SHADER_UNIFORM_VEC3);

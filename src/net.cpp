@@ -51,7 +51,7 @@ namespace {
 
 constexpr uint8_t kProtoMagic0 = 'A';
 constexpr uint8_t kProtoMagic1 = 'D';
-constexpr uint8_t kProtoVer    = 8;
+constexpr uint8_t kProtoVer    = 9;
 constexpr const char* kEosLobbyBucket = "APEXDM:V1";
 
 enum MsgType : uint8_t {
@@ -263,7 +263,7 @@ static bool IsValidNetCarPacket(const NetCarPacket& cp) {
 
 static bool IsValidDmFire(const NetDmFirePacket& f) {
     const float dirLen = f.dx * f.dx + f.dy * f.dy + f.dz * f.dz;
-    return f.weaponKind <= 7
+    return f.weaponKind <= 9
         && std::isfinite(f.px) && std::isfinite(f.py) && std::isfinite(f.pz)
         && std::fabs(f.px) < 2000.0f && std::fabs(f.py) < 500.0f && std::fabs(f.pz) < 2000.0f
         && std::isfinite(dirLen) && dirLen > 0.25f && dirLen < 4.0f;
@@ -271,7 +271,7 @@ static bool IsValidDmFire(const NetDmFirePacket& f) {
 
 static bool IsValidDmEvent(const NetDmEventPacket& e) {
     return e.kind >= static_cast<uint8_t>(DmNetEventKind::HitConfirm)
-        && e.kind <= static_cast<uint8_t>(DmNetEventKind::TankerExploded)
+        && e.kind <= static_cast<uint8_t>(DmNetEventKind::CarHooked)
         && std::isfinite(e.px) && std::isfinite(e.py) && std::isfinite(e.pz)
         && std::fabs(e.px) < 2000.0f && std::fabs(e.py) < 2000.0f && std::fabs(e.pz) < 2000.0f;
 }

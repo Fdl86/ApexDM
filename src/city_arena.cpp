@@ -1192,7 +1192,16 @@ void CityArena::ClampToRoads(float& u, float& v, float relY, float radius, bool&
     }
 }
 
-CityArenaSample CityArena::SampleGroundAndWalls(Vector3 pos, float radius, float prevY) const {
+int CityArena::BuildingAt(Vector3 pos, float radius, float maxHeight) const {
+    for (int bIdx : buildingCells_[CellIndex(pos.x, pos.z)]) {
+        const auto& b = buildings_[static_cast<size_t>(bIdx)];
+        if (b.state == CityBuildingState::Rubble || b.height >= maxHeight || pos.y < b.center.y - 1.5f || pos.y > b.center.y + b.height + b.yOffset) continue;
+        if (b.DistanceTo(pos.x, pos.z) < radius) return bIdx;
+    }
+    return -1;
+}
+
+CityArenaSample CityArena::SampleGroundAndWalls(Vector3 pos, float radius, float prevY, float throughHeight) const {
     CityArenaSample out{};
     out.groundY = EvalRoadSurfaceHeight(pos.x, pos.z, prevY, out.groundNormal, out.isUnderRoof);
 
@@ -1223,7 +1232,7 @@ CityArenaSample CityArena::SampleGroundAndWalls(Vector3 pos, float radius, float
     // 2. Buildings, in the world
     for (int bIdx : buildingCells_[CellIndex(px, pz)]) {
         const auto& b = buildings_[static_cast<size_t>(bIdx)];
-        if (b.state == CityBuildingState::Rubble) continue; // Traversable mound
+        if (b.state == CityBuildingState::Rubble || b.height < throughHeight) continue; // Traversable mound
         if (relY < -1.0f || pos.y > b.center.y + b.height + b.yOffset) continue;
         const Vector2 l = b.ToLocal(px, pz);
         Vector3 push{};

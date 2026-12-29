@@ -337,10 +337,10 @@ void TestWeapons(Rig& r) {
         r.Run(1.2f);
         const bool locked = r.Car(0).missileLockProg >= 0.99f && r.Car(0).missileLockId == 1;
         const float hp0 = r.Car(1).hp;
+        if (pass == 0) r.Car(1).flaresCooldown = 9.0f; // Second pass: the flares go off by themselves
         r.dm.FireSecondary(r.Car(0), r.arena, false);
-        r.Run(0.62f);
+        r.Run(0.30f);
         const bool warned = r.Car(1).missileWarning;
-        if (pass == 1) r.dm.DeployFlares(r.Car(1), false);
         r.Run(2.0f);
         left[pass] = (locked && warned) ? hp0 - r.Car(1).hp : -1.0f;
     }
@@ -374,14 +374,23 @@ void TestWeapons(Rig& r) {
         for (int k = 0; k < 3; ++k) {
             r.Reset();
             r.Place(0, { -60.0f, 0.0f, -170.0f }, 0.0f);
-            r.Place(1, { -60.0f, 0.0f, -170.0f + (pass == 0 ? 30.0f : 60.0f) }, 0.0f);
+            r.Place(1, { -60.0f, 0.0f, -170.0f + (pass == 0 ? 30.0f : 60.0f) }, PI); // Face to face
+            r.Car(1).archetype = static_cast<DmArchetype>(k);
             r.Car(1).hp = r.Car(1).maxHp = kDM.archetypes[k].maxHp;
             int steps = 0;
             for (; steps < 1800 && r.Car(1).alive; ++steps) r.dm.UpdateCarForTest(0, in, r.arena, kDt);
             ttk[pass][k] = static_cast<float>(steps) * kDt;
         }
     }
-    Check(ttk[0][0] > 2.1f && ttk[0][0] < 2.7f && ttk[0][1] > 3.1f && ttk[0][1] < 3.9f && ttk[0][2] > 4.8f && ttk[0][2] < 5.6f &&
+    r.Reset();
+    r.Place(0, { -60.0f, 0.0f, -170.0f }, 0.0f);
+    r.Place(1, { -60.0f, 0.0f, -140.0f }, 0.0f);
+    r.Car(1).archetype = DmArchetype::Juggernaut;
+    r.Car(1).hp = r.Car(1).maxHp = kDM.archetypes[2].maxHp;
+    int behind = 0;
+    for (; behind < 1800 && r.Car(1).alive; ++behind) r.dm.UpdateCarForTest(0, in, r.arena, kDt);
+    Check(static_cast<float>(behind) * kDt > 2.6f && static_cast<float>(behind) * kDt < 3.4f, "POINT FAIBLE", "Juggernaut detruit par derriere en %.1f s", static_cast<float>(behind) * kDt);
+    Check(ttk[0][0] > 2.3f && ttk[0][0] < 2.9f && ttk[0][1] > 3.1f && ttk[0][1] < 3.9f && ttk[0][2] > 4.1f && ttk[0][2] < 5.0f &&
           ttk[1][0] > ttk[0][0] * 1.15f && ttk[1][0] < 3.6f, "TTK GATLING", "30 m : %.1f / %.1f / %.1f s, 60 m : %.1f / %.1f / %.1f s",
           ttk[0][0], ttk[0][1], ttk[0][2], ttk[1][0], ttk[1][1], ttk[1][2]);
 
@@ -513,6 +522,123 @@ void TestRules(Rig& r) {
     r.dm.ApplyDamageToCar(r.Car(0), 999.0f, 3, DmWeaponKind::Rockets, r.arena, { 0, 0, 1 });
     Check(ot && goesOn && r.dm.IsMatchOver() && r.Car(3).rank == 1, "MORT SUBITE", "prolongation=%d continue=%d vainqueur=rang %d",
           ot ? 1 : 0, goesOn ? 1 : 0, r.Car(3).rank);
+}
+
+// Cannon on the buildings: time to bring them down, states on the way
+void TestFacades() {
+    Rig r;
+    float sec[3] = {}; int stages[3] = {}, holes = 0;
+    for (int kind = 0; kind < 3; ++kind) {
+        for (size_t i = 0; i < r.arena.GetBuildings().size(); ++i) {
+            CityBuilding& b = r.arena.GetBuildings()[i];
+            const int k = b.style == CityStyle::Containers ? 0 : (b.height >= kDM.buildingTallThreshH ? 2 : 1);
+            if (k != kind || b.state != CityBuildingState::Intact) continue;
+            r.dm.HitBuildingForTest(r.arena, static_cast<int>(i), sec[kind], stages[kind]);
+            holes = std::max(holes, static_cast<int>(b.holes.size()));
+            break;
+        }
+    }
+    const bool ok = sec[1] > 3.0f && sec[1] < 4.1f && sec[2] > 3.0f && sec[2] < 4.2f && stages[1] == 3 && stages[2] == 3 && holes > 0;
+    Check(ok, "FACADES", "Gatling : bas %.1f s, moyen %.1f s, tour %.1f s, etats vus=%d/%d, trous=%d", sec[0], sec[1], sec[2], stages[1], stages[2], holes);
+}
+
+// Blade, harpoon, bulldozer, automatic reset, end of the match, sky
+void TestAbilities() {
+    Rig r;
+    auto drive = [&](int id, float sec, bool nitro, float throttle = 1.0f) {
+        ControlInput in{};
+        in.nitro = nitro; in.throttle = throttle;
+        for (int i = 0; i < static_cast<int>(sec / kDt); ++i) {
+            for (int k = 0; k < static_cast<int>(r.dm.GetCars().size()); ++k) r.dm.UpdateCarForTest(k, k == id ? in : ControlInput{}, r.arena, kDt);
+            r.dm.UpdatePairsForTest(r.arena, kDt);
+        }
+    };
+    auto as = [&](int id, DmArchetype a) { DmCar& c = r.Car(id); c.archetype = a; c.hp = c.maxHp = kDM.archetypes[static_cast<int>(a)].maxHp; c.nitro = 1.0f; c.abilityCd = 0.0f; };
+
+    // Blade: any car from behind, the Juggernaut never by the nose, then 8 s of immunity
+    bool flipped[3] = {}; float lost[3] = {};
+    for (int k = 0; k < 3; ++k) {
+        r.Reset();
+        r.Place(0, { -60.0f, 0.0f, -170.0f }, 0.0f); as(0, DmArchetype::Interceptor);
+        r.Place(1, { -60.0f, 0.0f, -130.0f }, k == 2 ? PI : 0.0f); as(1, k == 0 ? DmArchetype::ArmoredMuscle : DmArchetype::Juggernaut);
+        r.Car(0).forwardSpeed = 45.0f;
+        drive(0, 1.0f, true);
+        flipped[k] = r.Car(1).flipTimer > 0.0f;
+        lost[k] = r.Car(1).maxHp - r.Car(1).hp;
+    }
+    Check(flipped[0] && flipped[1] && !flipped[2] && std::fabs(lost[0] - kDM.bladeDmg) < 1.0f, "LAME", "Muscle=%d (-%.0f PV), Juggernaut par derriere=%d, de face=%d", flipped[0], lost[0], flipped[1], flipped[2]);
+
+    // Harpoon: the runaway is caught and pulled back
+    float gap[2] = {};
+    for (int k = 0; k < 2; ++k) {
+        r.Reset();
+        r.Place(0, { -60.0f, 0.0f, -170.0f }, 0.0f); as(0, DmArchetype::ArmoredMuscle);
+        r.Place(1, { -60.0f, 0.0f, -140.0f }, 0.0f); as(1, DmArchetype::Interceptor);
+        if (k == 0) r.Car(0).abilityCd = 99.0f;
+        ControlInput in{}; in.nitro = true; in.throttle = 1.0f;
+        r.Car(0).forwardSpeed = r.Car(1).forwardSpeed = 30.0f;
+        ControlInput run{}; run.throttle = 1.0f;
+        for (int i = 0; i < 180; ++i) { r.dm.UpdateCarForTest(0, i < 6 ? in : run, r.arena, kDt); r.dm.UpdateCarForTest(1, run, r.arena, kDt); r.dm.UpdatePairsForTest(r.arena, kDt); }
+        gap[k] = Vector3Distance(r.Car(0).pos, r.Car(1).pos);
+    }
+    const bool held = r.Car(0).hookTarget == 1;
+    for (int i = 0; i < 180; ++i) { r.dm.UpdateCarForTest(0, ControlInput{}, r.arena, kDt); r.dm.UpdateCarForTest(1, ControlInput{}, r.arena, kDt); r.dm.UpdatePairsForTest(r.arena, kDt); }
+    Check(held && gap[1] < gap[0] - 10.0f && r.Car(0).hookTarget < 0 && r.Car(1).ccImmune > 5.0f, "HARPON", "ecart apres 1.5 s : %.0f m sans, %.0f m avec, lache ensuite=%d", gap[0], gap[1], r.Car(0).hookTarget < 0);
+
+    // Bulldozer: goes through a building, not through a tower
+    bool crossed[2] = {}, felled[2] = {};
+    for (int k = 0; k < 2; ++k) {
+        for (const auto& b : r.arena.GetBuildings()) {
+            if ((b.height >= kDM.buildingTallThreshH) != (k == 1) || b.state != CityBuildingState::Intact) continue;
+            const float back = b.halfD + 34.0f;
+            const Vector3 from = b.PointToWorld(0.0f, 0.0f, back), to = b.PointToWorld(0.0f, 0.0f, 0.0f);
+            float hd = 0.0f; int hb = -1;
+            if (!r.arena.RaycastLOS({ from.x, from.y + 1.0f, from.z }, { to.x, to.y + 1.0f, to.z }, hd, hb) || hb != b.id || !r.arena.InsideArena(from, 30.0f) || r.arena.SampleGroundAndWalls(from, 3.0f, from.y).hitWall) continue;
+            const int id = b.id;
+            const Vector2 center{ b.center.x, b.center.z };
+            const float half = b.halfD;
+            r.Reset();
+            r.Place(0, from, std::atan2(to.x - from.x, to.z - from.z)); as(0, DmArchetype::Juggernaut);
+            r.Car(0).forwardSpeed = 32.0f;
+            const Vector3 f = r.Car(0).GetForward();
+            drive(0, 2.4f, true);
+            crossed[k] = (r.Car(0).pos.x - center.x) * f.x + (r.Car(0).pos.z - center.y) * f.z > half * 0.5f;
+            felled[k]  = r.arena.GetBuildings()[static_cast<size_t>(id)].state != CityBuildingState::Intact;
+            break;
+        }
+    }
+    Check(crossed[0] && felled[0] && !crossed[1] && !felled[1], "BULLDOZER", "immeuble traverse=%d abattu=%d, tour traversee=%d abattue=%d", crossed[0], felled[0], crossed[1], felled[1]);
+
+    // Once the match is over the world goes on, but no longer counts
+    r.Reset();
+    Settings st = r.set;
+    st.dmTimeLimitSec = 1;
+    r.dm.SetupMatch(r.arena, st, false);
+    r.Car(2).score = 700;
+    r.Run(1.2f);
+    const bool over = r.dm.IsMatchOver();
+    const Vector3 p0 = r.Car(3).pos;
+    int score0 = 0, score1 = 0;
+    for (const auto& c : r.dm.GetCars()) score0 += c.score;
+    r.Run(2.0f);
+    for (const auto& c : r.dm.GetCars()) score1 += c.score;
+    Check(over && Vector3Distance(p0, r.Car(3).pos) > 2.0f && score0 == score1, "FIN DE PARTIE", "fini=%d, un bot roule encore %.0f m, scores figes=%d", over, Vector3Distance(p0, r.Car(3).pos), score0 == score1);
+
+    // The dynamic sky and the blackout never jump
+    Settings dyn = TestSettings();
+    dyn.dmAmbiance = DmAmbiance::Dynamic;
+    r.dm.SetupMatch(r.arena, dyn, false);
+    float jump = 0.0f, lo = 1.0f, hi = 0.0f, wet = 0.0f;
+    r.dm.SetSkyForTest(0.0f, 0.0f);
+    DmSky last = r.dm.GetSky();
+    for (float t = 0.0f; t < 700.0f; t += 0.1f) {
+        r.dm.SetSkyForTest(t, 0.0f);
+        const DmSky s = r.dm.GetSky();
+        jump = std::max({ jump, std::fabs(s.day - last.day), std::fabs(s.dusk - last.dusk), std::fabs(s.night - last.night), std::fabs(s.rain - last.rain) });
+        lo = std::min(lo, s.day); hi = std::max(hi, s.day); wet = std::max(wet, s.rain);
+        last = s;
+    }
+    Check(jump < 0.03f && lo < 0.05f && hi > 0.95f && wet > 0.9f, "CIEL DYNAMIQUE", "plus grand saut en 0.1 s=%.3f, jour %.2f a %.2f, pluie max %.2f", jump, lo, hi, wet);
 }
 
 void TestAiMatches(bool quick) {
@@ -1050,6 +1176,8 @@ bool RunDeathmatchTests(bool quick) {
         TestLock(r);
         TestRules(r);
         TestCityLife(r);
+        TestFacades();
+        TestAbilities();
     }
     TestUnderground();
     TestAutoScale();

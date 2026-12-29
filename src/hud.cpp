@@ -1911,8 +1911,8 @@ void HudAndMenus::DrawPauseMenu(const Settings& s, CameraMode camMode, bool isMu
     DrawLineEx({ P.bx + 20.0f, P.footY }, { P.bx + P.bw - 20.0f, P.footY }, 1.0f, WithAlpha(kUi.borderSubtle, fade));
     const bool pad = IsGamepadAvailable(0);
     const std::string keyTip = ActionLabel(s, GameAction::FirePrimary, pad) + " : gatling | " + ActionLabel(s, GameAction::FireSecondary, pad) + " : arme | "
-        + ActionLabel(s, GameAction::Flares, pad) + " : leurres | " + ActionLabel(s, GameAction::Nitro, pad) + " : nitro | "
-        + ActionLabel(s, GameAction::Handbrake, pad) + " : frein a main | " + ActionLabel(s, GameAction::Reset, pad) + " : replacer";
+        + ActionLabel(s, GameAction::Nitro, pad) + " : nitro + capacite | "
+        + ActionLabel(s, GameAction::Handbrake, pad) + " : frein a main | " + ActionLabel(s, GameAction::Camera, pad) + " : camera";
     DrawTextFitted(keyTip.c_str(), static_cast<int>(P.bx + 20.0f), static_cast<int>(P.footY + std::round(9.0f * sc)),
                    static_cast<int>(P.bw - 40.0f), std::clamp(static_cast<int>(std::round(11.5f * sc)), 9, 14),
                    9, kUi.textMuted, false, 0, fade);

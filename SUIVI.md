@@ -21,6 +21,7 @@ ne plus le lire ni l'écrire.
 - [x] v3.5.1 : lissage contrôlé de 30 à 360 images/s et en cadence variable (tests FLUIDITE), `frame_pacer.h` suit les changements de cadence
 - [x] v3.6.0 : niveaux graphiques et mesure au premier lancement (`autoscale.h`), carte 340 m et triangles haut/bas, enseignes et tunnels, effondrements par sections et effet domino, gatling rééquilibrée, piétons et pointes, nitro et frôlements, grues, citerne, touches modifiables
 - [x] v3.7.0 : release GitHub automatique, mise à jour au lancement, identifiants Epic dans les secrets du dépôt
+- [x] v3.8.0 : visée des IA, équilibrage des 3 voitures, capacités sur la nitro, leurres et replacement automatiques, lanceurs visibles, façades destructibles, ambiance dynamique, fin de partie sans arrêt
 
 ## Où est quoi (`src\`)
 | Sujet | Fichiers |
@@ -28,6 +29,7 @@ ne plus le lire ni l'écrire.
 | Réglages de jeu (vitesses, dégâts, armes : `kDM`), options, version | `config.h` |
 | Combat, IA, armes, score | `deathmatch.*`, tests dans `deathmatch_tests.cpp` |
 | Piétons, brochette, nitro, frôlements, grues, citerne, effondrements | `city_life.cpp` |
+| Capacités (lame, harpon, bulldozer) / lanceurs, départs de tir, traînées / façades, trous, coins arrachés | `abilities.cpp` / `launchers.cpp` / `facades.cpp` |
 | Ville : tracé et bretelles / plan, collisions, routes / sol, rues, eau / immeubles | `city_plan.h` / `city_arena.*` / `city_ground.cpp` / `city_buildings.cpp`, `city_mesh.h` |
 | Modèles des voitures | `vehicles.*` (cache, dessin), `vehicle_build.cpp` (formes), `car_look.*` (style par nombre 0..65535) |
 | Rendu, shaders, caméra, effets | `renderer.*`, `fx_types.h` |
@@ -40,7 +42,7 @@ ne plus le lire ni l'écrire.
 ## Commandes
 - `build.cmd` : compilation de référence. `run.cmd` : lancer.
 - `dev\build.ps1 -Test` : compilation rapide des seuls fichiers modifiés, puis tests, puis `dev\ETAT.txt`.
-- `dist\game.exe --shot image.png --screen menu|setup|multi|browser|lobby|hud|pause|results|none --city 0..2 --at 5 --cam 0..3 --view x,y,z,tx,ty,tz --look N --weapon 1..6 --level 0..3 --demo 1..5` : capture (`--demo` : effondrement, boule, citerne, brochette, piéton).
+- `dist\game.exe --shot image.png --screen menu|setup|multi|browser|lobby|hud|pause|results|none --city 0..2 --at 5 --cam 0..3 --view x,y,z,tx,ty,tz --look N --weapon 1..6 --level 0..3 --demo 1..11` : capture (`--demo` : effondrement, boule, citerne, brochette, piéton, lanceur de près, tir, lame, harpon, bulldozer, façade).
 - `dist\game.exe --eos-check` : essai complet sur les serveurs Epic avec deux joueurs de test (salon, navigateur, entrée, départ, échange).
 - `dev\zip.ps1` : `-Play` sans identifiants (transmissible), `-Ami` avec identifiants et DLL Epic (à donner de la main à la main, jamais en ligne).
 
@@ -51,4 +53,5 @@ ne plus le lire ni l'écrire.
 - Identifiants Epic : `src\eos_config_local.h` (saisie : `build.cmd eos`), brouillés dans l'exe par `hidden_text.h`. Jamais dans Git, les sources livrées ou le fil. Sur GitHub : 6 secrets, saisie aidée par `secrets_github.cmd`. `dev\check_secrets.ps1` bloque un commit qui en contiendrait.
 - SDK Epic : non publiable en clair (contrat Epic), donc chiffré dans `deps\epic_sdk.bin` (`dev\epic_sdk.ps1 -Pack` après un changement de SDK).
 - Idées 2, 3, 5, 6, 9 et 10 de la liste de propositions : non retenues par Eric, ne pas les refaire.
+- Équilibrage voulu par Eric : Gatling 2,6 / 3,5 / 4,5 s, immeuble en 3 à 4 s, 30 à 50 immeubles par partie. Propositions D et E du Juggernaut non retenues.
 - Jamais essayé : partie entre deux vrais PC, manette, écoute du son, PC modeste.

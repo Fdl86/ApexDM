@@ -783,7 +783,7 @@ void AudioSystem::UpdateDeathmatch(DeathmatchWorld& dm, const Camera3D& listener
     smoothDrift_ += (p.driftAmount - smoothDrift_) * 0.20f;
     smoothThrot_ += ((p.forwardSpeed > 2.0f ? 0.85f : 0.15f) - smoothThrot_) * 0.20f;
     smoothGround_ = p.airborne ? 0.0f : 1.0f;
-    smoothRain_   = (dm.GetAmbiance() == DmAmbiance::NeonRain) ? 0.75f : 0.0f;
+    smoothRain_   = 0.75f * dm.GetSky().rain;
     smoothWet_    = smoothRain_;
 
     const bool enginesOn = driving && !isPaused;
@@ -817,6 +817,8 @@ void AudioSystem::UpdateDeathmatch(DeathmatchWorld& dm, const Camera3D& listener
         if (ev.nitroStart) PlaySfx(sfxNitro_, 0.70f);
         if (ev.ballDrop)   PlaySfx(sfxBallDrop_, 0.75f);
         if (ev.ballHit)    PlaySfx(sfxBallHit_, 0.90f);
+        if (ev.hookFire)      { PlaySfx(sfxDmMine_, 0.80f, 1.55f); PlaySfx(sfxNearMiss_, 0.55f, 0.75f); }
+        if (ev.abilityCharge) PlaySfx(sfxNitro_, 0.32f, 1.7f);
         if (ev.tankerHorn) PlaySfx(sfxHorn_, 0.50f);
         if (ev.bulletHit)        PlaySfx(sfxDmBulletHit_, 0.70f, 0.82f + 0.01f * static_cast<float>(GetRandomValue(0, 36)));
         if (ev.rocketFire)       PlaySfx(sfxDmRocket_, 0.65f);
