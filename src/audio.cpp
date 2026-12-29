@@ -330,6 +330,7 @@ void AudioSystem::Init() {
     sfxDmExplosion_ = BuildFilteredNoiseSfx(0.68f, 650.0f, 95.0f, 0.78f, true);
     sfxDmChain_     = BuildFilteredNoiseSfx(0.82f, 920.0f, 110.0f, 0.85f, true);
     sfxDmCollapse_  = BuildFilteredNoiseSfx(1.65f, 320.0f, 65.0f, 0.88f, true);
+    sfxDmTremble_   = BuildFilteredNoiseSfx(2.20f, 150.0f, 90.0f, 0.70f, true);
     sfxDmEmp_       = BuildToneSfx(1280.0f, 110.0f, 0.55f, 0.65f, true, true);
     sfxDmNitroRam_  = BuildToneSfx(220.0f, 880.0f, 0.48f, 0.62f, true, true);
     sfxDmBlackout_  = BuildToneSfx(440.0f, 52.0f, 0.95f, 0.65f, false, true);
@@ -357,6 +358,7 @@ void AudioSystem::Shutdown() {
     UnloadSound(sfxDmExplosion_);
     UnloadSound(sfxDmChain_);
     UnloadSound(sfxDmCollapse_);
+    UnloadSound(sfxDmTremble_);
     UnloadSound(sfxDmEmp_);
     UnloadSound(sfxDmNitroRam_);
     UnloadSound(sfxDmBlackout_);
@@ -829,6 +831,7 @@ void AudioSystem::UpdateDeathmatch(DeathmatchWorld& dm, const Camera3D& listener
         if (ev.explosion)        PlaySfx(sfxDmExplosion_, 0.82f);
         if (ev.chainExplosion)   PlaySfx(sfxDmChain_, 0.90f);
         if (ev.buildingCollapse) PlaySfx(sfxDmCollapse_, 0.95f);
+    if (ev.buildingTremble)  PlaySfx(sfxDmTremble_, 0.70f);
         if (ev.empPulse)         PlaySfx(sfxDmEmp_, 0.80f);
         if (ev.nitroRamStart)    PlaySfx(sfxDmNitroRam_, 0.78f);
         if (ev.blackoutStart)    PlaySfx(sfxDmBlackout_, 0.85f);

@@ -478,7 +478,7 @@ void HudAndMenus::DrawDeathmatchMenu(const Settings& s, bool gamepad, const Text
     auto key = [&](GameAction act) { return ActionLabel(s, act, gamepad); };
     const std::string help[3] = {
         key(GameAction::FirePrimary) + " : gatling  |  " + key(GameAction::FireSecondary) + " : arme speciale  |  " + key(GameAction::Nitro) + " : nitro + capacite " + kDM.archetypes[static_cast<int>(s.dmVehicleArchetype)].ability,
-        "Leurres et replacement : automatiques  |  " + key(GameAction::Handbrake) + " : frein a main",
+        key(GameAction::Flares) + " : leurres anti-missile  |  " + key(GameAction::Handbrake) + " : frein a main",
         key(GameAction::Camera) + " : camera  |  " + key(GameAction::LookBack) + " : derriere  |  " + key(GameAction::Throttle) + " / " + key(GameAction::Brake) + " : gaz, frein"
     };
     for (int k = 0; k < 3; ++k) {
@@ -497,7 +497,7 @@ void HudAndMenus::DrawDeathmatchMenu(const Settings& s, bool gamepad, const Text
 
 void HudAndMenus::DrawDeathmatchHUD(const DeathmatchWorld& dm, const CityArena& arena,
                                     const Settings& settings, const Camera3D& camera,
-                                    bool /*gamepad*/, const Texture2D* mirrorTex, const NetSession* net) const {
+                                    bool gamepad, const Texture2D* mirrorTex, const NetSession* net) const {
     if (dm.GetCars().empty()) return;
     const UiMetrics m = ComputeUiMetrics();
     const float sc = m.scale;
@@ -605,15 +605,16 @@ void HudAndMenus::DrawDeathmatchHUD(const DeathmatchWorld& dm, const CityArena& 
             }
         }
         // Car that the harpoon would catch
-        if (p.archetype == DmArchetype::ArmoredMuscle && p.abilityCd <= 0.0f && p.nitro >= kDM.nitroMinStart && p.empTimer <= 0.0f) {
+        if (p.archetype == DmArchetype::ArmoredMuscle && p.alive && p.abilityCd <= 0.0f && p.empTimer <= 0.0f) {
             const int hk = dm.FindHookTarget(p, arena);
             Vector2 hs{};
             const Vector3 hp = hk >= 0 ? dm.GetCars()[static_cast<size_t>(hk)].pos : Vector3{};
             if (hk >= 0 && ProjectToScreen({ hp.x, hp.y + 0.9f, hp.z }, camera, hs)) {
                 const float r = (30.0f + 3.0f * std::sin(t * 9.0f)) * sc;
                 for (int k = 0; k < 4; ++k) DrawRing(hs, r, r + 4.0f * sc, 90.0f * static_cast<float>(k) - 24.0f + t * 40.0f, 90.0f * static_cast<float>(k) + 24.0f + t * 40.0f, 10, Color{ 255, 176, 64, 235 });
-                DrawCenteredCrisp("HARPON", hs.x, hs.y + r + 6.0f * sc, f12, Color{ 255, 176, 64, 255 }, 1.0f, 1);
+                DrawCenteredCrisp(("HARPON : " + ActionLabel(settings, GameAction::Nitro, gamepad)).c_str(), hs.x, hs.y + r + 6.0f * sc, f12, Color{ 255, 176, 64, 255 }, 1.0f, 1);
             }
+            if (p.hookArm > 0.0f && hk < 0) DrawCenteredCrisp("HARPON ARME : APPROCHEZ UNE VOITURE", m.sw * 0.5f, m.sh * 0.63f, f14, Color{ 255, 176, 64, 255 }, 0.75f + 0.25f * std::sin(t * 12.0f), 1);
         }
         if (p.missileLockId >= 0 && p.missileLockId < static_cast<int>(dm.GetCars().size())) {
             const DmCar& tg = dm.GetCars()[static_cast<size_t>(p.missileLockId)];
@@ -960,7 +961,7 @@ void HudAndMenus::DrawDeathmatchHUD(const DeathmatchWorld& dm, const CityArena& 
     if (p.alive && p.missileWarning) {
         const bool blink = (static_cast<int>(t * 9.0f) % 2) == 0;
         if (p.flaresCooldown > 0.0f) std::snprintf(buf, sizeof(buf), "MISSILE EN APPROCHE   LEURRES DANS %.0f s", std::ceil(p.flaresCooldown));
-        else                         std::snprintf(buf, sizeof(buf), "MISSILE EN APPROCHE   LEURRES PRETS");
+        else                         std::snprintf(buf, sizeof(buf), "MISSILE EN APPROCHE   LEURRES : %s", ActionLabel(settings, GameAction::Flares, gamepad).c_str());
         DrawCenteredCrisp(buf, m.sw * 0.5f, m.sh * 0.66f, 20, blink ? kUi.danger : WHITE, 1.0f, 2);
     }
 

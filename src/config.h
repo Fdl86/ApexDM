@@ -7,7 +7,7 @@
 namespace game {
 
 inline constexpr const char* kGameTitle   = "APEX DEATHMATCH";
-inline constexpr const char* kGameVersion = "3.8.0"; // First three numbers: GitHub adds the fourth one
+inline constexpr const char* kGameVersion = "3.8.1"; // First three numbers: GitHub adds the fourth one
 
 // Online and LAN play are kept in the code but stay unreachable from the menu until new Epic identifiers are supplied
 inline constexpr bool kMultiplayerEnabled = true;
@@ -283,7 +283,7 @@ struct ControlBinding {
     int  Slot(int column) const { return column < 2 ? key[column] : pad; }
 };
 
-// Flares, reset and next track are automatic or in the pause menu since 3.8: they only keep a key if the player gives them one
+// Reset and next track are automatic or in the pause menu since 3.8: they only keep a key if the player gives them one
 struct ActionSpec {
     const char*    id;    // Name in config.ini
     const char*    label;
@@ -299,7 +299,7 @@ inline const ActionSpec kActions[kActionCount] = {
     { "nitro",     "Nitro",                  { { KEY_LEFT_SHIFT, 0 }, kPadCode + GAMEPAD_BUTTON_RIGHT_FACE_DOWN } },
     { "fire1",     "Gatling",                { { kMouseCode + MOUSE_BUTTON_LEFT, KEY_LEFT_CONTROL }, kPadCode + GAMEPAD_BUTTON_RIGHT_TRIGGER_1 } },
     { "fire2",     "Arme speciale",          { { kMouseCode + MOUSE_BUTTON_RIGHT, KEY_E }, kPadCode + GAMEPAD_BUTTON_LEFT_TRIGGER_1 } },
-    { "flares",    "Leurres",                { { 0, 0 },             0 } },
+    { "flares",    "Leurres",                { { KEY_F, 0 },         kPadCode + GAMEPAD_BUTTON_RIGHT_FACE_RIGHT } },
     { "camera",    "Changer de camera",      { { KEY_C, 0 },         kPadCode + GAMEPAD_BUTTON_RIGHT_FACE_UP } },
     { "lookback",  "Regarder derriere",      { { KEY_V, 0 },         kPadCode + GAMEPAD_BUTTON_LEFT_THUMB } },
     { "reset",     "Replacer la voiture",    { { 0, 0 },             0 } },
@@ -406,6 +406,8 @@ struct DeathmatchParams {
     float buildingTallHp       = 180.0f;
     float buildingTallThreshH  = 45.0f;
     float collapseDur          = 3.4f;
+    float trembleMinSec        = 1.0f;   // A beaten building shakes for a while before it falls
+    float trembleMaxSec        = 3.0f;
     float collapseCrushStart   = 0.5f;
     float collapseCrushEnd     = 3.0f;
     float collapseLandStart    = 1.7f;   // The top of the building reaches the street
@@ -472,23 +474,23 @@ struct DeathmatchParams {
     float bulletHitShake       = 0.17f;  // Camera shake when the player takes a bullet (0..1)
 
     // Countermeasures: Flares
-    float flaresAutoSec        = 0.40f;  // They go off by themselves this long before the impact
+    float botFlaresSec         = 0.45f;  // Bots only: how long before the impact they react, more or less
     int   flaresCount          = 8;
     float flaresLife           = 1.2f;
-    float flaresBreakRadius    = 45.0f;
+    float flaresBreakRadius    = 200.0f; // Any missile on its way: pressing as soon as the alert shows must work
 
     // Secondary weapons
     int   rocketAmmo           = 4;
-    float rocketDirectDmg      = 65.0f;
-    float rocketSplashDmg      = 40.0f;
+    float rocketDirectDmg      = 100.0f;     // Two direct hits for every car, the Juggernaut included
+    float rocketSplashDmg      = 55.0f;
     float rocketSplashRadius   = 9.0f;
     float rocketBldgDmg        = 165.0f;
     float rocketSpeed          = 111.0f;     // 400 km/h: can be followed with the eyes
     float rocketCooldown       = 0.4f;
 
     int   missileAmmo          = 2;
-    float missileDirectDmg     = 85.0f;
-    float missileSplashDmg     = 45.0f;
+    float missileDirectDmg     = 105.0f;
+    float missileSplashDmg     = 60.0f;
     float missileSplashRadius  = 8.0f;
     float missileBldgDmg       = 120.0f;
     float missileSpeed         = 105.0f;
@@ -600,8 +602,11 @@ struct DeathmatchParams {
     float bladeDmg             = 20.0f;
     float flipSec              = 1.5f;
     float abilityImmuneSec     = 8.0f;   // A car just flipped or hooked is left alone
-    float hookRange            = 40.0f;  // Muscle: harpoon
-    float hookConeCos          = 0.970f; // cos(14 deg)
+    float hookRange            = 48.0f;  // Muscle: harpoon
+    float hookConeCos          = -0.20f; // Everything but the rear: a car passing by is caught
+    float hookBotConeCos       = 0.940f; // Bots have to aim (20 deg)
+    float hookArmSec           = 1.5f;   // Once asked for, the harpoon waits this long for a car within reach
+    float hookBreakMult        = 2.2f;   // Length of the cable before it breaks, in ranges
     float hookSec              = 2.5f;
     float hookReelPerSec       = 7.0f;   // The cable gets shorter
     float hookMinLen           = 9.0f;
@@ -615,8 +620,13 @@ struct DeathmatchParams {
     float resetCooldown        = 5.0f;
     float aiCornerSpeed        = 22.0f;  // Bot speed in a 90 degree corner (m/s)
     float aiWaypointRadius     = 14.0f;
-    float aiBurstOn            = 0.9f;   // Bot gatling burst / pause durations (s)
-    float aiBurstOff           = 0.8f;
+    float aiBurstMin           = 0.45f;  // Bot gatling bursts and pauses, drawn at random (s)
+    float aiBurstMax           = 1.35f;
+    float aiPauseMin           = 0.45f;
+    float aiPauseMax           = 1.25f;
+    float aiSteerRate          = 5.5f;   // Full lock in 1 / rate seconds: hands on a wheel
+    float aiLane               = 2.6f;   // A bot never drives exactly in the middle of the road (m)
+    float aiFlank              = 9.0f;   // Attacks pass beside the target instead of ramming its centre (m)
 
     // Nitro: gauge from 0 to 1
     float nitroStart           = 0.60f;

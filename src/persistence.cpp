@@ -161,15 +161,26 @@ void Persistence::LoadSettings(Settings& s) const {
         else if (key == "dmFunctionalDamage") s.dmFunctionalDamage = (iv != 0);
     }
 
-    // Since 3.8 flares and reset are automatic, the next track is in the pause menu: their former default keys are released, a chosen key is kept
+    // Since 3.8 reset is automatic and the next track is in the pause menu: their former default keys are released, a chosen key is kept
     if (controlsRev < 2) {
-        const struct { GameAction act; int key, pad; } old[3] = {
-            { GameAction::Flares, KEY_F, kPadCode + GAMEPAD_BUTTON_RIGHT_FACE_RIGHT }, { GameAction::Reset, KEY_R, kPadCode + GAMEPAD_BUTTON_MIDDLE_LEFT }, { GameAction::NextTrack, KEY_N, 0 } };
+        const struct { GameAction act; int key, pad; } old[2] = {
+            { GameAction::Reset, KEY_R, kPadCode + GAMEPAD_BUTTON_MIDDLE_LEFT }, { GameAction::NextTrack, KEY_N, 0 } };
         for (const auto& o : old) {
             ControlBinding& b = s.binds[static_cast<int>(o.act)];
             for (int& k : b.key) if (k == o.key) k = 0;
             if (b.pad == o.pad) b.pad = 0;
         }
+    }
+    // 3.8.0 had automatic flares without a key: they get their default ones back, unless these are used for something else
+    if (controlsRev < 3) {
+        ControlBinding& f = s.binds[static_cast<int>(GameAction::Flares)];
+        const ControlBinding& def = kActions[static_cast<int>(GameAction::Flares)].def;
+        auto used = [&](int code) {
+            for (const ControlBinding& b : s.binds) if (b.key[0] == code || b.key[1] == code || b.pad == code) return true;
+            return false;
+        };
+        if (f.key[0] == 0 && f.key[1] == 0 && !used(def.key[0])) f.key[0] = def.key[0];
+        if (f.pad == 0 && !used(def.pad)) f.pad = def.pad;
     }
     EnforceStyleRules(s);
 }
@@ -206,7 +217,7 @@ void Persistence::SaveSettings(const Settings& s) const {
     out << "kbSteerSensitivity="  << clean.kbSteerSensitivity << "\n";
     out << "gpSteerSensitivity="  << clean.gpSteerSensitivity << "\n";
     out << "gpStickDeadzone="     << clean.gpStickDeadzone << "\n";
-    out << "controlsRev=2\n";
+    out << "controlsRev=3\n";
     for (int a = 0; a < kActionCount; ++a) {
         const ControlBinding& b = clean.binds[a];
         out << "bind_" << kActions[a].id << "=" << b.key[0] << "," << b.key[1] << "," << b.pad << "\n";

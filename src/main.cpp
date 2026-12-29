@@ -241,14 +241,21 @@ bool TestPersistence(const std::string& savesDir) {
     p.LoadSettings(o);
     ok = ok && GetGraphicsLevel(o) == GraphicsLevel::Ultra && !o.autoScale && o.Bind(GameAction::Camera).key[0] == KEY_K
             && o.Bind(GameAction::Handbrake).key[0] == KEY_F && o.Bind(GameAction::Reset).key[0] == 0;
-    // A 3.7 file with its default keys: flares, reset and next track lose theirs, a key chosen by the player stays
+    // A 3.7 file keeps its flares key and any chosen key; a 3.8.0 file, where flares had none, gets F and B back unless they are taken
     {
         std::ofstream old(dir / "config.ini", std::ios::trunc);
         old << "bind_flares=" << KEY_F << ",0," << kPadCode + GAMEPAD_BUTTON_RIGHT_FACE_RIGHT << "\nbind_reset=" << KEY_T << ",0,0\nbind_nitro=" << KEY_LEFT_SHIFT << ",0,0\n";
     }
     Settings o2;
     p.LoadSettings(o2);
-    ok = ok && o2.Bind(GameAction::Flares).key[0] == 0 && o2.Bind(GameAction::Flares).pad == 0 && o2.Bind(GameAction::Reset).key[0] == KEY_T && o2.Bind(GameAction::Nitro).key[0] == KEY_LEFT_SHIFT;
+    ok = ok && o2.Bind(GameAction::Flares).key[0] == KEY_F && o2.Bind(GameAction::Flares).pad == kPadCode + GAMEPAD_BUTTON_RIGHT_FACE_RIGHT && o2.Bind(GameAction::Reset).key[0] == KEY_T && o2.Bind(GameAction::Nitro).key[0] == KEY_LEFT_SHIFT;
+
+    for (int taken = 0; taken < 2; ++taken) {
+        { std::ofstream old(dir / "config.ini", std::ios::trunc); old << "controlsRev=2\nbind_flares=0,0,0\nbind_camera=" << (taken ? KEY_F : KEY_C) << ",0,0\n"; }
+        Settings o3;
+        p.LoadSettings(o3);
+        ok = ok && o3.Bind(GameAction::Flares).key[0] == (taken ? 0 : KEY_F) && o3.Bind(GameAction::Camera).key[0] == (taken ? KEY_F : KEY_C);
+    }
 
     PlayerProfile pw, pr;
     ApplyDeathmatchToProfile(pw, 1, 9, 2, 1, 1);
@@ -457,6 +464,7 @@ int main(int argc, char** argv) {
     bool  humanSlot[8]  = {};
     bool  latchedFire2  = false; // Presses kept until the next physics step: never lost, never doubled
     bool  latchedFlares = false;
+    bool  latchedFire1  = false, latchedNitro = false; // A quick tap counts, even between two steps
     bool  latchedReset  = false;
     bool  lobbyReady    = false;
     float lobbyVehicleSyncTimer = 0.0f;
@@ -502,7 +510,7 @@ int main(int argc, char** argv) {
     auto resetSession = [&]() {
         resultsSaved = false;
         endTimer = rebuildDelay = carSendAccum = scoreSendAccum = accumulator = 0.0f;
-        latchedFire2 = latchedFlares = latchedReset = false;
+        latchedFire1 = latchedFire2 = latchedFlares = latchedNitro = latchedReset = false;
         renderer.ResetCamera();
     };
 
@@ -584,16 +592,20 @@ int main(int argc, char** argv) {
             }
         }
 
+        latchedFire1  = latchedFire1  || ctrl.firePrimary;
+        latchedNitro  = latchedNitro  || ctrl.nitro;
         latchedFire2  = latchedFire2  || ctrl.fireSecondary;
         latchedFlares = latchedFlares || ctrl.useFlares;
         latchedReset  = latchedReset  || ctrl.resetCar;
         accumulator += frameDt;
         while (accumulator >= kPhysics.fixedDt) {
             ControlInput stepCtrl  = ctrl;
+            stepCtrl.firePrimary   = ctrl.firePrimary || latchedFire1;
+            stepCtrl.nitro         = ctrl.nitro || latchedNitro;
             stepCtrl.fireSecondary = latchedFire2;
             stepCtrl.useFlares     = latchedFlares;
             stepCtrl.resetCar      = latchedReset;
-            latchedFire2 = latchedFlares = latchedReset = false;
+            latchedFire1 = latchedFire2 = latchedFlares = latchedNitro = latchedReset = false;
             dm.Step(kPhysics.fixedDt, city, stepCtrl, dmSettings);
             accumulator -= kPhysics.fixedDt;
         }
@@ -1023,6 +1035,9 @@ int main(int argc, char** argv) {
             }
             stepMatch(frameDt, carCtrl);
         }
+        // During the fight the mouse belongs to the game: it cannot leave the window, so a click never lands on another one
+        const bool grab = !devRun && appState == AppState::Racing && !spectate && !dm.IsMatchOver() && IsWindowFocused() && !IsWindowMinimized();
+        if (grab != IsCursorHidden()) { if (grab) DisableCursor(); else EnableCursor(); }
         // Automatic definition: only judged during a match, on the real rhythm of the screen
         if (!devRun && inMatch && !frozen && IsWindowFocused()) {
             const int hz = std::max(30, GetMonitorRefreshRate(GetCurrentMonitor()));

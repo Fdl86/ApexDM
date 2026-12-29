@@ -252,11 +252,13 @@ void TestDestruction(Rig& r) {
     const bool collapsing = r.arena.GetBuildings()[static_cast<size_t>(bi)].state == CityBuildingState::Collapsing;
     r.Place(0, { -300.0f, 0.0f, 0.0f }, 0.0f);
     r.Place(1, { faceX - 3.0f, 0.0f, b0.center.z }, 0.0f); // Caught in the crush zone
-    r.Run(5.0f); // Includes the killcam slow motion
+    const float shaking = -r.arena.GetBuildings()[static_cast<size_t>(bi)].collapseTimer, stands = r.arena.GetBuildings()[static_cast<size_t>(bi)].yOffset;
+    const bool delayed = shaking > 0.0f && stands > -0.01f && r.arena.GetBuildings()[static_cast<size_t>(bi)].collapseDelay >= kDM.trembleMinSec && r.arena.GetBuildings()[static_cast<size_t>(bi)].collapseDelay <= kDM.trembleMaxSec;
+    r.Run(5.0f + kDM.trembleMaxSec); // Includes the killcam slow motion
     const auto& b1 = r.arena.GetBuildings()[static_cast<size_t>(bi)];
     const CityArenaSample s = r.arena.SampleGroundAndWalls(b0.center, kDM.carRadius, 1.2f);
-    Check(collapsing && b1.state == CityBuildingState::Rubble && s.groundY > 1.5f && r.Car(0).buildingsCollapsed >= 1,
-          "IMMEUBLE", "effondrement=%d gravats=%d hauteur=%.1f m", collapsing ? 1 : 0, b1.state == CityBuildingState::Rubble ? 1 : 0, s.groundY);
+    Check(collapsing && delayed && b1.state == CityBuildingState::Rubble && s.groundY > 1.5f && r.Car(0).buildingsCollapsed >= 1,
+          "IMMEUBLE", "effondrement=%d, tremble %.1f s avant la chute, gravats=%d hauteur=%.1f m", collapsing ? 1 : 0, b1.collapseDelay, b1.state == CityBuildingState::Rubble ? 1 : 0, s.groundY);
     Check(r.Car(1).deaths == 1 && r.Car(0).kills == 1 && r.Car(0).score == kDM.ptsEnvironmental, "KILL ENVIRONNEMENT",
           "morts=%d kills=%d score=%d", r.Car(1).deaths, r.Car(0).kills, r.Car(0).score);
 
@@ -337,15 +339,61 @@ void TestWeapons(Rig& r) {
         r.Run(1.2f);
         const bool locked = r.Car(0).missileLockProg >= 0.99f && r.Car(0).missileLockId == 1;
         const float hp0 = r.Car(1).hp;
-        if (pass == 0) r.Car(1).flaresCooldown = 9.0f; // Second pass: the flares go off by themselves
         r.dm.FireSecondary(r.Car(0), r.arena, false);
         r.Run(0.30f);
         const bool warned = r.Car(1).missileWarning;
+        if (pass == 1) { ControlInput fl{}; fl.useFlares = true; r.dm.UpdateCarForTest(1, fl, r.arena, kDt); } // First pass: nothing pressed, so no flares
         r.Run(2.0f);
         left[pass] = (locked && warned) ? hp0 - r.Car(1).hp : -1.0f;
     }
     Check(left[0] >= kDM.missileDirectDmg - 1.0f && left[1] >= 0.0f && left[1] < 1.0f, "MISSILE / FLARES",
           "degats sans leurre=%.0f, avec leurre=%.0f", left[0], left[1]);
+
+    // Direct hits needed on each car, from the front: two, never one, never three
+    int need[2][3] = {};
+    for (int w = 0; w < 2; ++w) {
+        for (int k = 0; k < 3; ++k) {
+            r.Reset();
+            r.Place(0, { -60.0f, 0.0f, -170.0f }, 0.0f);
+            r.Place(1, { -60.0f, 0.0f, -135.0f }, PI);
+            r.Car(1).archetype = static_cast<DmArchetype>(k);
+            r.Car(1).hp = r.Car(1).maxHp = kDM.archetypes[k].maxHp;
+            while (r.Car(1).alive && need[w][k] < 6) {
+                r.Place(1, { -60.0f, 0.0f, -135.0f }, PI);
+                r.Car(0).secondaryWeapon = w ? DmWeaponKind::HomingMissiles : DmWeaponKind::Rockets;
+                r.Car(0).secondaryAmmo = 3; r.Car(0).secondaryCd = 0.0f;
+                r.dm.FireSecondary(r.Car(0), r.arena, false);
+                r.Run(0.9f);
+                ++need[w][k];
+            }
+        }
+    }
+    bool two = true;
+    for (const auto& w : need) for (int h : w) two = two && h == 2;
+    Check(two, "COUPS DIRECTS", "roquettes : Interceptor %d, Muscle %d, Juggernaut %d ; missiles : %d, %d, %d", need[0][0], need[0][1], need[0][2], need[1][0], need[1][1], need[1][2]);
+
+    // The cannon must answer in every state but overheated or under EMP
+    {
+        ControlInput shoot{}; shoot.firePrimary = true;
+        auto shots = [&]() { int n = 0; for (int i = 0; i < 60; ++i) { r.dm.UpdateCarForTest(0, shoot, r.arena, kDt); n += r.Car(0).sinceShot < kDt * 0.5f; } return n; };
+        int got[8] = {};
+        for (int k = 0; k < 8; ++k) {
+            r.Reset();
+            r.Place(0, { -60.0f, 0.0f, -170.0f }, 0.0f);
+            DmCar& c = r.Car(0);
+            if (k == 1) c.flipTimer = 2.0f;
+            if (k == 2) { c.nitro = 1.0f; c.nitroRamTimer = 1.0f; }
+            if (k == 3) c.invulnTimer = 3.0f;
+            if (k == 4) c.bulldozeTimer = 1.0f;
+            if (k == 5) { c.overheatTimer = 0.2f; c.gatlingHeat = 100.0f; for (int i = 0; i < 30; ++i) r.dm.UpdateCarForTest(0, shoot, r.arena, kDt); }
+            if (k == 6) c.overheatTimer = 2.0f;
+            if (k == 7) c.empTimer = 2.0f;
+            got[k] = shots();
+        }
+        bool ok = got[6] == 0 && got[7] == 0;
+        for (int k = 0; k < 6; ++k) ok = ok && got[k] >= 6;
+        Check(ok, "TIR GATLING", "tirs en 0.5 s : normal %d, sur le toit %d, belier %d, apparition %d, bulldozer %d, apres surchauffe %d | surchauffe %d, EMP %d", got[0], got[1], got[2], got[3], got[4], got[5], got[6], got[7]);
+    }
 
     // Gatling semi-aimbot cone and heat
     r.Reset();
@@ -524,6 +572,40 @@ void TestRules(Rig& r) {
           ot ? 1 : 0, goesOn ? 1 : 0, r.Car(3).rank);
 }
 
+// No part of a falling building may ever rise
+void TestCollapseShape() {
+    float worst = 0.0f, worstTop = 0.0f;
+    int bad = 0, count = 0;
+    for (int city = 0; city < 3; ++city) {
+        CityArena a;
+        a.BuildCPUOnly(777u, static_cast<DmCity>(city));
+        for (const CityBuilding& src : a.GetBuildings()) {
+            CityBuilding b = src;
+            float rise = 0.0f;
+            for (int d = 0; d < 8; ++d) {
+                const float an = 0.3f + PI * 0.25f * static_cast<float>(d);
+                b.fallDir = { std::sin(an), std::cos(an) };
+                for (b.collapseTimer = 0.0f; b.collapseTimer <= kDM.collapseDur; b.collapseTimer += 0.1f) {
+                    const int n = b.CollapseSections();
+                    for (int s = 0; s < n; ++s) {
+                        const Matrix m = b.CollapseMatrix(s);
+                        for (int c = 0; c < 8; ++c) {
+                            const Vector3 p{ (c & 1) ? b.halfW : -b.halfW, b.height * static_cast<float>(s + ((c >> 2) & 1)) / static_cast<float>(n), (c & 2) ? b.halfD : -b.halfD };
+                            const float y = Vector3Transform(p, m).y - b.center.y;
+                            rise = std::max(rise, y - p.y);
+                            worstTop = std::max(worstTop, y - b.height);
+                        }
+                    }
+                }
+            }
+            worst = std::max(worst, rise);
+            if (rise > 1.0f) ++bad;
+            ++count;
+        }
+    }
+    Check(worst < 1.0f, "CHUTE DES IMMEUBLES", "%d immeubles x 8 directions, montee max=%.1f m (sommet %.1f m), immeubles qui montent=%d", count, worst, worstTop, bad);
+}
+
 // Cannon on the buildings: time to bring them down, states on the way
 void TestFacades() {
     Rig r;
@@ -584,6 +666,22 @@ void TestAbilities() {
     const bool held = r.Car(0).hookTarget == 1;
     for (int i = 0; i < 180; ++i) { r.dm.UpdateCarForTest(0, ControlInput{}, r.arena, kDt); r.dm.UpdateCarForTest(1, ControlInput{}, r.arena, kDt); r.dm.UpdatePairsForTest(r.arena, kDt); }
     Check(held && gap[1] < gap[0] - 10.0f && r.Car(0).hookTarget < 0 && r.Car(1).ccImmune > 5.0f, "HARPON", "ecart apres 1.5 s : %.0f m sans, %.0f m avec, lache ensuite=%d", gap[0], gap[1], r.Car(0).hookTarget < 0);
+
+    // Harpoon again: key pressed before a car comes by, on the side or head-on, with an empty nitro gauge
+    int caught = 0;
+    for (int k = 0; k < 4; ++k) {
+        r.Reset();
+        const float x = (k & 1) ? 5.0f : -5.0f;
+        r.Place(0, { -60.0f, 0.0f, -170.0f }, 0.0f); as(0, DmArchetype::ArmoredMuscle);
+        r.Place(1, { -60.0f + x, 0.0f, k < 2 ? -112.0f : -190.0f }, k < 2 ? PI : 0.0f); as(1, DmArchetype::Interceptor);
+        r.Car(0).nitro = 0.0f;
+        r.Car(1).forwardSpeed = 45.0f;
+        ControlInput tap{}, run{}; tap.nitro = true; run.throttle = 1.0f;
+        bool ok = false;
+        for (int i = 0; i < 150; ++i) { r.dm.UpdateCarForTest(0, i < 3 ? tap : ControlInput{}, r.arena, kDt); r.dm.UpdateCarForTest(1, run, r.arena, kDt); r.dm.UpdatePairsForTest(r.arena, kDt); ok = ok || r.Car(0).hookTarget == 1; }
+        caught += ok;
+    }
+    Check(caught == 4, "HARPON AU PASSAGE", "%d voitures accrochees sur 4 (deux de face, deux qui doublent, jauge de nitro vide)", caught);
 
     // Bulldozer: goes through a building, not through a tower
     bool crossed[2] = {}, felled[2] = {};
@@ -714,6 +812,7 @@ void TestHostClient() {
     std::vector<NetDmEventPacket> evs;
     std::vector<NetDmFirePacket> fires;
     int clientDeaths = 0, clientRespawns = 0;
+    int fallSeen = 0; float fallLate = 0.0f, fallSide = 0.0f, fallRise = 0.0f;
     bool wasAlive = true;
     for (int i = 0; i < 120 * 120; ++i) {
         ControlInput hi = host.ComputeCombatAI(host.GetPlayerMutable(), ha, kDt);
@@ -736,6 +835,17 @@ void TestHostClient() {
         }
         if (i % 24 == 0) client.ApplyTrafficPacket(host.BuildTrafficPacket());
         if (i % 60 == 0) client.ApplyHostDmScoreSync(host.BuildDmScoreSync());
+        for (size_t k = 0; k < ha.GetBuildings().size() && i % 6 == 0; ++k) { // The same fall on both machines, always downwards
+            const CityBuilding& a = ha.GetBuildings()[k]; const CityBuilding& b = ca.GetBuildings()[k];
+            if (b.state != CityBuildingState::Collapsing || a.state != CityBuildingState::Collapsing || !a.collapseTold || !b.collapseTold) continue;
+            ++fallSeen;
+            fallLate = std::max(fallLate, std::fabs(a.collapseTimer - b.collapseTimer));
+            fallSide = std::max(fallSide, std::hypot(a.fallDir.x - b.fallDir.x, a.fallDir.y - b.fallDir.y));
+            for (int s = 0; s < b.CollapseSections(); ++s) for (int c = 0; c < 4; ++c) {
+                const Vector3 p{ (c & 1) ? b.halfW : -b.halfW, b.height * static_cast<float>(s + 1) / static_cast<float>(b.CollapseSections()), (c & 2) ? b.halfD : -b.halfD };
+                fallRise = std::max(fallRise, Vector3Transform(p, b.CollapseMatrix(s)).y - b.center.y - p.y);
+            }
+        }
         const bool alive = client.GetPlayer().alive;
         if (wasAlive && !alive) ++clientDeaths;
         if (!wasAlive && alive) ++clientRespawns;
@@ -756,6 +866,7 @@ void TestHostClient() {
     Check(startOk && hKills == cKills && hKills > 0 && hDown == cDown && state == 0 && maxErr < 6.0f, "HOTE / CLIENT",
           "depart identique=%d kills=%d/%d immeubles=%d/%d etats differents=%d ecart max=%.1f m, client: score=%d morts=%d respawns=%d",
           startOk ? 1 : 0, hKills, cKills, hDown, cDown, state, maxErr, client.GetPlayer().score, clientDeaths, clientRespawns);
+    Check(fallSeen > 0 && fallLate < 0.05f && fallSide < 0.01f && fallRise < 0.6f, "IMMEUBLES CHEZ LE CLIENT", "%d releves, decalage max=%.3f s, ecart de direction=%.3f, montee max=%.2f m", fallSeen, fallLate, fallSide, fallRise);
 }
 
 // Whatever the number of pictures per second (steady or not), over a 120 Hz simulation: the player's car, the camera
@@ -1154,7 +1265,7 @@ void TestCityLife(Rig& r) {
             ++falls;
             for (auto& o : a.GetBuildings()) if (o.state == CityBuildingState::Intact) o.hp = std::min(o.hp, 80.0f);
             a.StartCollapse(bi, 0, { std::sin(static_cast<float>(k)), std::cos(static_cast<float>(k)) }, 0);
-            for (int i = 0; i < 1300; ++i) w.Step(kDt, a, ControlInput{}, r.set);
+            for (int i = 0; i < 2400; ++i) w.Step(kDt, a, ControlInput{}, r.set);
         }
         for (const auto& b : a.GetBuildings()) { longest = std::max(longest, b.state == CityBuildingState::Intact ? 0 : b.chainDepth + 1); dominoes += b.chainDepth > 0; }
     }
@@ -1176,6 +1287,7 @@ bool RunDeathmatchTests(bool quick) {
         TestLock(r);
         TestRules(r);
         TestCityLife(r);
+        TestCollapseShape();
         TestFacades();
         TestAbilities();
     }

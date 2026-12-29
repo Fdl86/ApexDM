@@ -51,7 +51,7 @@ namespace {
 
 constexpr uint8_t kProtoMagic0 = 'A';
 constexpr uint8_t kProtoMagic1 = 'D';
-constexpr uint8_t kProtoVer    = 9;
+constexpr uint8_t kProtoVer    = 10;
 constexpr const char* kEosLobbyBucket = "APEXDM:V1";
 
 enum MsgType : uint8_t {

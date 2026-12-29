@@ -56,6 +56,7 @@ private:
     Sound sfxDmExplosion_{};
     Sound sfxDmChain_{};
     Sound sfxDmCollapse_{};
+    Sound sfxDmTremble_{};
     Sound sfxDmEmp_{};
     Sound sfxDmNitroRam_{};
     Sound sfxDmBlackout_{};

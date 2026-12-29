@@ -67,17 +67,19 @@ void DeathmatchWorld::FlipCar(DmCar& vic, DmCar& att, CityArena& arena) {
 int DeathmatchWorld::FindHookTarget(const DmCar& car, const CityArena& arena) const {
     const Vector3 f = car.GetForward(), eye{ car.pos.x, car.pos.y + 1.0f, car.pos.z };
     int best = -1;
-    float bestDot = kDM.hookConeCos;
+    const float cone = IsBot(car) ? kDM.hookBotConeCos : kDM.hookConeCos;
+    float bestScore = 1e9f;
     for (const auto& o : cars_) {
         if (o.id == car.id || !o.alive || o.ccImmune > 0.0f || o.invulnTimer > 0.0f || o.hookedBy >= 0 || o.nitroRamTimer > 0.0f) continue;
         const Vector3 to{ o.pos.x - car.pos.x, o.pos.y - car.pos.y, o.pos.z - car.pos.z };
         const float d = std::hypot(to.x, to.z);
-        if (d < 4.0f || d > kDM.hookRange || std::fabs(to.y) > 6.0f) continue;
+        if (d < 2.5f || d > kDM.hookRange || std::fabs(to.y) > 6.0f) continue;
         const float dot = (to.x * f.x + to.z * f.z) / d;
         float hd = 0.0f; int hb = -1;
-        if (dot <= bestDot || arena.RaycastLOS(eye, { o.pos.x, o.pos.y + 1.0f, o.pos.z }, hd, hb)) continue;
-        bestDot = dot;
-        best    = o.id;
+        const float score = d / kDM.hookRange + 0.7f * (1.0f - dot); // Close and in front first
+        if (dot <= cone || score >= bestScore || arena.RaycastLOS(eye, { o.pos.x, o.pos.y + 1.0f, o.pos.z }, hd, hb)) continue;
+        bestScore = score;
+        best      = o.id;
     }
     return best;
 }
@@ -86,6 +88,7 @@ void DeathmatchWorld::ShootHook(DmCar& car, const CityArena& arena) {
     if (car.isRemoteHuman || !AbilityReady(car)) return;
     const int id = FindHookTarget(car, arena);
     if (id < 0) return;
+    car.hookArm = 0.0f;
     if (IsAuthority()) { AttachHook(car, cars_[static_cast<size_t>(id)]); return; }
     NetDmFirePacket fp{};
     fp.shooterId    = static_cast<uint8_t>(car.id);
@@ -138,7 +141,7 @@ void DeathmatchWorld::UpdateHooks(CityArena& arena, float dt) {
         float hd = 0.0f; int hb = -1;
         const bool cut = arena.RaycastLOS(a, b, hd, hb);
         if (cut) EmitSparks(Vector3Lerp(a, b, std::clamp(hd / std::max(1.0f, dist), 0.0f, 1.0f)), 18, Color{ 255, 230, 160, 255 });
-        if (cut || c.hookTimer <= 0.0f || !c.alive || !v.alive || c.empTimer > 0.0f || dist > kDM.hookRange * 1.6f) { ReleaseHook(c); continue; }
+        if (cut || c.hookTimer <= 0.0f || !c.alive || !v.alive || c.empTimer > 0.0f || dist > kDM.hookRange * kDM.hookBreakMult) { ReleaseHook(c); continue; }
         c.hookLen = std::max(kDM.hookMinLen, c.hookLen - kDM.hookReelPerSec * dt);
         const float stretch = dist - c.hookLen;
         if (v.isRemoteHuman && IsAuthority() && v.hitCooldown <= 0.0f) { // Its own machine moves it: the host only looks at the walls

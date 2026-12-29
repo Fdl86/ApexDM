@@ -389,11 +389,15 @@ void DeathmatchWorld::ApplyPedPacket(const NetDmPedPacket& pkt) {
 // ============================================================================
 
 void DeathmatchWorld::UpdateNitro(DmCar& car, bool wanted, float dt) {
+    // Harpoon: asked for by the nitro key, even with an empty gauge, then it waits for a car within reach
+    if (car.archetype == DmArchetype::ArmoredMuscle && city_ && !car.isRemoteHuman) {
+        car.hookArm = (wanted && AbilityReady(car)) ? kDM.hookArmSec : std::max(0.0f, car.hookArm - dt);
+        if (car.hookArm > 0.0f && AbilityReady(car)) ShootHook(car, *city_);
+    }
     if (!wanted || car.empTimer > 0.0f || car.nitro <= 0.0f) car.nitroOn = false;
     else if (!car.nitroOn && car.nitro >= kDM.nitroMinStart) {
         car.nitroOn = true;
         if (car.isPlayer) audioEvents_.nitroStart = true;
-        if (car.archetype == DmArchetype::ArmoredMuscle && city_) ShootHook(car, *city_);
     }
     car.nitro = std::clamp(car.nitro + (car.nitroOn ? -kDM.nitroDrainPerSec : kDM.nitroRegenPerSec * kDM.archetypes[static_cast<int>(car.archetype)].nitroGain) * dt, 0.0f, 1.0f);
 }
@@ -668,7 +672,10 @@ void DeathmatchWorld::ExplodeTanker(DmTrafficUnit& u, int byCarId, CityArena& ar
 void DeathmatchWorld::UpdateCollapse(CityArena& arena, int idx, float dt) {
     CityBuilding& b = arena.GetBuildings()[static_cast<size_t>(idx)];
     const bool near = std::min(Vector3Distance(GetPlayer().pos, b.center), Vector3Distance(viewEye_, b.center)) < 260.0f;
-    if (b.collapseTimer <= 0.001f) {
+    if (!b.collapseTold) {
+        b.collapseTold = true;
+        if (b.collapseDelay < 0.0f) b.collapseDelay = RngRange(rngState_, kDM.trembleMinSec, kDM.trembleMaxSec);
+        b.collapseTimer = -b.collapseDelay;
         if (std::hypot(b.fallDir.x, b.fallDir.y) < 0.5f) { // Towards the side that was hit
             const float a = static_cast<float>(b.seed % 628u) * 0.01f;
             Vector3 d{ std::cos(a), 0.0f, std::sin(a) };
@@ -678,18 +685,14 @@ void DeathmatchWorld::UpdateCollapse(CityArena& arena, int idx, float dt) {
             }
             b.fallDir = { d.x, d.z };
         }
-        if (near) audioEvents_.buildingCollapse = true;
-        if (GetPlayer().id == b.lastAttackerId) {
-            postFx_.hitstopTimer = kDM.hitstopCollapseSec;
-            const bool chain = b.chainDepth > 0;
-            PushAnnouncer(chain ? "EFFET DOMINO !" : "DEMOLITION !", chain ? "L'IMMEUBLE VOISIN TOMBE AUSSI" : "IMMEUBLE DETRUIT", Color{ 255, 198, 42, 255 });
-        }
+        if (near) audioEvents_.buildingTremble = true;
         if (isMultiplayer_ && isHost_) {
             NetDmEventPacket ev{};
             ev.kind     = static_cast<uint8_t>(DmNetEventKind::BuildingCollapsed);
             ev.actorId  = (b.lastAttackerId >= 0) ? static_cast<uint8_t>(b.lastAttackerId) : 255;
             ev.targetId = idx;
             ev.flags    = static_cast<uint8_t>(b.chainDepth);
+            ev.points   = static_cast<int16_t>(std::lround(b.collapseDelay * 1000.0f)); // Same shaking time on every machine
             ev.px = b.center.x; ev.py = std::atan2(b.fallDir.x, b.fallDir.y); ev.pz = b.center.z;
             outgoingEvents_.push_back(ev);
         }
@@ -699,6 +702,28 @@ void DeathmatchWorld::UpdateCollapse(CityArena& arena, int idx, float dt) {
 
     const float was = b.collapseTimer;
     b.collapseTimer += dt;
+    if (b.collapseTimer < 0.0f) { // Still standing: plaster and glass come off, dust at the foot, the ground hums
+        if (!near) return;
+        const float k = 1.0f + b.collapseTimer / std::max(0.1f, b.collapseDelay);
+        if ((tick_ % 12u) == 0u) AddShakeFrom(b.center, 0.10f + 0.16f * k);
+        if (particles_.size() < 900 && RngNext(rngState_) % 100u < 22u + static_cast<uint32_t>(40.0f * k)) {
+            const bool onW = (RngNext(rngState_) & 1u) != 0u, low = (RngNext(rngState_) & 1u) != 0u;
+            const float s = (RngNext(rngState_) & 1u) ? 1.0f : -1.0f, h = low ? 0.8f : RngRange(rngState_, 0.2f, 1.0f) * b.height;
+            const Vector3 p = b.PointToWorld(onW ? s * b.halfW : RngRange(rngState_, -b.halfW, b.halfW), h, onW ? RngRange(rngState_, -b.halfD, b.halfD) : s * b.halfD);
+            const Vector3 o = Dir2D(p.x - b.center.x, p.z - b.center.z, { 0, 0, 1 });
+            if (low) AddParticle(ParticleKind::Smoke, p, { o.x * 3.0f, 1.2f, o.z * 3.0f }, Color{ 146, 142, 138, 150 }, RngRange(rngState_, 1.0f, 2.2f), 1.4f, 1.6f);
+            else     AddParticle(ParticleKind::Spark, p, { o.x * 2.5f, -1.0f, o.z * 2.5f }, Color{ 196, 200, 206, 255 }, RngRange(rngState_, 0.08f, 0.20f), 1.8f, 0.0f);
+        }
+        return;
+    }
+    if (was < 0.0f) {
+        if (near) audioEvents_.buildingCollapse = true;
+        if (GetPlayer().id == b.lastAttackerId) {
+            postFx_.hitstopTimer = kDM.hitstopCollapseSec;
+            const bool chain = b.chainDepth > 0;
+            PushAnnouncer(chain ? "EFFET DOMINO !" : "DEMOLITION !", chain ? "L'IMMEUBLE VOISIN TOMBE AUSSI" : "IMMEUBLE DETRUIT", Color{ 255, 198, 42, 255 });
+        }
+    }
     const float now = b.collapseTimer, t = std::clamp(now / kDM.collapseDur, 0.0f, 1.0f);
     b.yOffset = -b.height * 0.92f * t * t; // Height of the walls for the bullets and the cars
     auto passes = [&](float at) { return was < at && now >= at; };

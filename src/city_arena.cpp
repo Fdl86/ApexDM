@@ -1340,21 +1340,42 @@ bool CityArena::RaycastLOS(Vector3 from, Vector3 to, float& outHitDist, int& out
 Matrix CityBuilding::CollapseMatrix(int section) const {
     const Matrix place = MatrixMultiply(MatrixRotateY(yaw), MatrixTranslate(center.x, center.y, center.z));
     const float  q = std::clamp((collapseTimer - 0.40f) / (kDM.collapseDur - 0.40f), 0.0f, 1.0f); // The charges go off first
+    if (collapseTimer < 0.0f && collapseTold) { // Shakes harder and harder, the top more than the base
+        const float k = std::clamp(1.0f + collapseTimer / std::max(0.1f, collapseDelay), 0.0f, 1.0f), amp = 0.35f + 0.65f * k, t = collapseTimer, s = static_cast<float>(seed % 97u);
+        const float lean = std::min(0.012f, 0.45f / std::max(1.0f, height)) * amp;
+        const Matrix sway = MatrixMultiply(MatrixRotateX(lean * std::sin(t * 43.0f + s)), MatrixRotateZ(lean * std::sin(t * 37.0f + s * 1.7f)));
+        const Matrix jolt = MatrixTranslate(0.10f * amp * std::sin(t * 71.0f + s), -0.10f * amp * std::fabs(std::sin(t * 59.0f)), 0.10f * amp * std::sin(t * 67.0f + s * 0.6f));
+        return MatrixMultiply(MatrixMultiply(sway, jolt), place);
+    }
     if (q <= 0.0f) return place;
     const float   fx = fallDir.x * cosY - fallDir.y * sinY, fz = fallDir.x * sinY + fallDir.y * cosY; // Local direction
     const float   edge = (std::fabs(fx) * halfW + std::fabs(fz) * halfD) * 0.85f;
     const Vector3 axis{ fz, 0.0f, -fx };
     const int     n = CollapseSections();
     const float   slim = std::clamp(height / (2.6f * edge), 0.35f, 1.0f), total = 1.32f * slim; // A squat building mostly sinks
-    Matrix m = MatrixIdentity();
-    for (int i = section; i >= 0; --i) {
-        const float   w = (i == 0) ? 0.55f : 0.45f / static_cast<float>(n - 1), late = 0.10f * static_cast<float>(i);
-        const float   k = std::clamp((q - late) / (1.0f - late), 0.0f, 1.0f), a = total * w * std::min(1.0f, 1.35f * k * k);
-        const Vector3 h{ fx * edge, height * static_cast<float>(i) / static_cast<float>(n), fz * edge };
-        m = MatrixMultiply(m, MatrixMultiply(MatrixMultiply(MatrixTranslate(-h.x, -h.y, -h.z), MatrixRotate(axis, a)), MatrixTranslate(h.x, h.y, h.z)));
-    }
+    auto bend = [&](int upTo) {
+        Matrix m = MatrixIdentity();
+        for (int i = upTo; i >= 0; --i) {
+            const float   w = (i == 0) ? 0.55f : 0.45f / static_cast<float>(n - 1), late = 0.10f * static_cast<float>(i);
+            const float   k = std::clamp((q - late) / (1.0f - late), 0.0f, 1.0f), a = total * w * std::min(1.0f, 1.35f * k * k);
+            const Vector3 h{ fx * edge, height * static_cast<float>(i) / static_cast<float>(n), fz * edge };
+            m = MatrixMultiply(m, MatrixMultiply(MatrixMultiply(MatrixTranslate(-h.x, -h.y, -h.z), MatrixRotate(axis, a)), MatrixTranslate(h.x, h.y, h.z)));
+        }
+        return m;
+    };
     // The floors are crushed one by one, then everything breaks up in the dust
-    const float sink = height * (1.0f - slim * 0.75f) * q * q + (2.0f * edge + 5.0f) * q * q * q;
+    float sink = height * (1.0f - slim * 0.75f) * q * q + (2.0f * edge + 5.0f) * q * q * q;
+    // Tipping over one edge lifts the opposite one: the whole building goes down by as much, so that no part of it ever rises
+    float lift = 0.0f;
+    for (int s = 0; s < n; ++s) {
+        const Matrix b = bend(s);
+        for (int c = 0; c < 8; ++c) {
+            const Vector3 p{ (c & 1) ? halfW : -halfW, height * static_cast<float>(s + (c >> 2)) / static_cast<float>(n), (c & 2) ? halfD : -halfD };
+            lift = std::max(lift, Vector3Transform(p, b).y - p.y);
+        }
+    }
+    sink = std::max(sink, lift);
+    const Matrix m = bend(section);
     return MatrixMultiply(MatrixMultiply(m, MatrixTranslate(0.0f, -sink, 0.0f)), place);
 }
 
@@ -1380,7 +1401,7 @@ Vector4 CityArena::CollapseClip(const CityBuilding& b) const {
     return { up.x, up.y, up.z, up.x * b.center.x + up.y * (y0 + lift) + up.z * b.center.z };
 }
 
-void CityArena::StartCollapse(int buildingIdx, int attackerId, Vector2 fallDir, int chainDepth) {
+void CityArena::StartCollapse(int buildingIdx, int attackerId, Vector2 fallDir, int chainDepth, float delay) {
     if (buildingIdx < 0 || buildingIdx >= static_cast<int>(buildings_.size())) return;
     CityBuilding& b = buildings_[static_cast<size_t>(buildingIdx)];
     if (b.state != CityBuildingState::Intact) return;
@@ -1390,6 +1411,7 @@ void CityArena::StartCollapse(int buildingIdx, int attackerId, Vector2 fallDir, 
     b.lastAttackerId = attackerId;
     b.fallDir        = fallDir;
     b.chainDepth     = chainDepth;
+    b.collapseDelay  = delay;
 }
 
 // A few cranes over the straight avenues, far from one another

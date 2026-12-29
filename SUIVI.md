@@ -22,6 +22,7 @@ ne plus le lire ni l'écrire.
 - [x] v3.6.0 : niveaux graphiques et mesure au premier lancement (`autoscale.h`), carte 340 m et triangles haut/bas, enseignes et tunnels, effondrements par sections et effet domino, gatling rééquilibrée, piétons et pointes, nitro et frôlements, grues, citerne, touches modifiables
 - [x] v3.7.0 : release GitHub automatique, mise à jour au lancement, identifiants Epic dans les secrets du dépôt
 - [x] v3.8.0 : visée des IA, équilibrage des 3 voitures, capacités sur la nitro, leurres et replacement automatiques, lanceurs visibles, façades destructibles, ambiance dynamique, fin de partie sans arrêt
+- [x] v3.8.1 : 2 coups directs pour toute voiture, leurres manuels (F / B), souris tenue dans la fenêtre, immeubles qui tremblent 1 à 3 s et ne montent plus, harpon armé 1,5 s, IA plus naturelles
 
 ## Où est quoi (`src\`)
 | Sujet | Fichiers |
@@ -54,4 +55,4 @@ ne plus le lire ni l'écrire.
 - SDK Epic : non publiable en clair (contrat Epic), donc chiffré dans `deps\epic_sdk.bin` (`dev\epic_sdk.ps1 -Pack` après un changement de SDK).
 - Idées 2, 3, 5, 6, 9 et 10 de la liste de propositions : non retenues par Eric, ne pas les refaire.
 - Équilibrage voulu par Eric : Gatling 2,6 / 3,5 / 4,5 s, immeuble en 3 à 4 s, 30 à 50 immeubles par partie. Propositions D et E du Juggernaut non retenues.
-- Jamais essayé : partie entre deux vrais PC, manette, écoute du son, PC modeste.
+- Jamais essayé de mon côté : partie entre deux vrais PC, manette, écoute du son, PC modeste. Protocole réseau 10 : hôte et clients en 3.8.1.

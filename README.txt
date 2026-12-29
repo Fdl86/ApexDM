@@ -22,15 +22,16 @@ COMMANDES (par défaut)
   Gatling         : Clic gauche / Ctrl gauche     RB
   Arme spéciale   : Clic droit / E                LB
   Nitro + capacité: Maj gauche                    A
+  Leurres         : F                             B
   Frein à main    : Espace                        X
   Caméra          : C                             Y
   Vue arrière     : V                             Clic stick gauche (L3)
   Pause           : Echap ou P                    Start
   Plein écran     : F11                           -
 
-Automatique : les leurres partent tout seuls quand un missile arrive (jauge
-pleine), et une voiture coincée est remise sur la route. Ces deux actions et la
+Automatique : une voiture coincée est remise sur la route. Cette action et la
 musique suivante (aussi dans le menu Pause) peuvent recevoir une touche.
+Pendant le combat, la souris reste dans la fenêtre. Pause ou Alt+Tab la libère.
 
 Changer une touche : Options > Contrôles. Choisir l'action et la colonne
 (clavier ou souris, deuxième touche, manette), valider, puis appuyer sur la
@@ -50,7 +51,8 @@ LE JEU
 - Trois véhicules, chacun avec une capacité déclenchée par la nitro quand sa
   jauge est pleine :
     Interceptor (110 PV, rapide)  : lame, passe sous une voiture et la retourne.
-    Muscle (150 PV)               : harpon, accroche et tire une voiture proche.
+    Muscle (150 PV)               : harpon. Un appui l'arme 1,5 s (même sans
+      nitro) : la première voiture à moins de 48 m, devant ou à côté, est prise.
     Juggernaut (190 PV, lent)     : bulldozer, traverse les immeubles moyens.
       Son point faible est à l'arrière : +50 % de dégâts.
 - L'arme spéciale se voit sur la voiture, les tirs partent de son lanceur.
@@ -67,7 +69,9 @@ LE JEU
   par défaut (Options > Affichage).
 - Grues de chantier : tirer sur le câble pour lâcher la boule de démolition.
 - Citerne folle : elle traverse la ville de temps en temps et explose très fort.
-- Un immeuble abattu tombe du côté touché et peut entraîner ses voisins.
+- Un immeuble abattu tremble 1 à 3 secondes, puis tombe du côté touché et peut
+  entraîner ses voisins.
+- Deux roquettes ou deux missiles directs détruisent n'importe quelle voiture.
 
 MISES A JOUR
 ------------------------------------------------------------------------

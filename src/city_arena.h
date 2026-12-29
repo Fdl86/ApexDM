@@ -43,7 +43,9 @@ struct CityBuilding {
     float             hp             = 100.0f;
     float             maxHp          = 100.0f;
     CityBuildingState state          = CityBuildingState::Intact;
-    float             collapseTimer  = 0.0f; // 0..kDM.collapseDur
+    float             collapseTimer  = 0.0f; // Below 0: shaking before the fall. Then 0..kDM.collapseDur
+    float             collapseDelay  = -1.0f; // Shaking time, below 0 = drawn at random by the host
+    bool              collapseTold   = false; // Side and delay chosen, other machines told
     float             yOffset        = 0.0f; // Height already lost by the walls (0 -> -height * 0.92)
     Vector2           fallDir{ 0, 0 };       // World direction it falls to (0, 0 = not chosen yet)
     int               chainDepth     = 0;    // Brought down by another tower: 1, then 2
@@ -264,7 +266,7 @@ public:
     // Destruction helpers
     void ApplyBuildingDamage(int buildingIdx, float dmg, int attackerId);
     Vector4 CollapseClip(const CityBuilding& b) const; // Plane (normal, offset) below which a falling building is not drawn: never in a tunnel
-    void StartCollapse(int buildingIdx, int attackerId, Vector2 fallDir, int chainDepth); // Fall chosen by the caller
+    void StartCollapse(int buildingIdx, int attackerId, Vector2 fallDir, int chainDepth, float delay = -1.0f); // Fall chosen by the caller
     void TriggerOvertimeRingCollapse(float safeRadius);
     bool DamageExplosiveProp(int propIdx, float dmg, int attackerId);
     void KnockLightProps(Vector3 pos, float radius, Vector3 impulseVel);

@@ -143,6 +143,7 @@ struct DmCar {
     int         hookTarget       = -1;
     float       hookTimer        = 0.0f;
     float       hookLen          = 0.0f;
+    float       hookArm          = 0.0f;  // Asked for: waits for a car within reach
     int         hookedBy         = -1;
     float       bulldozeTimer    = 0.0f;
     bool        aiBreach         = false; // Bot heading straight for a building
@@ -176,7 +177,15 @@ struct DmCar {
     float       aiReverseTimer   = 0.0f;
     float       aiReverseSteer   = 1.0f;
     int         aiStuckCount     = 0;
-    float       aiBurstTimer     = 0.0f;
+    float       aiBurstTimer     = 0.0f;  // Time left to shoot (> 0) or to hold fire (< 0)
+    float       aiSteer          = 0.0f;  // Hands on the wheel: never jumps
+    float       aiLane           = 0.0f;  // Place on the road, changes slowly
+    float       aiLaneGoal       = 0.0f;
+    float       aiLaneTimer      = 0.0f;
+    float       aiFlankSide      = 1.0f;  // Side by which the target is passed
+    float       aiFlankTimer     = 0.0f;
+    float       aiPace           = 1.0f;  // Mood of the moment: flat out or careful
+    float       aiFlareDelay     = -1.0f; // Reaction to the missile on its way
     int     aiWall          = -1;    // Building the bot is shooting down while nobody is in sight
     float   aiWallTimer     = 0.0f;
     int         aiAimId          = -1;    // Car in the sights, and for how long: reaction, then the aim tightens
@@ -383,6 +392,7 @@ struct DmAudioEvents {
     bool explosion        = false;
     bool chainExplosion   = false;
     bool buildingCollapse = false;
+    bool buildingTremble  = false;
     bool empPulse         = false;
     bool nitroRamStart    = false;
     bool blackoutStart    = false;
