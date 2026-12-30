@@ -12,7 +12,7 @@ Model BuildDetailedWheelModel(float radius, float width, Color rimCol, Color nut
                               int spokeStyle, float rimRatio, float treadFrac, Color sidewallStripe,
                               int treadStyle, bool hubSpikes) {
     LowPolyBuilder b;
-    const int   tireSides = 24;
+    const int   tireSides = 24, round = 2; // Patterns over 24 steps, each drawn in two so that the tyre looks round
     const float halfW     = width * 0.5f;
     const float treadHW   = halfW * treadFrac;
     const float rimR      = radius * rimRatio;
@@ -44,9 +44,10 @@ Model BuildDetailedWheelModel(float radius, float width, Color rimCol, Color nut
 
     // 1. Sculpted 3-band contact tread (distinct per-category lugs/grooves & shoulder ribs so wheel spin pops from behind!)
     const float bandX[4] = { -treadHW, -treadHW * 0.34f, treadHW * 0.34f, treadHW };
-    for (int i = 0; i < tireSides; ++i) {
-        float a0 = (static_cast<float>(i) / tireSides) * 2.0f * PI;
-        float a1 = (static_cast<float>(i + 1) / tireSides) * 2.0f * PI;
+    for (int j = 0; j < tireSides * round; ++j) {
+        const int i = j / round;
+        float a0 = (static_cast<float>(j) / (tireSides * round)) * 2.0f * PI;
+        float a1 = (static_cast<float>(j + 1) / (tireSides * round)) * 2.0f * PI;
         float c0 = std::cos(a0), s0 = std::sin(a0);
         float c1 = std::cos(a1), s1 = std::sin(a1);
         Vector3 outHint{ 0.0f, (s0 + s1) * 0.5f, (c0 + c1) * 0.5f };
@@ -120,9 +121,10 @@ Model BuildDetailedWheelModel(float radius, float width, Color rimCol, Color nut
         float xRimLip = s * (halfW * 0.95f);
         bool  isOuter = (side > 0);
 
-        for (int i = 0; i < tireSides; ++i) {
-            float a0 = (static_cast<float>(i) / tireSides) * 2.0f * PI;
-            float a1 = (static_cast<float>(i + 1) / tireSides) * 2.0f * PI;
+        for (int j = 0; j < tireSides * round; ++j) {
+        const int i = j / round;
+            float a0 = (static_cast<float>(j) / (tireSides * round)) * 2.0f * PI;
+            float a1 = (static_cast<float>(j + 1) / (tireSides * round)) * 2.0f * PI;
             float c0 = std::cos(a0), s0 = std::sin(a0);
             float c1 = std::cos(a1), s1 = std::sin(a1);
 
@@ -1358,6 +1360,56 @@ void BuildWeaponModels(WeaponModelSet& out) {
         out.ramBlade = Finish(b);
     }
     {
+        Builder b; // Switch: two arrows chasing each other around a ring
+        b.SetColor(kDarkSteel); b.AddTube({ 0, 0, 0 }, { 0, 0.08f, 0 }, 0.20f, 0.16f, 16, false, true); b.AddTube({ 0, 0.08f, 0 }, { 0, 0.15f, 0 }, 0.05f, 0.04f, 10, false, true);
+        b.SetColor(Color{ 184, 104, 255, 255 });
+        for (int half = 0; half < 2; ++half) {
+            const float from = PI * static_cast<float>(half) - 0.35f, R = 0.20f;
+            auto on = [&](float a) { return Vector3{ std::cos(a) * R, 0.38f + std::sin(a) * R, 0.0f }; };
+            for (int i = 0; i < 8; ++i) { const float a = from + 0.27f * static_cast<float>(i); b.AddTube(on(a), on(a + 0.27f), 0.036f, 0.036f, 8, i == 0, false); }
+            b.AddTube(on(from + 2.10f), on(from + 2.72f), 0.092f, 0.004f, 12, true, true);
+        }
+        b.SetColor(kChrome); b.AddTube({ 0, 0.38f, -0.05f }, { 0, 0.38f, 0.05f }, 0.055f, 0.055f, 12, true, true);
+        out.switchCore = Finish(b);
+    }
+    {
+        Builder b; // Hot potato: round bomb, brass collar and burning fuse
+        b.SetColor(kDarkSteel);              b.AddTube({ 0, 0, 0 }, { 0, 0.05f, 0 }, 0.17f, 0.14f, 16, true, true);
+        b.SetColor(Color{ 44, 46, 54, 255 }); b.AddHelmet(0, 0.25f, 0, 0.23f); b.AddTube({ 0, 0.05f, 0 }, { 0, 0.25f, 0 }, 0.12f, 0.23f, 18);
+        b.SetColor(kHazard);                 b.AddTube({ 0, 0.235f, 0 }, { 0, 0.275f, 0 }, 0.238f, 0.238f, 20, true, true);
+        b.SetColor(Color{ 176, 104, 52, 255 }); b.AddTube({ 0, 0.44f, 0 }, { 0, 0.51f, 0 }, 0.075f, 0.065f, 12, true, true);
+        b.SetColor(Color{ 206, 190, 160, 255 }); b.AddTube({ 0, 0.51f, 0 }, { 0.05f, 0.58f, 0 }, 0.018f, 0.018f, 8); b.AddTube({ 0.05f, 0.58f, 0 }, { 0.12f, 0.61f, 0.02f }, 0.018f, 0.018f, 8);
+        b.SetColor(Color{ 255, 132, 40, 255 }); b.AddTube({ 0.12f, 0.61f, 0.02f }, { 0.17f, 0.64f, 0.03f }, 0.034f, 0.004f, 8, true, false);
+        out.hotPotato = Finish(b);
+    }
+    {
+        Builder b; // Black hole: dark heart held between two crossed rings
+        b.SetColor(kDarkSteel); b.AddTube({ 0, 0, 0 }, { 0, 0.08f, 0 }, 0.20f, 0.16f, 16, false, true); b.AddTube({ 0, 0.08f, 0 }, { 0, 0.14f, 0 }, 0.05f, 0.04f, 10, false, true);
+        b.SetColor(Color{ 142, 92, 255, 255 });
+        for (int ring = 0; ring < 2; ++ring) for (int i = 0; i < 20; ++i) {
+            auto on = [&](float a) { const float x = std::cos(a) * 0.24f, y = std::sin(a) * 0.24f; return ring ? Vector3{ x, 0.38f + y * 0.35f, y * 0.94f } : Vector3{ x * 0.35f, 0.38f + y, x * 0.94f }; };
+            b.AddTube(on(2.0f * PI * i / 20.0f), on(2.0f * PI * (i + 1) / 20.0f), 0.022f, 0.022f, 6);
+        }
+        b.SetColor(Color{ 12, 8, 24, 255 }); b.AddHelmet(0, 0.38f, 0, 0.14f); b.AddTube({ 0, 0.27f, 0 }, { 0, 0.38f, 0 }, 0.04f, 0.14f, 14, true, false);
+        out.vortexCore = Finish(b);
+    }
+    {
+        Builder b; // Ghost: rounded head, wavy hem, two dark eyes
+        b.SetColor(kDarkSteel); b.AddTube({ 0, 0, 0 }, { 0, 0.06f, 0 }, 0.20f, 0.17f, 16, false, true);
+        b.SetColor(Color{ 196, 244, 234, 255 }); b.AddHelmet(0, 0.44f, 0, 0.18f); b.AddTube({ 0, 0.18f, 0 }, { 0, 0.44f, 0 }, 0.21f, 0.18f, 18);
+        for (int i = 0; i < 6; ++i) { const float a = 2.0f * PI * i / 6.0f; b.AddTube({ std::cos(a) * 0.15f, 0.20f, std::sin(a) * 0.15f }, { std::cos(a) * 0.16f, 0.09f, std::sin(a) * 0.16f }, 0.075f, 0.008f, 10); }
+        b.SetColor(Color{ 18, 30, 40, 255 }); for (float s : { -1.0f, 1.0f }) for (float x : { -0.065f, 0.065f }) b.AddTube({ x, 0.45f, s * 0.12f }, { x, 0.45f, s * 0.175f }, 0.034f, 0.030f, 12, false, true);
+        out.ghostCore = Finish(b);
+    }
+    {
+        Builder b; // Orbital strike: dish pointed at the sky
+        b.SetColor(kDarkSteel); b.AddTube({ 0, 0, 0 }, { 0, 0.08f, 0 }, 0.22f, 0.18f, 16, false, true); b.AddTube({ 0, 0.08f, 0 }, { 0, 0.26f, 0 }, 0.05f, 0.04f, 10);
+        b.SetColor(kChrome);    b.AddTube({ 0, 0.24f, 0 }, { 0, 0.32f, 0 }, 0.05f, 0.19f, 20, true, false); b.AddTube({ 0, 0.32f, 0 }, { 0, 0.44f, 0 }, 0.19f, 0.29f, 20); b.AddTube({ 0, 0.44f, 0 }, { 0, 0.32f, 0 }, 0.28f, 0.17f, 20);
+        b.SetColor(Color{ 70, 74, 86, 255 }); b.AddTube({ 0, 0.31f, 0 }, { 0, 0.33f, 0 }, 0.18f, 0.18f, 20, false, true);
+        b.SetColor(Color{ 255, 84, 48, 255 }); b.AddTube({ 0, 0.32f, 0 }, { 0, 0.60f, 0 }, 0.022f, 0.012f, 8); b.AddHelmet(0, 0.60f, 0, 0.045f);
+        out.strikeDish = Finish(b);
+    }
+    {
         Builder b; // Tesla coil
         b.SetColor(kDarkSteel); b.AddTube({ 0, 0, 0 }, { 0, 0.08f, 0 }, 0.24f, 0.20f, 16, false, true);
         b.SetColor(Color{ 176, 104, 52, 255 }); for (int i = 0; i < 8; ++i) b.AddTube({ 0, 0.09f + 0.045f * i, 0 }, { 0, 0.12f + 0.045f * i, 0 }, 0.092f - 0.005f * i, 0.092f - 0.005f * i, 14, true, true);
@@ -1397,7 +1449,7 @@ void BuildWeaponModels(WeaponModelSet& out) {
 // Civilian cars and drones
 // ============================================================================
 
-void BuildTrafficModels(Model& sedan, Model& van, Model& droneBody, Model& droneGlow) {
+void BuildTrafficModels(Model& sedan, Model& van, Model& droneBody, Model& droneGlow, Model& convoyTruck) {
     auto civil = [](bool isVan) {
         BodyShape s{};
         auto set = [&](std::initializer_list<BodySlice> l) { for (const auto& q : l) s.k[static_cast<size_t>(s.n++)] = q; };
@@ -1466,6 +1518,30 @@ void BuildTrafficModels(Model& sedan, Model& van, Model& droneBody, Model& drone
     g.SetColor(Color{ 255, 42, 92, 255 }); g.AddHelmet(0, -0.20f, 0.10f, 0.17f);
     droneBody = Finish(d);
     droneGlow = Finish(g);
+
+    Builder t; // Armoured truck of the convoy: 6.8 m, slit windows, riveted plates, an open bed for the super weapon
+    const Color steel{ 58, 62, 58, 255 }, plate{ 78, 82, 76, 255 }, seam{ 34, 36, 36, 255 }, slit{ 14, 18, 24, 255 }, gold{ 214, 164, 40, 255 };
+    t.SetColor(seam);  t.AddBox(0, 0.72f, 0, 1.70f, 0.34f, 6.50f);
+    t.SetColor(steel); t.AddBox(0, 1.26f, 2.72f, 2.20f, 0.80f, 1.10f);               // Bonnet
+    t.AddBox(0, 1.62f, 1.38f, 2.36f, 1.52f, 1.62f);                                  // Cab
+    t.AddTaperedBox(-1.18f, 1.18f, 1.66f, 2.38f, 2.19f, -1.10f, 1.10f, 1.66f, 1.70f, 2.78f); // Sloped windscreen plate
+    t.SetColor(plate); t.AddBox(0, 1.28f, -1.40f, 2.50f, 0.86f, 3.80f);              // Bed
+    t.AddMirroredBox(1.19f, 2.02f, -1.40f, 0.12f, 0.66f, 3.80f); t.AddBox(0, 2.02f, -3.24f, 2.38f, 0.66f, 0.12f); t.AddBox(0, 2.14f, 0.48f, 2.38f, 0.90f, 0.12f);
+    t.SetColor(seam);
+    for (int i = 0; i < 5; ++i) t.AddMirroredBox(1.27f, 1.60f, -3.05f + 0.82f * i, 0.05f, 1.48f, 0.12f);
+    t.AddMirroredBox(1.27f, 1.70f, -1.40f, 0.05f, 0.08f, 3.80f);
+    for (int i = 0; i < 6; ++i) t.AddBox(0, 1.02f + 0.11f * i, 3.29f, 1.50f, 0.05f, 0.05f);
+    t.AddBox(0, 0.78f, 3.52f, 2.50f, 0.42f, 0.24f); t.AddMirroredBox(0.95f, 1.20f, 3.50f, 0.12f, 0.80f, 0.16f); t.AddBox(0, 1.56f, 3.50f, 2.00f, 0.12f, 0.14f); // Ram
+    t.SetColor(slit);  t.AddMirroredBox(1.19f, 2.02f, 1.50f, 0.03f, 0.22f, 0.90f); t.AddMirroredBox(0.52f, 2.12f, 2.44f, 0.78f, 0.17f, 0.28f);
+    t.SetColor(gold);  t.AddMirroredBox(1.265f, 1.30f, 1.38f, 0.02f, 0.16f, 1.40f); t.AddMirroredBox(1.275f, 1.98f, -1.40f, 0.02f, 0.14f, 3.60f); t.AddBox(0, 1.30f, -3.32f, 2.30f, 0.16f, 0.03f);
+    t.SetColor(kHazard); for (int i = -3; i <= 3; ++i) t.AddBox(i * 0.34f, 0.80f, 3.645f, 0.15f, 0.34f, 0.01f);
+    for (float z : { 2.45f, -1.55f, -2.65f }) {
+        t.SetColor(Color{ 22, 23, 26, 255 });  t.AddMirroredTube({ 0.88f, 0.54f, z }, { 1.26f, 0.54f, z }, 0.54f, 0.52f, 20, true, true);
+        t.SetColor(Color{ 96, 100, 98, 255 }); t.AddMirroredTube({ 1.25f, 0.54f, z }, { 1.29f, 0.54f, z }, 0.30f, 0.22f, 12, false, true);
+    }
+    t.SetColor(Color{ 255, 244, 214, 255 }); t.AddMirroredBox(0.86f, 1.30f, 3.28f, 0.26f, 0.18f, 0.06f);
+    t.SetColor(Color{ 255, 40, 40, 255 });   t.AddMirroredBox(1.02f, 1.02f, -3.32f, 0.22f, 0.16f, 0.05f);
+    convoyTruck = Finish(t);
 }
 
 } // namespace game

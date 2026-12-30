@@ -52,6 +52,9 @@ using Bytes = std::vector<unsigned char>;
 constexpr const char* kPackageName = "ApexDeathmatch.zip";
 constexpr const char* kFiles[]     = { "game.exe", "EOSSDK-Win64-Shipping.dll", "README.txt" }; // Nothing else is ever written
 constexpr size_t      kMaxPackage  = 100u * 1024u * 1024u;
+constexpr const char* kTexturesName = "Textures.zip";
+constexpr const char* kTextures[]   = { "0.tex", "1.tex", "2.tex", "3.tex", "4.tex", "5.tex", "6.tex", "7.tex", "leaves.png", "pack.txt" };
+constexpr size_t      kMaxTextures  = 160u * 1024u * 1024u;
 
 fs::path ExePath() {
     std::wstring buf(32768, L'\0');
@@ -157,6 +160,17 @@ bool ReadFileBytes(const fs::path& p, Bytes& out) {
     return true;
 }
 
+// One value of version.txt, empty when it is not there
+std::string SheetValue(const Bytes& raw, const std::string& key) {
+    std::string line;
+    for (size_t i = 0; i <= raw.size(); ++i) {
+        if (i < raw.size() && raw[i] != '\n') { if (raw[i] != '\r') line += static_cast<char>(raw[i]); continue; }
+        if (line.rfind(key + "=", 0) == 0) return line.substr(key.size() + 1);
+        line.clear();
+    }
+    return "";
+}
+
 GameVersion LocalVersion() {
     GameVersion v;
     ParseGameVersion(APEX_VERSION, v);
@@ -218,6 +232,9 @@ bool TestUpdateRules() {
     ok = ok && ReadZipEntry(z, "b", out) && out.size() == 2 && out[0] == 'O' && !ReadZipEntry(z, "c", out);
     z[35 + 42] = 250;
     ok = ok && !ReadZipEntry(z, "b", out);
+    const std::string sheet = "version=3.9.0.4\r\nsha256=ab\r\nsize=12\r\ntextures_sha256=cd\r\ntextures_size=34";
+    const Bytes s(sheet.begin(), sheet.end());
+    ok = ok && SheetValue(s, "version") == "3.9.0.4" && SheetValue(s, "size") == "12" && SheetValue(s, "textures_size") == "34" && SheetValue(s, "textures_sha256") == "cd" && SheetValue(s, "textures").empty();
     ok = ok && Sha256({ 'a', 'b', 'c' }) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
     return ok;
 }
@@ -248,20 +265,8 @@ void Updater::Start(const std::string& testUrl) {
         const std::string site = "https://github.com/" + repo + "/releases/";
         Bytes raw;
         if (!HttpGet((test ? testUrl : site + "latest/download/") + "version.txt", 4096, 0, raw, s->cancel, nullptr)) { s->Fail("GitHub injoignable"); return; }
-        std::string version, sha;
-        size_t size = 0;
-        std::string line;
-        for (size_t i = 0; i <= raw.size(); ++i) {
-            if (i < raw.size() && raw[i] != '\n') { if (raw[i] != '\r') line += static_cast<char>(raw[i]); continue; }
-            const size_t eq = line.find('=');
-            if (eq != std::string::npos) {
-                const std::string k = line.substr(0, eq), v = line.substr(eq + 1);
-                if (k == "version") version = v;
-                else if (k == "sha256") sha = v;
-                else if (k == "size") size = static_cast<size_t>(std::strtoull(v.c_str(), nullptr, 10));
-            }
-            line.clear();
-        }
+        const std::string version = SheetValue(raw, "version"), sha = SheetValue(raw, "sha256");
+        const size_t size = static_cast<size_t>(std::strtoull(SheetValue(raw, "size").c_str(), nullptr, 10));
         GameVersion online;
         if (!ParseGameVersion(version, online) || sha.size() != 64 || size == 0 || size > kMaxPackage) { s->Fail("fiche de version illisible"); return; }
         {
@@ -361,5 +366,73 @@ void Updater::Cleanup() {
     }
     fs::remove_all(dir / "update", ec);
 }
+
+struct TexturePack::Shared {
+    std::atomic<int>   state{ static_cast<int>(State::Idle) };
+    std::atomic<float> progress{ 0.0f };
+    std::atomic<bool>  cancel{ false };
+    std::mutex         lock; // Protects the text
+    std::string        error;
+
+    void Fail(const char* why) {
+        { std::lock_guard<std::mutex> g(lock); error = why; }
+        state = static_cast<int>(State::Failed);
+    }
+};
+
+bool TexturePack::Installed() {
+    const fs::path dir = ExePath().parent_path() / "textures";
+    std::error_code ec;
+    for (const char* name : kTextures) if (std::strcmp(name, "pack.txt") != 0 && !fs::exists(dir / name, ec)) return false;
+    std::ifstream in(dir / "pack.txt");
+    int number = 0;
+    return (in >> number) && number >= kTexturePack;
+}
+
+void TexturePack::Start(const std::string& testUrl) {
+    const std::string repo = APEX_REPO;
+    const bool test = testUrl.rfind("http://127.0.0.1:", 0) == 0;
+    if (s_ || (!test && repo.empty())) return; // One try per launch
+    s_ = std::make_shared<Shared>();
+    s_->state = static_cast<int>(State::Working);
+    std::thread([s = s_, repo, test, testUrl] {
+        const std::string site = "https://github.com/" + repo + "/releases/";
+        Bytes sheet, data, file;
+        if (!HttpGet((test ? testUrl : site + "latest/download/") + "version.txt", 4096, 0, sheet, s->cancel, nullptr)) { s->Fail("GitHub injoignable"); return; }
+        GameVersion v;
+        const std::string sha = SheetValue(sheet, "textures_sha256");
+        const size_t size = static_cast<size_t>(std::strtoull(SheetValue(sheet, "textures_size").c_str(), nullptr, 10));
+        if (!ParseGameVersion(SheetValue(sheet, "version"), v) || sha.size() != 64 || size == 0 || size > kMaxTextures) { s->Fail("absentes de la derniere version"); return; }
+        if (!HttpGet((test ? testUrl : site + "download/v" + VersionToText(v) + "/") + kTexturesName, size, size, data, s->cancel, &s->progress)) { s->Fail("telechargement interrompu"); return; }
+        if (data.size() != size || Sha256(data) != sha) { s->Fail("fichier recu abime"); return; }
+
+        // Written aside, then the whole folder at once: never half a set
+        const fs::path dir = ExePath().parent_path(), fresh = dir / "textures.new", old = dir / "textures.old", target = dir / "textures";
+        std::error_code ec;
+        fs::remove_all(fresh, ec);
+        fs::remove_all(old, ec);
+        fs::create_directories(fresh, ec);
+        auto fail = [&](const char* why) { fs::remove_all(fresh, ec); s->Fail(why); };
+        for (const char* name : kTextures) {
+            if (!ReadZipEntry(data, name, file)) return fail("archive incomplete");
+            std::ofstream f(fresh / name, std::ios::binary | std::ios::trunc);
+            f.write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
+            f.close();
+            if (!f) return fail("dossier du jeu protege ou disque plein");
+        }
+        const bool had = fs::exists(target, ec);
+        if (had && !MoveFileExW(target.c_str(), old.c_str(), 0)) return fail("dossier textures occupe");
+        if (!MoveFileExW(fresh.c_str(), target.c_str(), 0)) {
+            if (had) MoveFileExW(old.c_str(), target.c_str(), 0);
+            return fail("dossier du jeu protege");
+        }
+        fs::remove_all(old, ec);
+        s->state = static_cast<int>(State::Done);
+    }).detach();
+}
+
+TexturePack::State TexturePack::GetState() const { return s_ ? static_cast<State>(s_->state.load()) : State::Idle; }
+float              TexturePack::GetProgress() const { return s_ ? s_->progress.load() : 0.0f; }
+std::string        TexturePack::GetError() const { if (!s_) return ""; std::lock_guard<std::mutex> g(s_->lock); return s_->error; }
 
 } // namespace game

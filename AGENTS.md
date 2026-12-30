@@ -11,6 +11,7 @@ Ce fichier définit les règles non négociables pour **toutes** les conversatio
 2. **100 % procédural par code** :
    - Aucun asset externe à télécharger, acheter ou modéliser (ni `.glb`, ni `.png`, ni `.wav`, ni polices propriétaires).
    - Modèles 3D low-poly, textures, ciel/nuages, tracé/décor de piste et audio (moteur, pneus, chocs, bips) sont générés par code.
+   - Exception depuis la 3.9.0 : les textures photo du dossier `textures\` (Poly Haven, CC0), avec repli procédural si elles manquent.
    - Exception : la police par défaut intégrée à `raylib` (ou une police vectorielle/bitmap générée) est acceptable.
 3. **Compilation locale via `cmd` — 100 % portable, zéro trace Windows** :
    - Tout vit dans **un seul dossier racine**. Supprimer ce dossier supprime tout.
@@ -34,6 +35,7 @@ Ce fichier définit les règles non négociables pour **toutes** les conversatio
 
 ## Suivi économe
 - Lire `SUIVI.md` (60 lignes max) puis `dev\ETAT.txt` (une ligne, écrite par `dev\build.ps1`) : rien d'autre n'est nécessaire pour savoir où on en est.
+- Avant d'ouvrir un fichier de `src\` : `dev\ou.ps1 citerne` (ou `missile rampe`, `"trou noir"`, un nom du code) donne les fonctions, leurs lignes et les réglages de `config.h`. Lire ensuite seulement ces plages (`offset` / `limit`), jamais un gros fichier entier. S'il manque un mot d'Eric, l'ajouter dans `dev\mots.txt`.
 - Ne pas écrire de journal à chaque compilation. `SUIVI.md` change seulement en fin de lot ou quand une décision change.
 - Compiler avec `dev\build.ps1` (incrémental), `build.cmd` une fois par livraison.
 

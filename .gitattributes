@@ -5,3 +5,5 @@
 *.inl text eol=lf
 dev/hooks/* text eol=lf
 *.bin binary
+*.tex binary
+*.png binary

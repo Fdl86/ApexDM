@@ -1,4 +1,5 @@
 #include "deathmatch.h"
+#include "car_look.h"
 #include "raymath.h"
 
 #include <algorithm>
@@ -56,6 +57,8 @@ std::string WeaponCodeLabel(uint8_t code) {
         case kWeaponZone:        return "ACCIDENT / ZONE";
         case kWeaponBall:        return "BOULE DE DEMOLITION";
         case kWeaponTanker:      return "CITERNE FOLLE";
+        case kWeaponSlam:        return "PLAQUAGE MORTEL";
+        case kWeaponSwitch:      return "SWITCH";
         default:                 return DmWeaponLabel(static_cast<DmWeaponKind>(code));
     }
 }
@@ -68,6 +71,11 @@ int WeaponAmmo(DmWeaponKind wk) {
         case DmWeaponKind::Emp:            return kDM.empAmmo;
         case DmWeaponKind::NitroRam:       return kDM.nitroRamAmmo;
         case DmWeaponKind::SuperOrbital:   return kDM.superOrbitalAmmo;
+        case DmWeaponKind::Switch:         return kDM.switchAmmo;
+        case DmWeaponKind::OrbitalStrike:
+        case DmWeaponKind::HotPotato:
+        case DmWeaponKind::BlackHole:
+        case DmWeaponKind::Ghost:          return 1;
         default:                           return 0;
     }
 }
@@ -162,7 +170,7 @@ void DeathmatchWorld::AddShakeFrom(Vector3 pos, float power) {
 }
 
 Particle* DeathmatchWorld::AddParticle(ParticleKind kind, Vector3 pos, Vector3 vel, Color col, float size, float life, float grow) {
-    if (particles_.size() >= 1100) return nullptr;
+    if (particles_.size() >= (fxHigh_ ? 1700u : 1100u)) return nullptr;
     Particle pt{};
     pt.pos = pos; pt.vel = vel; pt.color = col; pt.size = size; pt.life = pt.maxLife = life; pt.kind = kind; pt.grow = grow;
     particles_.push_back(pt);
@@ -194,7 +202,7 @@ void DeathmatchWorld::AddExplosionFx(Vector3 pos, float radius, Color col, int d
 
     const float s = std::clamp(radius / 9.0f, 0.45f, 1.7f);
     auto rnd = [&](float lo, float hi) { return DmRngRange(rngState_, lo, hi); };
-    for (int i = 0, n = static_cast<int>(15.0f * s); i < n; ++i) {
+    for (int i = 0, n = static_cast<int>((fxHigh_ ? 22.0f : 15.0f) * s); i < n; ++i) {
         const float a = rnd(0.0f, 2.0f * PI), e = rnd(0.05f, 1.3f), sp = rnd(3.0f, 13.0f) * s;
         const Vector3 d{ std::cos(a) * std::cos(e), std::sin(e), std::sin(a) * std::cos(e) };
         AddParticle(ParticleKind::Fire, { pos.x + d.x * 0.7f * s, pos.y + 0.5f + d.y * 0.8f * s, pos.z + d.z * 0.7f * s }, Vector3Scale(d, sp),
@@ -208,6 +216,18 @@ void DeathmatchWorld::AddExplosionFx(Vector3 pos, float radius, Color col, int d
                     { std::cos(a) * sp, rnd(2.5f, 7.0f), std::sin(a) * sp }, Color{ g, g, static_cast<unsigned char>(g + 4), 205 },
                     rnd(0.8f, 1.6f) * s, rnd(1.1f, 2.6f), 2.1f);
     }
+    if (fxHigh_ && particles_.size() < 1150) { // Thick column that stays over the crater, dust rolling along the ground
+        for (int i = 0, n = static_cast<int>(12.0f * s); i < n; ++i) {
+            const float a = rnd(0.0f, 2.0f * PI), h = static_cast<float>(i) / static_cast<float>(std::max(1, n));
+            const unsigned char g = static_cast<unsigned char>(rnd(20.0f, 46.0f));
+            AddParticle(ParticleKind::Smoke, { pos.x + std::cos(a) * s * 0.8f, pos.y + 0.8f + 2.6f * h * s, pos.z + std::sin(a) * s * 0.8f }, { std::cos(a) * rnd(0.3f, 1.8f), rnd(1.6f, 3.2f) + 3.4f * h, std::sin(a) * rnd(0.3f, 1.8f) },
+                        Color{ g, g, static_cast<unsigned char>(g + 3), 200 }, rnd(1.1f, 1.9f) * s, rnd(2.6f, 5.2f), 2.6f);
+        }
+        for (int i = 0, n = static_cast<int>(9.0f * s); i < n; ++i) {
+            const float a = 2.0f * PI * (static_cast<float>(i) + rnd(0.0f, 1.0f)) / static_cast<float>(std::max(1, n)), sp = rnd(7.0f, 13.0f) * s;
+            AddParticle(ParticleKind::Smoke, { pos.x + std::cos(a) * s, pos.y + 0.5f, pos.z + std::sin(a) * s }, { std::cos(a) * sp, rnd(0.2f, 0.9f), std::sin(a) * sp }, Color{ 112, 106, 98, 130 }, rnd(0.7f, 1.2f) * s, rnd(1.0f, 1.9f), 2.6f);
+        }
+    }
     for (int i = 0, n = static_cast<int>(24.0f * s); i < n; ++i) {
         const float a = rnd(0.0f, 2.0f * PI), sp = rnd(9.0f, 30.0f) * s;
         AddParticle(ParticleKind::Spark, { pos.x, pos.y + 0.6f, pos.z }, { std::cos(a) * sp, rnd(5.0f, 22.0f) * s, std::sin(a) * sp },
@@ -217,8 +237,8 @@ void DeathmatchWorld::AddExplosionFx(Vector3 pos, float radius, Color col, int d
     // Burnt ground
     const float floorY = FloorUnder(pos);
     if (std::fabs(pos.y - floorY) < 2.4f) {
-        if (scorches_.size() >= 28) scorches_.erase(scorches_.begin());
-        scorches_.push_back({ { pos.x, floorY + 0.045f + 0.0012f * static_cast<float>(scorches_.size()), pos.z }, 2.2f + 2.6f * s, rnd(18.0f, 26.0f), std::floor(rnd(0.0f, 29.0f)) });
+        if (scorches_.size() >= (fxHigh_ ? 56u : 28u)) scorches_.erase(scorches_.begin());
+        scorches_.push_back({ { pos.x, floorY + 0.045f + 0.0012f * static_cast<float>(scorches_.size()), pos.z }, 2.6f + 3.0f * s, fxHigh_ ? rnd(40.0f, 60.0f) : rnd(18.0f, 26.0f), std::floor(rnd(0.0f, 29.0f)) });
     }
 
     for (int i = 0; i < debrisCount; ++i) {
@@ -253,8 +273,10 @@ void DeathmatchWorld::SetupMatch(CityArena& arena, const Settings& settings, boo
     timeRemaining_  = static_cast<float>(settings.dmTimeLimitSec);
     overtimeRadius_ = kDM.overtimeStartRadius;
     skyClock_       = static_cast<float>((settings.dmMatchSeed ^ settings.dmCitySeed) % 9973u) * 0.41f; // Every match starts at another time of the day
-    eventTimer_     = kDM.cityEventInterval;
+    eventTimer_     = kDM.cityEventFirst;
+    carrierTimer_   = kDM.carrierFirst;
     rngState_       = settings.dmCitySeed * 1664525u + 1013904223u;
+    playerPedHits_  = 0;
     rngState_ ^= settings.dmMatchSeed * 2246822519u; // Other starting places, traffic and crates every match
     if (rngState_ == 0u) rngState_ = 0x2077C0DEu;
 
@@ -266,6 +288,8 @@ void DeathmatchWorld::SetupMatch(CityArena& arena, const Settings& settings, boo
         DmCar c{};
         c.id          = i;
         c.isPlayer    = (i == 0);
+        c.human       = (i == 0);
+        c.temper      = static_cast<DmTemper>((static_cast<uint32_t>(i) + settings.dmMatchSeed) % 4u); // Four rivals in a row: one of each
         c.archetype   = (i == 0) ? settings.dmVehicleArchetype
                                  : static_cast<DmArchetype>(i % kDmArchetypeCount);
         c.look        = (i == 0) ? settings.FullLook() : static_cast<int>(DmRng(lookState) >> 7 & 0x1FFFFu); // One rival out of two has spikes
@@ -278,6 +302,11 @@ void DeathmatchWorld::SetupMatch(CityArena& arena, const Settings& settings, boo
     }
     for (auto& c : cars_) PlaceCarAtBestRespawn(c, arena);
     localPlayerIdx_ = 0;
+
+    // Its own sequence: every machine of a match reads the same first weapons
+    uint32_t padState = settings.dmCitySeed * 2654435761u ^ settings.dmMatchSeed ^ 0x9AD5u;
+    if (padState == 0u) padState = 1u;
+    for (auto& pd : arena.GetPads()) if (pd.kind == CityPadKind::Weapon) pd.weapon = RollWeightedWeapon(padState);
 
     blood_ = settings.showBlood;
     SpawnTrafficAndDrones(arena);
@@ -310,6 +339,7 @@ void DeathmatchWorld::SetupMultiplayerMatch(CityArena& arena, const Settings& se
 
     for (auto& c : cars_) {
         c.isPlayer      = false;
+        c.human         = false;
         c.isRemoteHuman = !isHost; // On a client, every other car is driven by the network
     }
     for (const auto& lp : lobbyPlayers) {
@@ -321,6 +351,7 @@ void DeathmatchWorld::SetupMultiplayerMatch(CityArena& arena, const Settings& se
         c.maxHp         = kDM.archetypes[static_cast<int>(c.archetype)].maxHp;
         c.hp            = c.maxHp;
         c.isPlayer      = (lp.slot == localSlot);
+        c.human         = true;
         c.isRemoteHuman = !c.isPlayer;
     }
     cars_[static_cast<size_t>(localPlayerIdx_)].isPlayer      = true;
@@ -332,6 +363,7 @@ void DeathmatchWorld::ConvertToBot(int carId) {
     DmCar& c = cars_[static_cast<size_t>(carId)];
     if (c.isPlayer || !c.isRemoteHuman) return;
     c.isRemoteHuman = false;
+    c.human         = false;
     c.netHasTarget  = false;
     c.driverName    = kBotNames[carId % 12];
 }
@@ -354,6 +386,19 @@ void DeathmatchWorld::SpawnTrafficAndDrones(const CityArena& arena) {
         PlaceTrafficUnit(u, arena, 0.0f);
         traffic_.push_back(u);
     }
+    for (int k = 1; k <= 3; ++k) { // Armoured convoy, away until its event
+        DmTrafficUnit u{};
+        u.id = static_cast<int>(traffic_.size()); u.convoy = k; u.isVan = true; u.alive = false;
+        u.maxHp = k == 2 ? kDM.convoyHp : 2.0f * kDM.civilHp;
+        u.speed = kDM.convoySpeed;
+        u.carrier = k == 2;
+        u.color = k == 2 ? Color{ 66, 62, 52, 255 } : Color{ 40, 42, 48, 255 };
+        traffic_.push_back(u);
+    }
+    DmTrafficUnit gold{}; // Carries the orbital strike when the convoy does not
+    gold.id = static_cast<int>(traffic_.size()); gold.isTanker = gold.carrier = true; gold.alive = false;
+    gold.maxHp = kDM.carrierTankerMult * kDM.tankerHp; gold.speed = kDM.tankerSpeed; gold.color = Color{ 255, 206, 72, 255 };
+    traffic_.push_back(gold);
     DmTrafficUnit t{};
     t.id = static_cast<int>(traffic_.size()); t.isTanker = true; t.alive = false;
     t.maxHp = kDM.tankerHp; t.speed = kDM.tankerSpeed; t.color = Color{ 214, 218, 224, 255 };
@@ -414,6 +459,14 @@ void DeathmatchWorld::ResetCarAt(DmCar& car, Vector3 pos, float yaw) {
 }
 
 void DeathmatchWorld::RespawnCarAt(DmCar& car, Vector3 pos, float yaw) {
+    if (!car.alive && car.wreckTimer > 0.2f) { // The burnt shell stays in the street
+        CarWreck w{};
+        w.pos = { car.pos.x, FloorUnder(car.pos), car.pos.z }; w.yaw = car.yaw;
+        w.tilt = DmRngRange(rngState_, -0.05f, 0.05f);
+        w.life = kDM.wreckLife; w.archetype = car.archetype; w.look = car.look;
+        if (wrecks_.size() >= (fxHigh_ ? 8u : 3u)) wrecks_.erase(wrecks_.begin());
+        wrecks_.push_back(w);
+    }
     ResetCarAt(car, pos, yaw);
     car.hp            = car.maxHp;
     car.alive         = true;
@@ -436,6 +489,13 @@ void DeathmatchWorld::RespawnCarAt(DmCar& car, Vector3 pos, float yaw) {
     car.mountWeapon = DmWeaponKind::None;
     car.flipTimer = car.ccImmune = car.bulldozeTimer = car.abilityTell = car.hookArm = 0.0f;
     car.gatlingCooldown = car.aiSteer = 0.0f;
+    car.slamBy = -1;
+    car.slamTimer = car.driftTime = car.driftHold = 0.0f;
+    car.swapBy = -1;
+    car.swapTimer = 0.0f;
+    car.swapArm = false;
+    car.potatoTimer = car.potatoRest = car.ghostTimer = 0.0f;
+    car.potatoBy = -1;
     car.aiBreach  = false;
     car.dmgHistory.fill(DmDamageRecord{});
     RepairBodywork(car);
@@ -504,14 +564,13 @@ void DeathmatchWorld::PlaceCarAtBestRespawn(DmCar& car, const CityArena& arena) 
     }
 }
 
-DmWeaponKind DeathmatchWorld::RollWeightedWeapon() {
-    // Rockets 30%, Missiles 20%, Mines 20%, EMP 15%, Nitro Ram 15%
-    float r = DmRng01(rngState_);
-    if (r < 0.30f) return DmWeaponKind::Rockets;
-    if (r < 0.50f) return DmWeaponKind::HomingMissiles;
-    if (r < 0.70f) return DmWeaponKind::Mines;
-    if (r < 0.85f) return DmWeaponKind::Emp;
-    return DmWeaponKind::NitroRam;
+DmWeaponKind DeathmatchWorld::RollWeightedWeapon(uint32_t& state) {
+    static_assert(sizeof(kDM.padChance) / sizeof(float) == kDmWeaponKindCount);
+    float sum = 0.0f;
+    for (float w : kDM.padChance) sum += w;
+    float r = DmRng01(state) * sum;
+    for (int k = 1; k < kDmWeaponKindCount; ++k) if ((r -= kDM.padChance[k]) < 0.0f && kDM.padChance[k] > 0.0f) return static_cast<DmWeaponKind>(k);
+    return DmWeaponKind::Rockets;
 }
 
 int DeathmatchWorld::FindSemiAimbotTarget(const DmCar& shooter, const CityArena& arena,
@@ -522,7 +581,7 @@ int DeathmatchWorld::FindSemiAimbotTarget(const DmCar& shooter, const CityArena&
     float bestDot = coneCos;
 
     for (const auto& c : cars_) {
-        if (c.id == shooter.id || !c.alive) continue;
+        if (c.id == shooter.id || !c.alive || c.ghostTimer > 0.0f) continue;
         Vector3 tgt{ c.pos.x, c.pos.y + 1.0f, c.pos.z };
         Vector3 to = Vector3Subtract(tgt, eye);
         float d = Vector3Length(to);
@@ -554,6 +613,7 @@ void DeathmatchWorld::FireGatling(DmCar& shooter, CityArena& arena, bool broadca
     }
 
     shooter.invulnTimer = 0.0f; // Spawn protection is cancelled by the first shot
+    shooter.ghostTimer  = 0.0f;
     shooter.gatlingHeat = std::min(100.0f, shooter.gatlingHeat + kDM.gatlingHeatPerSec * kDM.gatlingCooldown);
     shooter.sinceShot   = 0.0f;
     if (shooter.gatlingHeat >= 100.0f) shooter.overheatTimer = kDM.gatlingOverheatLock;
@@ -576,7 +636,9 @@ void DeathmatchWorld::FireGatling(DmCar& shooter, CityArena& arena, bool broadca
     }
     Vector3 cablePos{};
     bool atCable = lockedId < 0 && !remoteShot_ && BallTargetFor(shooter, arena, cablePos); // No car in sight: helps with the cable of a crane
-    if (lockedId < 0 && !remoteShot_ && shooter.aiWall >= 0) {
+    const bool atCarrier = lockedId < 0 && !remoteShot_ && !atCable && CarrierTargetFor(shooter, arena, IsBot(shooter) ? 0.94f : 0.985f, cablePos);
+    if (atCarrier) atCable = true;
+    else if (lockedId < 0 && !remoteShot_ && shooter.aiWall >= 0) {
         const CityBuilding& b = arena.GetBuildings()[static_cast<size_t>(shooter.aiWall)];
         const float h = std::min(b.height * 0.6f, 4.0f + 0.10f * Vector3Distance(origin, b.center));
         cablePos = { b.center.x + DmRngRange(rngState_, -0.3f, 0.3f) * b.halfW, b.center.y + h + DmRngRange(rngState_, -1.2f, 1.2f), b.center.z + DmRngRange(rngState_, -0.3f, 0.3f) * b.halfD };
@@ -724,8 +786,20 @@ void DeathmatchWorld::EmitSparks(Vector3 pos, int count, Color col) {
 void DeathmatchWorld::FireSecondary(DmCar& shooter, CityArena& arena, bool broadcast) {
     if (!shooter.alive || shooter.empTimer > 0.0f || shooter.secondaryCd > 0.0f) return;
     if (shooter.secondaryWeapon == DmWeaponKind::None || shooter.secondaryAmmo <= 0) return;
+    if (shooter.secondaryWeapon == DmWeaponKind::Switch && !remoteShot_ && PickSwap(shooter) < 0) { // Nobody to exchange with: it is kept
+        shooter.secondaryCd = 0.4f;
+        if (shooter.id == localPlayerIdx_ && !attractMode_) PushAnnouncer("SWITCH IMPOSSIBLE", "PERSONNE N'EST DISPONIBLE", DmWeaponTint(DmWeaponKind::Switch), 1.2f);
+        return;
+    }
+    if (!remoteShot_ && ((shooter.secondaryWeapon == DmWeaponKind::OrbitalStrike && !strike_.empty()) || (shooter.secondaryWeapon == DmWeaponKind::HotPotato && PickPotato(shooter) < 0))) { // Kept as well
+        shooter.secondaryCd = 0.4f;
+        const bool potato = shooter.secondaryWeapon == DmWeaponKind::HotPotato;
+        if (shooter.id == localPlayerIdx_ && !attractMode_) PushAnnouncer(potato ? "PATATE CHAUDE" : "FRAPPE IMPOSSIBLE", potato ? "PERSONNE A PORTEE" : "UNE FRAPPE EST EN COURS", DmWeaponTint(shooter.secondaryWeapon), 1.2f);
+        return;
+    }
 
     shooter.invulnTimer = 0.0f;
+    shooter.ghostTimer  = 0.0f;
     const DmWeaponKind wk = shooter.secondaryWeapon;
     const int round = std::max(0, (wk == DmWeaponKind::Rockets ? kDM.rocketAmmo : kDM.missileAmmo) - shooter.secondaryAmmo); // Which tube
     --shooter.secondaryAmmo;
@@ -745,15 +819,17 @@ void DeathmatchWorld::FireSecondary(DmCar& shooter, CityArena& arena, bool broad
     }
     if (remoteShot_) {
         Vector3 po{ remoteShot_->px, remoteShot_->py, remoteShot_->pz };
-        if (Vector3Distance(po, origin) < 25.0f) origin = po;
+        if (Vector3Distance(po, origin) < (wk == DmWeaponKind::BlackHole ? kDM.vortexMaxThrow + 25.0f : 25.0f)) origin = po;
         dir = SafeDir({ remoteShot_->dx, remoteShot_->dy, remoteShot_->dz }, dir);
     }
     int lockId = (shooter.missileLockProg >= 0.99f) ? shooter.missileLockId : -1;
+    if (wk == DmWeaponKind::HotPotato && !remoteShot_) lockId = PickPotato(shooter);
+    if (wk == DmWeaponKind::BlackHole && !remoteShot_) origin = VortexSpot(shooter, arena);
 
     if (broadcast && isMultiplayer_) {
         NetDmFirePacket fp{};
         fp.shooterId    = static_cast<uint8_t>(shooter.id);
-        fp.weaponKind   = static_cast<uint8_t>(wk);
+        fp.weaponKind   = FireCode(wk);
         fp.lockedTarget = (lockId >= 0) ? static_cast<uint8_t>(lockId) : 255;
         fp.px = origin.x; fp.py = origin.y; fp.pz = origin.z;
         fp.dx = dir.x;    fp.dy = dir.y;    fp.dz = dir.z;
@@ -772,7 +848,7 @@ void DeathmatchWorld::FireSecondary(DmCar& shooter, CityArena& arena, bool broad
             p.ownerId = shooter.id;
             p.pos     = origin;
             p.vel     = Vector3Scale(dir, homing ? kDM.missileSpeed : kDM.rocketSpeed);
-            p.life    = homing ? 6.0f : 4.0f;
+            p.life    = homing ? kDM.missileLife : 4.0f;
             p.targetCarId = homing ? lockId : -1;
             LaunchFx(shooter, p, round);
             projectiles_.push_back(p);
@@ -806,6 +882,33 @@ void DeathmatchWorld::FireSecondary(DmCar& shooter, CityArena& arena, bool broad
             shooter.secondaryCd   = 0.5f;
             if (audible) audioEvents_.nitroRamStart = true;
             break;
+        case DmWeaponKind::Switch: // The host draws the other car
+            shooter.secondaryCd = 0.5f;
+            shooter.swapArm     = IsAuthority();
+            break;
+        case DmWeaponKind::OrbitalStrike: // The host draws the circles, and sends them
+            shooter.secondaryCd = 0.8f;
+            if (IsAuthority() && strike_.empty()) StartStrike(shooter.id, arena);
+            break;
+        case DmWeaponKind::HotPotato:
+            shooter.secondaryCd = 0.5f;
+            if (IsAuthority()) {
+                int to = lockId;
+                if (remoteShot_ && (to < 0 || to == shooter.id || !cars_[static_cast<size_t>(to)].alive || cars_[static_cast<size_t>(to)].potatoTimer > 0.0f || Vector3Distance(cars_[static_cast<size_t>(to)].pos, shooter.pos) > kDM.potatoRange * 1.3f)) to = PickPotato(shooter);
+                if (to < 0) { shooter.secondaryAmmo = 1; break; } // Nobody left: kept
+                GivePotato(cars_[static_cast<size_t>(to)], shooter.id, -1, kDM.potatoSec);
+                TellPotato(cars_[static_cast<size_t>(to)], shooter.id, -1, kDM.potatoSec);
+            }
+            break;
+        case DmWeaponKind::BlackHole:
+            shooter.secondaryCd = 0.5f;
+            if (IsAuthority()) OpenVortex(shooter.id, origin);
+            if (audible) audioEvents_.hookFire = true;
+            break;
+        case DmWeaponKind::Ghost:
+            shooter.secondaryCd = 0.5f;
+            StartGhost(shooter);
+            break;
         case DmWeaponKind::SuperOrbital:
             shooter.superSalvoLeft  = kDM.superSalvoCount;
             shooter.superSalvoTimer = 0.0f;
@@ -816,6 +919,15 @@ void DeathmatchWorld::FireSecondary(DmCar& shooter, CityArena& arena, bool broad
             break;
     }
     if (shooter.secondaryAmmo <= 0) shooter.secondaryWeapon = DmWeaponKind::None;
+}
+
+// Seconds before the missile reaches this car, from the speed at which they get closer: a car running away has more time
+float DeathmatchWorld::MissileEta(const DmProjectile& pr, const DmCar& car) {
+    const Vector3 to = Vector3Subtract({ car.pos.x, car.pos.y + 1.0f, car.pos.z }, pr.pos);
+    const float   d  = Vector3Length(to);
+    if (d < 0.1f) return 0.0f;
+    const float closing = Vector3DotProduct(Vector3Subtract(pr.vel, car.vel), Vector3Scale(to, 1.0f / d));
+    return std::max(0.0f, d - 2.6f) / std::max(12.0f, closing);
 }
 
 void DeathmatchWorld::DeployFlares(DmCar& shooter, bool broadcast) {
@@ -840,10 +952,26 @@ void DeathmatchWorld::DeployFlares(DmCar& shooter, bool broadcast) {
         flares_.push_back(fl);
     }
 
-    // Immediately break lock on all incoming homing missiles within 45 m!
+    // Every missile on its way is lured. The one about to hit goes back to the car that fired it, whose new owner gets the kill.
+    // Online, the machine of the player who pressed decides (flag of the packet): the others only allow for the delay
+    const bool  told   = remoteShot_ != nullptr;
+    const float window = !told ? kDM.flaresReturnSec : ((remoteShot_->flags & 1) ? kDM.flaresReturnSec + 0.7f : 0.0f);
+    bool returned = false;
     for (auto& pr : projectiles_) {
         if (!pr.active || pr.kind != DmWeaponKind::HomingMissiles) continue;
-        if (pr.targetCarId == shooter.id && Vector3Distance(pr.pos, shooter.pos) <= kDM.flaresBreakRadius) {
+        if (pr.targetCarId != shooter.id || Vector3Distance(pr.pos, shooter.pos) > kDM.flaresBreakRadius) continue;
+        const int from = pr.ownerId;
+        if (MissileEta(pr, shooter) <= window && from >= 0 && from < static_cast<int>(cars_.size()) && from != shooter.id && cars_[static_cast<size_t>(from)].alive) {
+            const Vector3 to = cars_[static_cast<size_t>(from)].pos;
+            pr.ownerId     = shooter.id;
+            pr.targetCarId = from;
+            pr.life        = kDM.missileLife;
+            pr.vel         = Vector3Scale(SafeDir({ to.x - pr.pos.x, to.y + 1.0f - pr.pos.y, to.z - pr.pos.z }, Vector3Negate(pr.vel)), kDM.missileSpeed);
+            returned = true;
+            AddExplosionFx(pr.pos, 3.0f, Color{ 120, 255, 190, 255 }, 3);
+            if (shooter.id == localPlayerIdx_)  PushAnnouncer("RETOUR A L'ENVOYEUR !", cars_[static_cast<size_t>(from)].driverName, Color{ 90, 255, 160, 255 }, 1.4f);
+            else if (from == localPlayerIdx_)   PushAnnouncer("MISSILE RENVOYE !", "par " + shooter.driverName, Color{ 255, 84, 66, 255 }, 1.4f);
+        } else {
             pr.targetCarId  = -1;
             pr.decoyFlareId = firstFlareId;
         }
@@ -853,6 +981,7 @@ void DeathmatchWorld::DeployFlares(DmCar& shooter, bool broadcast) {
         NetDmFirePacket fp{};
         fp.shooterId  = static_cast<uint8_t>(shooter.id);
         fp.weaponKind = 7; // Flares
+        fp.flags      = returned ? 1 : 0;
         fp.px = shooter.pos.x; fp.py = shooter.pos.y; fp.pz = shooter.pos.z;
         outgoingFires_.push_back(fp);
     }
@@ -1016,6 +1145,9 @@ void DeathmatchWorld::ExplodeCar(DmCar& victim, int killerId, DmWeaponKind weapo
     (void)arena;
     if (!victim.alive) return;
     if (killerId >= static_cast<int>(cars_.size())) killerId = -1;
+    // Whoever has just sent this car there with a Switch gets the kill, whatever the cause
+    const bool bySwitch = victim.swapTimer > 0.0f && victim.swapBy >= 0 && victim.swapBy < static_cast<int>(cars_.size()) && victim.swapBy != killerId && victim.swapBy != victim.id;
+    if (bySwitch) { killerId = victim.swapBy; isEnvCollapse = isChainProp = isRam = false; }
     const bool isSuicide = (killerId == victim.id);
     const bool isBounty  = victim.mostWanted && !isSuicide && killerId >= 0;
     int  pts = 0, assistId = -1, multi = 0;
@@ -1068,7 +1200,8 @@ void DeathmatchWorld::ExplodeCar(DmCar& victim, int killerId, DmWeaponKind weapo
     }
     if (!isSuicide) victim.lastKillerId = killerId;
 
-    const uint8_t code = (envCode_ != 0 && killerId >= 0) ? envCode_
+    const uint8_t code = bySwitch ? kWeaponSwitch
+                       : (envCode_ != 0 && killerId >= 0) ? envCode_
                        : isEnvCollapse ? kWeaponEnvCollapse
                        : isChainProp   ? kWeaponChainProp
                        : isRam         ? kWeaponRam
@@ -1082,7 +1215,9 @@ void DeathmatchWorld::ExplodeCar(DmCar& victim, int killerId, DmWeaponKind weapo
     ev.weaponId = code;
     ev.flags    = static_cast<uint8_t>((isBounty ? 1 : 0) | (revenge ? 2 : 0) | (isSuicide ? 4 : 0));
     ev.points   = static_cast<int16_t>(pts);
-    ev.targetId = multi;
+    ev.targetId = std::min(multi, 255);
+    if (victim.secondaryWeapon != DmWeaponKind::None && victim.secondaryAmmo > 0) // Weapon and rounds left
+        ev.targetId |= (static_cast<int>(victim.secondaryWeapon) << 8) | (std::clamp(victim.secondaryAmmo, 1, 255) << 16);
     ev.px = victim.pos.x; ev.py = victim.pos.y; ev.pz = victim.pos.z;
     PresentCarExplosion(ev);
     if (isMultiplayer_) outgoingEvents_.push_back(ev);
@@ -1109,6 +1244,7 @@ void DeathmatchWorld::PresentCarExplosion(const NetDmEventPacket& ev) {
     victim.nitroRamTimer  = 0.0f;
     victim.empTimer       = 0.0f;
     victim.superSalvoLeft = 0;
+    victim.potatoTimer = victim.ghostTimer = 0.0f;
     victim.missileWarning = false;
     victim.vel.y      = 9.0f; // Launch the wreck
     victim.airborne   = true;
@@ -1116,7 +1252,12 @@ void DeathmatchWorld::PresentCarExplosion(const NetDmEventPacket& ev) {
 
     const Vector3 at{ ev.px, ev.py, ev.pz };
     wreckOrbs_.push_back({ { at.x, victim.groundY + 0.9f, at.z }, kDM.wreckOrbLife, true });
-    AddExplosionFx(at, 14.0f, Color{ 255, 118, 32, 255 }, 16);
+    if (const int left = (ev.targetId >> 8) & 0xFF; left != 0 && left < kDmWeaponKindCount) { // Its weapon is left on the road
+        wreckOrbs_.push_back({ { at.x, victim.groundY + 0.9f, at.z }, kDM.wreckOrbLife, true, static_cast<DmWeaponKind>(left), std::max(1, (ev.targetId >> 16) & 0xFF) });
+    }
+    victim.secondaryAmmo = 0;
+    AddExplosionFx(at, 14.0f, Color{ 255, 118, 32, 255 }, 0);
+    ThrowCarBits(victim, at);
     AddShakeFrom(at, 0.95f);
     audioEvents_.explosion = true;
 
@@ -1128,11 +1269,12 @@ void DeathmatchWorld::PresentCarExplosion(const NetDmEventPacket& ev) {
     if (killfeed_.size() > 4) killfeed_.pop_back();
 
     ReleasePeds(victim.id, 0, { 0.0f, 9.0f, 0.0f }); // The skewer is lost
+    victim.slamBy = -1;
     victim.nitroOn = false;
     if (killerId >= 0 && !IsAuthority()) cars_[static_cast<size_t>(killerId)].nitro = std::min(1.0f, cars_[static_cast<size_t>(killerId)].nitro + kDM.nitroKill);
 
     if (killerId == localPlayerIdx_ && !suicide && !attractMode_) {
-        const int multi = ev.targetId;
+        const int multi = ev.targetId & 0xFF;
         audioEvents_.killConfirm = true;
         postFx_.hitstopTimer     = kDM.hitstopKillSec;
         const std::string pts = "+" + std::to_string(static_cast<int>(ev.points)) + " PTS";
@@ -1144,6 +1286,8 @@ void DeathmatchWorld::PresentCarExplosion(const NetDmEventPacket& ev) {
         else if (ev.weaponId == kWeaponChainProp)    PushAnnouncer("REACTION EN CHAINE !",   pts, Color{ 255, 108, 36, 255 });
         else if (ev.weaponId == kWeaponBall)         PushAnnouncer("BOULE DE DEMOLITION !", pts, Color{ 255, 186, 42, 255 });
         else if (ev.weaponId == kWeaponTanker)       PushAnnouncer("CITERNE FOLLE !",       pts, Color{ 255, 108, 36, 255 });
+        else if (ev.weaponId == kWeaponSwitch)       PushAnnouncer("SWITCH MORTEL !",       pts, DmWeaponTint(DmWeaponKind::Switch));
+        else if (ev.weaponId == kWeaponSlam)         PushAnnouncer("PLAQUAGE MORTEL !",     pts, Color{ 255, 120, 60, 255 });
         else if (ev.weaponId == kWeaponRam)          PushAnnouncer("BELIER MORTEL !",        pts, Color{ 56, 232, 255, 255 });
         else if (revenge)                            PushAnnouncer("VENGEANCE !",            pts, Color{ 196, 86, 255, 255 });
         else                                         PushAnnouncer("ELIMINATION", pts + "  " + victim.driverName, Color{ 235, 242, 255, 255 }, 1.6f);
@@ -1171,7 +1315,12 @@ void DeathmatchWorld::ApplySplashDamage(Vector3 center, float radius, float carD
             const float d = b.DistanceTo(center.x, center.z);
             if (d > radius) continue;
             HitFacade(arena, static_cast<int>(i), { center.x, center.y + 1.5f, center.z }, 0.20f * radius, 2);
-            DamageBuilding(arena, static_cast<int>(i), bldgDmg * (1.0f - 0.35f * (d / radius)), ownerId);
+            // Over, away from the blast; away from the shooter for its rounds, so that the fall can be aimed
+            Vector3 from = center;
+            if (!isChainProp && (weapon == DmWeaponKind::Rockets || weapon == DmWeaponKind::HomingMissiles || weapon == DmWeaponKind::SuperOrbital) &&
+                ownerId >= 0 && ownerId < static_cast<int>(cars_.size())) from = cars_[static_cast<size_t>(ownerId)].pos;
+            const Vector3 to = SafeDir({ b.center.x - from.x, 0.0f, b.center.z - from.z }, { 0, 0, 1 });
+            DamageBuilding(arena, static_cast<int>(i), bldgDmg * (1.0f - 0.35f * (d / radius)), ownerId, { to.x, to.z });
         }
     }
     if (!IsAuthority()) return;
@@ -1201,7 +1350,7 @@ void DeathmatchWorld::ApplySplashDamage(Vector3 center, float radius, float carD
     }
 
     for (auto& u : traffic_) {
-        if (u.alive && Vector3Distance(center, u.pos) <= radius) DamageTraffic(u, u.isTanker ? 0.6f * bldgDmg : u.maxHp, ownerId, arena);
+        if (u.alive && Vector3Distance(center, u.pos) <= radius) DamageTraffic(u, u.isTanker ? 0.6f * bldgDmg : (u.convoy == 2 ? 1.1f * bldgDmg : u.maxHp), ownerId, arena);
     }
     for (size_t i = 0; i < balls_.size(); ++i) {
         const DmWreckingBall& b = balls_[i];
@@ -1292,6 +1441,9 @@ void DeathmatchWorld::TickCombatTimers(DmCar& car, CityArena& arena, bool firing
     car.flaresCooldown  = std::max(0.0f, car.flaresCooldown - dt);
     car.resetCooldown   = std::max(0.0f, car.resetCooldown - dt);
     car.hitCooldown     = std::max(0.0f, car.hitCooldown - dt);
+    if ((car.swapTimer = std::max(0.0f, car.swapTimer - dt)) <= 0.0f) car.swapBy = -1;
+    if ((car.slamTimer = std::max(0.0f, car.slamTimer - dt)) <= 0.0f) car.slamBy = -1;
+    car.slamRest        = std::max(0.0f, car.slamRest - dt);
     car.invulnTimer     = std::max(0.0f, car.invulnTimer - dt);
     car.empTimer        = std::max(0.0f, car.empTimer - dt);
     car.nitroRamTimer   = std::max(0.0f, car.nitroRamTimer - dt);
@@ -1503,7 +1655,8 @@ void DeathmatchWorld::UpdateCarPhysics(DmCar& car, const ControlInput& input, Ci
                 HitFacade(arena, s.hitBuildingIdx, { car.pos.x - n.x * 2.2f, car.pos.y + 0.9f, car.pos.z - n.z * 2.2f }, 1.3f, 4);
                 DamageBuilding(arena, s.hitBuildingIdx, (into - kDM.facadeCarMinSpeed) * kDM.facadeCarDmg + 10.0f, car.id);
             }
-            if (car.hitCooldown <= 0.0f) {
+            if (!ram && car.slamBy >= 0 && into > kDM.slamMinSpeed) SlamIntoWall(car, into, n, arena);
+            if (car.alive && car.hitCooldown <= 0.0f) {
                 if (ram && s.hitBuildingIdx >= 0 && into > 6.0f) {
                     car.hitCooldown = 0.5f; // The ram damages the building and never its user
                     HitFacade(arena, s.hitBuildingIdx, { car.pos.x - n.x * 2.2f, car.pos.y + 1.0f, car.pos.z - n.z * 2.2f }, 2.0f, 6);
@@ -1586,6 +1739,7 @@ void DeathmatchWorld::UpdateCarPhysics(DmCar& car, const ControlInput& input, Ci
     CollideWithProps(car, arena, dt);
     if (!car.alive) return;
     UpdateNearMiss(car, arena, dt);
+    UpdateDrift(car, dt);
     if (absV > 4.0f) arena.KnockLightProps(car.pos, 2.4f, car.vel);
 
     // Body attitude
@@ -1651,7 +1805,7 @@ void DeathmatchWorld::SetPlayerView(Vector3 eye, Vector3 target, float fovyDeg, 
 bool DeathmatchWorld::IsLockable(const DmCar& shooter, const CityArena& arena, int targetId) const {
     if (targetId < 0 || targetId >= static_cast<int>(cars_.size())) return false;
     const DmCar& t = cars_[static_cast<size_t>(targetId)];
-    if (!t.alive || t.id == shooter.id) return false;
+    if (!t.alive || t.id == shooter.id || t.ghostTimer > 0.0f) return false;
     const Vector3 eye{ shooter.pos.x, shooter.pos.y + 1.4f, shooter.pos.z }, tp{ t.pos.x, t.pos.y + 1.0f, t.pos.z };
     const Vector3 to = Vector3Subtract(tp, eye), fwd = shooter.GetForward();
     if (Vector3Length(to) > kDM.missileLockRange) return false;
@@ -1686,6 +1840,32 @@ void DeathmatchWorld::CollideWithProps(DmCar& car, CityArena& arena, float dt) {
     }
 }
 
+void DeathmatchWorld::MarkSlam(DmCar& vic, const DmCar& by) {
+    if (vic.slamRest > 0.0f || vic.invulnTimer > 0.0f || vic.nitroRamTimer > 0.0f) return;
+    vic.slamBy    = by.id;
+    vic.slamTimer = kDM.slamWindowSec;
+}
+
+// Pushed into a wall by another car: real damage, credited to the pusher. Once for each push
+void DeathmatchWorld::SlamIntoWall(DmCar& vic, float into, Vector3 n, CityArena& arena) {
+    const int by = vic.slamBy;
+    vic.slamBy = -1;
+    vic.slamTimer = 0.0f;
+    vic.slamRest  = 1.6f;
+    if (!IsAuthority() || by < 0 || by >= static_cast<int>(cars_.size()) || by == vic.id || vic.invulnTimer > 0.0f || vic.bulldozeTimer > 0.0f) return;
+    vic.hitCooldown = std::max(vic.hitCooldown, 0.45f);
+    const float dmg = std::min(kDM.slamMaxDmg, kDM.slamBaseDmg + (into - kDM.slamMinSpeed) * kDM.slamDmgPerMs);
+    EmitSparks({ vic.pos.x - n.x * 1.9f, vic.pos.y + 0.7f, vic.pos.z - n.z * 1.9f }, 26, Color{ 255, 190, 84, 255 });
+    AddShakeFrom(vic.pos, 0.55f);
+    if (Vector3Distance(GetPlayer().pos, vic.pos) < 90.0f) audioEvents_.slam = true;
+    const uint8_t before = envCode_;
+    envCode_ = kWeaponSlam;
+    ApplyDamageToCar(vic, dmg, by, DmWeaponKind::None, arena, n, false, false, true);
+    envCode_ = before;
+    vic.netHitWeapon = kWeaponSlam;
+    if (by == localPlayerIdx_ && vic.alive && !attractMode_) PushAnnouncer("PLAQUAGE !", "-" + std::to_string(static_cast<int>(dmg)) + " PV", Color{ 255, 150, 72, 255 }, 1.1f);
+}
+
 void DeathmatchWorld::UpdateCarCollisions(CityArena& arena) {
     const float rMin = 3.8f;
     for (size_t i = 0; i < cars_.size(); ++i) {
@@ -1696,6 +1876,7 @@ void DeathmatchWorld::UpdateCarCollisions(CityArena& arena) {
 
             const float dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z;
             const float d = std::hypot(dx, dz);
+            if (d < kDM.potatoTouch && IsAuthority()) PassPotato(a, b);
             if (d < 0.001f || d >= rMin) continue;
             if (a.flipTimer > 0.0f || b.flipTimer > 0.0f) continue; // Above the others
             const bool bladeA = CanBlade(a, b);
@@ -1716,6 +1897,20 @@ void DeathmatchWorld::UpdateCarCollisions(CityArena& arena) {
 
             const float closing = (a.vel.x - b.vel.x) * n.x + (a.vel.z - b.vel.z) * n.z;
             if (closing <= 0.0f || !IsAuthority()) continue;
+            if (closing > kDM.slamPushSpeed || a.slamBy == b.id || b.slamBy == a.id) {
+                const float aPush = a.vel.x * n.x + a.vel.z * n.z, bPush = -(b.vel.x * n.x + b.vel.z * n.z);
+                DmCar& by  = aPush >= bPush ? a : b;
+                DmCar& vic = aPush >= bPush ? b : a;
+                MarkSlam(vic, by);
+                // Already against the wall: crushed on the spot
+                const Vector3 to = aPush >= bPush ? n : Vector3{ -n.x, 0.0f, -n.z };
+                if (vic.slamBy >= 0 && vic.wallTimer > 0.0f && vic.hitCooldown <= 0.0f && closing > 14.0f) {
+                    const CityArenaSample w = arena.SampleGroundAndWalls({ vic.pos.x + to.x * 0.8f, vic.pos.y, vic.pos.z + to.z * 0.8f }, kDM.carRadius, vic.pos.y);
+                    const Vector3 wn = SafeDir({ w.wallPush.x, 0.0f, w.wallPush.z }, { -to.x, 0.0f, -to.z });
+                    const float square = -(wn.x * to.x + wn.z * to.z);
+                    if (w.hitWall && square > 0.4f) { SlamIntoWall(vic, closing * square, wn, arena); if (!vic.alive) continue; vic.hitCooldown = 0.0f; }
+                }
+            }
 
             const bool aRam = (a.nitroRamTimer > 0.0f), bRam = (b.nitroRamTimer > 0.0f);
             if (aRam != bRam) {
@@ -1819,19 +2014,20 @@ void DeathmatchWorld::UpdateProjectilesAndMines(CityArena& arena, float dt) {
                 DmCar& tc = cars_[static_cast<size_t>(pr.targetCarId)];
                 const Vector3 tp{ tc.pos.x, tc.pos.y + 1.0f, tc.pos.z };
                 float hd = 0.0f; int hb = -1;
-                if (!tc.alive || arena.RaycastLOS(pr.pos, tp, hd, hb)) {
-                    pr.targetCarId = -1; // Tunnel ceiling, building or death broke the lock
+                const Vector3 to = Vector3Subtract(tp, pr.pos);
+                if (!tc.alive || Vector3DotProduct(to, pr.vel) < -0.2f * kDM.missileSpeed * Vector3Length(to) || arena.RaycastLOS(pr.pos, tp, hd, hb)) {
+                    pr.targetCarId = -1; // Tunnel ceiling, building or death broke the lock, or the car dodged: it never comes back
                 } else {
                     targetPos = tp;
                     hasTgt = true;
-                    const float eta = Vector3Distance(pr.pos, tp) / kDM.missileSpeed;
+                    const float eta = MissileEta(pr, tc);
                     tc.missileEta     = tc.missileWarning ? std::min(tc.missileEta, eta) : eta;
                     tc.missileWarning = true;
                 }
             }
             if (!pr.active) continue;
             if (hasTgt) {
-                // Constant-rate turn (2.8 rad/s)
+                // Constant-rate turn
                 const Vector3 cur = SafeDir(pr.vel, { 0, 0, 1 });
                 const Vector3 des = SafeDir(Vector3Subtract(targetPos, pr.pos), cur);
                 const float ang = std::acos(std::clamp(Vector3DotProduct(cur, des), -1.0f, 1.0f));
@@ -1868,7 +2064,7 @@ void DeathmatchWorld::UpdateProjectilesAndMines(CityArena& arena, float dt) {
                 }
             }
             for (size_t ti = 0; ti < traffic_.size() && !exploded; ++ti) {
-                if (traffic_[ti].alive && Vector3Distance(nextPos, { traffic_[ti].pos.x, traffic_[ti].pos.y + 0.8f, traffic_[ti].pos.z }) <= (traffic_[ti].isTanker ? 3.6f : 2.4f)) exploded = true;
+                if (traffic_[ti].alive && Vector3Distance(nextPos, { traffic_[ti].pos.x, traffic_[ti].pos.y + 0.8f, traffic_[ti].pos.z }) <= (traffic_[ti].isTanker || traffic_[ti].convoy == 2 ? 3.6f : 2.4f)) exploded = true;
             }
             for (size_t bi = 0; bi < balls_.size() && !exploded; ++bi) {
                 if (balls_[bi].state == DmWreckingBall::State::Hanging && Vector3Distance(nextPos, balls_[bi].pos) <= kDM.craneBallRadius + 1.0f) exploded = true;
@@ -1891,7 +2087,8 @@ void DeathmatchWorld::UpdateProjectilesAndMines(CityArena& arena, float dt) {
         audioEvents_.explosion = true;
         if (hitBldg >= 0) {
             HitFacade(arena, hitBldg, shot.pos, sup ? 1.6f : (hom ? 2.1f : 2.6f), 6);
-            DamageBuilding(arena, hitBldg, bldgDmg, shot.ownerId);
+            const Vector3 over = SafeDir({ shot.vel.x, 0.0f, shot.vel.z }, { 0, 0, 1 });
+            DamageBuilding(arena, hitBldg, bldgDmg, shot.ownerId, { over.x, over.z });
         }
         if (directCar >= 0 && IsAuthority()) {
             DmCar& c = cars_[static_cast<size_t>(directCar)];
@@ -1962,10 +2159,11 @@ void DeathmatchWorld::UpdateBuildingsAndProps(CityArena& arena, float dt) {
 void DeathmatchWorld::UpdateTrafficAndDrones(CityArena& arena, float dt) {
     const auto& nodes = arena.GetNavNodes();
     if (nodes.empty()) return;
+    UpdateConvoy(arena, dt);
 
     for (auto& u : traffic_) {
         if (u.isTanker) UpdateTanker(u, arena, dt);
-        if (u.isTanker && !u.alive) continue;
+        if ((u.isTanker || u.convoy) && !u.alive) continue;
         if (!IsAuthority()) {
             // Clients only smooth the positions received from the host
             if (!u.alive || !u.netHasTarget) continue;
@@ -1982,6 +2180,7 @@ void DeathmatchWorld::UpdateTrafficAndDrones(CityArena& arena, float dt) {
             continue;
         }
 
+        if (!u.convoy) {
         Vector3 target = nodes[static_cast<size_t>(u.nextNode)].pos;
         if (u.isDrone) target.y += kDM.droneHeightY;
         const Vector3 to = Vector3Subtract(target, u.pos);
@@ -1996,20 +2195,28 @@ void DeathmatchWorld::UpdateTrafficAndDrones(CityArena& arena, float dt) {
             u.pos.z += (to.z / d) * u.speed * dt;
             u.pos.y = arena.TerrainY(u.pos.x, u.pos.z) + (u.isDrone ? kDM.droneHeightY + std::sin(matchTime_ * 3.0f + static_cast<float>(u.id)) * 0.35f : 0.0f);
         }
+        }
         if (u.isDrone) continue;
 
         // Civilian cars are crushed at speed, and simply block a slow car
         for (auto& c : cars_) {
             if (!c.alive || std::fabs(c.pos.y - u.pos.y) > 2.6f) continue;
             const float dx = c.pos.x - u.pos.x, dz = c.pos.z - u.pos.z;
-            const float dist = std::hypot(dx, dz), reach = u.isTanker ? 4.6f : 3.6f;
+            const float dist = std::hypot(dx, dz), reach = u.isTanker ? 4.6f : (u.convoy == 2 ? 4.4f : 3.6f);
             if (dist > reach || dist < 0.001f) continue;
-            if (u.isTanker && std::fabs(c.forwardSpeed) >= kDM.civilCrushMinSpeed && c.hitCooldown <= 0.0f) {
-                c.hitCooldown = 0.5f;
-                DamageTraffic(u, 0.5f * u.maxHp, c.id, arena);
+            const bool truck = u.convoy == 2;
+            if (truck && (std::fabs(c.forwardSpeed) >= 20.0f || c.nitroRamTimer > 0.0f) && c.hitCooldown <= 0.0f) {
+                c.hitCooldown = 0.6f;
+                EmitSparks({ 0.5f * (c.pos.x + u.pos.x), u.pos.y + 1.0f, 0.5f * (c.pos.z + u.pos.z) }, 16, Color{ 255, 214, 120, 255 });
+                DamageTraffic(u, kDM.convoyCrashDmg * (c.nitroRamTimer > 0.0f ? 3.0f : 1.0f), c.id, arena);
                 if (!u.alive) break;
             }
-            if (!u.isTanker && (std::fabs(c.forwardSpeed) >= kDM.civilCrushMinSpeed || c.nitroRamTimer > 0.0f)) {
+            if (u.isTanker && std::fabs(c.forwardSpeed) >= kDM.civilCrushMinSpeed && c.hitCooldown <= 0.0f) {
+                c.hitCooldown = 0.5f;
+                DamageTraffic(u, 0.5f * kDM.tankerHp, c.id, arena);
+                if (!u.alive) break;
+            }
+            if (!u.isTanker && !truck && (std::fabs(c.forwardSpeed) >= kDM.civilCrushMinSpeed || c.nitroRamTimer > 0.0f)) {
                 DestroyTrafficUnit(u, c.id);
                 break;
             }
@@ -2023,10 +2230,10 @@ void DeathmatchWorld::UpdateTrafficAndDrones(CityArena& arena, float dt) {
 }
 
 // Host side: apply a pickup, then tell the clients (weapon, ammo and resulting HP travel in the event)
-void DeathmatchWorld::GivePickup(DmCar& car, int pickupId, DmWeaponKind weapon, float heal, Vector3 at) {
+void DeathmatchWorld::GivePickup(DmCar& car, int pickupId, DmWeaponKind weapon, float heal, Vector3 at, int ammo, DmWeaponKind next) {
     if (weapon != DmWeaponKind::None) {
         car.secondaryWeapon = weapon;
-        car.secondaryAmmo   = WeaponAmmo(weapon);
+        car.secondaryAmmo   = ammo > 0 ? ammo : WeaponAmmo(weapon);
         car.secondaryCd     = std::max(car.secondaryCd, 0.25f);
         car.missileLockId   = -1;
         car.missileLockProg = 0.0f;
@@ -2036,6 +2243,7 @@ void DeathmatchWorld::GivePickup(DmCar& car, int pickupId, DmWeaponKind weapon, 
     NetDmEventPacket ev{};
     ev.kind     = static_cast<uint8_t>(DmNetEventKind::PickupTaken);
     ev.actorId  = static_cast<uint8_t>(car.id);
+    ev.victimId = static_cast<uint8_t>(next); // What the pad will offer next
     ev.targetId = pickupId;
     ev.weaponId = static_cast<uint8_t>(car.secondaryWeapon);
     ev.flags    = static_cast<uint8_t>(car.secondaryAmmo);
@@ -2049,11 +2257,18 @@ void DeathmatchWorld::PresentPickup(DmCar& car, int pickupId, float healed) {
     if (pickupId == kPickupOrbital) orbitalActive_ = false;
     if (!car.isPlayer || attractMode_) return;
     audioEvents_.pickup = true;
-    const bool repair = pickupId != kPickupOrbital && pickupId >= kDM.weaponPadCount;
+    const bool repair = pickupId != kPickupOrbital && pickupId != kPickupWeaponDrop && pickupId >= kDM.weaponPadCount;
     pickupToast_ = { repair ? DmWeaponKind::None : car.secondaryWeapon, car.secondaryAmmo, healed, pickupId == kPickupWreckOrb, kDM.pickupToastSec };
     if (pickupId == kPickupOrbital) {
-        PushAnnouncer("SUPER-ARME OBTENUE !", "SALVE ORBITALE  +80 PV", Color{ 255, 214, 52, 255 });
+        PushAnnouncer("SUPER-ARME OBTENUE !", std::string(DmWeaponLabel(orbitalWeapon_)) + "  +80 PV", Color{ 255, 214, 52, 255 });
     }
+}
+
+bool DeathmatchWorld::WantsDrop(const DmCar& car, const DmWreckOrb& orb) const {
+    if (orb.weapon == DmWeaponKind::None) return true;
+    if (car.secondaryWeapon == DmWeaponKind::None || car.secondaryAmmo <= 0) return car.superSalvoLeft <= 0;
+    if (IsSuperWeapon(car.secondaryWeapon)) return false;
+    return IsSuperWeapon(orb.weapon) || (orb.weapon == car.secondaryWeapon && orb.ammo > car.secondaryAmmo);
 }
 
 void DeathmatchWorld::UpdatePadsAndOrbs(CityArena& arena, float dt) {
@@ -2069,10 +2284,12 @@ void DeathmatchWorld::UpdatePadsAndOrbs(CityArena& arena, float dt) {
             if (pd.kind == CityPadKind::Repair && c.hp >= c.maxHp && c.visDmgEngine < 0.05f && c.visDmgRear < 0.05f &&
                 c.visDmgFront < 0.05f && c.gatlingHeat < 5.0f) continue;
             // A super weapon is never replaced by accident
-            if (pd.kind == CityPadKind::Weapon && c.secondaryWeapon == DmWeaponKind::SuperOrbital) continue;
+            if (pd.kind == CityPadKind::Weapon && IsSuperWeapon(c.secondaryWeapon)) continue;
             pd.cooldown = pd.maxCd;
             if (pd.kind == CityPadKind::Weapon) {
-                GivePickup(c, pd.id, RollWeightedWeapon(), 0.0f, pd.pos);
+                const DmWeaponKind taken = pd.weapon;
+                pd.weapon = RollWeightedWeapon(rngState_); // Known right away: shown as soon as the pad is ready again
+                GivePickup(c, pd.id, taken, 0.0f, pd.pos, 0, pd.weapon);
             } else {
                 RepairBodywork(c);
                 c.gatlingHeat = 0.0f;
@@ -2090,6 +2307,12 @@ void DeathmatchWorld::UpdatePadsAndOrbs(CityArena& arena, float dt) {
         if (!IsAuthority() || orb.life > kDM.wreckOrbLife - 0.6f) continue;
         for (auto& c : cars_) {
             if (!touches(c, orb.pos, 3.6f)) continue;
+            if (orb.weapon != DmWeaponKind::None) { // Never swaps a loaded weapon by accident, except for the super weapon
+                if (!WantsDrop(c, orb)) continue;
+                orb.active = false;
+                GivePickup(c, kPickupWeaponDrop, orb.weapon, 0.0f, orb.pos, orb.ammo);
+                break;
+            }
             orb.active = false;
             GivePickup(c, kPickupWreckOrb, DmWeaponKind::None, kDM.wreckOrbHeal, orb.pos);
             break;
@@ -2101,23 +2324,9 @@ void DeathmatchWorld::UpdatePadsAndOrbs(CityArena& arena, float dt) {
     if (orbitalActive_ && IsAuthority()) {
         for (auto& c : cars_) {
             if (!touches(c, orbitalPos_, 5.2f)) continue;
-            GivePickup(c, kPickupOrbital, DmWeaponKind::SuperOrbital, kDM.repairHeal, orbitalPos_);
+            GivePickup(c, kPickupOrbital, orbitalWeapon_, kDM.repairHeal, orbitalPos_);
             break;
         }
-    }
-}
-
-void DeathmatchWorld::StartCityEvent(bool orbital, Vector3 at) {
-    if (!orbital) {
-        blackoutTimer_ = kDM.blackoutDuration;
-        audioEvents_.blackoutStart = true;
-        if (!attractMode_) PushAnnouncer("BLACKOUT NEON !", "PHARES ET FEUX UNIQUEMENT", Color{ 165, 92, 255, 255 }, 3.0f);
-    } else {
-        orbitalPos_    = at;
-        orbitalActive_ = true;
-        audioEvents_.orbitalDrop = true;
-        const char* name = (std::fabs(at.x) < 1.0f) ? "PLACE CENTRALE" : (at.x < 0.0f ? "PLACE NORD-OUEST" : "PLACE SUD-EST");
-        if (!attractMode_) PushAnnouncer("LARGAGE ORBITAL !", name, Color{ 255, 214, 52, 255 }, 3.2f);
     }
 }
 
@@ -2159,21 +2368,33 @@ void DeathmatchWorld::ResolveOvertimeKill(int killerId, int victimId) {
 
 void DeathmatchWorld::UpdateCityEventsAndOvertime(CityArena& arena, float dt) {
     blackoutTimer_ = std::max(0.0f, blackoutTimer_ - dt);
+    if (overdriveTimer_ > 0.0f) {
+        overdriveTimer_ = std::max(0.0f, overdriveTimer_ - dt);
+        for (auto& c : cars_) if (c.alive) c.nitro = 1.0f;
+    }
+    UpdateQuake(arena, dt);
 
     if (IsAuthority()) {
         eventTimer_ -= dt;
         if (eventTimer_ <= 0.0f) {
             eventTimer_ = kDM.cityEventInterval;
-            const Vector3 at = arena.GetPlazaCenter(static_cast<int>(DmRng(rngState_) % 3u));
-            StartCityEvent(nextEventOrbital_, at);
-            if (isMultiplayer_) {
-                NetDmEventPacket ev{};
-                ev.kind = static_cast<uint8_t>(DmNetEventKind::CityEventStart);
-                ev.targetId = nextEventOrbital_ ? 1 : 0;
-                ev.px = at.x; ev.py = at.y; ev.pz = at.z;
-                outgoingEvents_.push_back(ev);
+            const DmCityEvent last = lastEvent_;
+            if (eventBag_.empty()) { // Every event once before any of them comes back
+                for (int k = 0; k < kDmCityEventCount; ++k) if (static_cast<DmCityEvent>(k) != DmCityEvent::Convoy) eventBag_.push_back(static_cast<DmCityEvent>(k));
+                for (size_t k = eventBag_.size() - 1; k > 0; --k) std::swap(eventBag_[k], eventBag_[DmRng(rngState_) % (k + 1)]);
+                if (eventBag_.back() == last) std::swap(eventBag_.front(), eventBag_.back());
             }
-            nextEventOrbital_ = !nextEventOrbital_;
+            lastEvent_ = eventBag_.back();
+            eventBag_.pop_back();
+            TriggerCityEvent(lastEvent_, arena);
+        }
+        carrierTimer_ -= dt;
+        if (carrierTimer_ <= 0.0f && !overtimeActive_) {
+            if (GetCarrier()) carrierTimer_ = 2.0f; // The last one is still followed by a player
+            else {
+                carrierTimer_ = kDM.carrierInterval;
+                TriggerCityEvent((DmRng(rngState_) >> 7) % 2u ? DmCityEvent::Convoy : DmCityEvent::StrikeTanker, arena);
+            }
         }
     }
 
@@ -2252,7 +2473,7 @@ void DeathmatchWorld::FinishMatch() {
     matchOver_ = true;
     UpdateStandingsAndMostWanted();
     ComputeAwards();
-    PushAnnouncer("FIN DU COMBAT", GetPlayer().rank == 1 ? "VICTOIRE !" : "", GetPlayer().rank == 1 ? Color{ 255, 208, 42, 255 } : Color{ 255, 42, 168, 255 }, kDM.endDelaySec);
+    PushAnnouncer("PARTIE TERMINEE", GetPlayer().rank == 1 ? "VICTOIRE !" : "", GetPlayer().rank == 1 ? Color{ 255, 208, 42, 255 } : Color{ 255, 42, 168, 255 }, kDM.endDelaySec);
     if (isMultiplayer_ && isHost_) {
         NetDmEventPacket ev{};
         ev.kind    = static_cast<uint8_t>(DmNetEventKind::MatchEnd);
@@ -2275,26 +2496,47 @@ void DeathmatchWorld::ChooseAIGoal(DmCar& car, const CityArena& arena) {
         bool found = false;
         for (const auto& pd : arena.GetPads()) {
             if (pd.kind != kind || pd.cooldown > 1.5f || !safe(pd.pos)) continue;
-            const float c = cost(pd.pos);
+            float c = cost(pd.pos);
+            if (kind == CityPadKind::Weapon) { // Everybody has a favourite, and the weapon is now seen from afar
+                const DmWeaponKind w = pd.weapon;
+                if ((car.temper == DmTemper::Kamikaze && w == DmWeaponKind::NitroRam) || (car.temper == DmTemper::Demolisher && w == DmWeaponKind::Rockets) ||
+                    (car.temper == DmTemper::Hunter && (w == DmWeaponKind::HomingMissiles || w == DmWeaponKind::Rockets)) || (car.temper == DmTemper::Scavenger && w == DmWeaponKind::Mines)) c *= 0.55f;
+            }
             if (c < best) { best = c; out = pd.pos; found = true; }
         }
         return found;
     };
 
+    car.aiToCarrier = false;
     if (overtimeActive_ && std::hypot(car.pos.x, car.pos.z) > overtimeRadius_ - 40.0f) {
         car.aiState = DmCar::AIState::Roam;
         car.aiGoal  = arena.GetPlazaCenter(0);
         return;
+    }
+    float strikePace = 200.0f;
+    const bool inCircle = BotFleesStrike(car, arena, strikePace);
+    if (inCircle || (car.potatoTimer > 0.0f && car.potatoRest <= 0.0f)) { // Bomb on the roof: straight to the closest car. Red circle: anywhere else
+        const bool potato = car.potatoTimer > 0.0f && !inCircle;
+        float best = 1e9f;
+        int   goal = -1;
+        for (const auto& o : cars_) if (o.id != car.id && o.alive && o.invulnTimer <= 0.0f && (potato || Vector3Distance(o.pos, car.pos) > 35.0f) && cost(o.pos) < best) { best = cost(o.pos); goal = o.id; }
+        if (goal >= 0) { car.aiState = DmCar::AIState::Hunt; car.aiTargetCarId = goal; car.aiGoal = cars_[static_cast<size_t>(goal)].pos; return; }
     }
     if (car.missileWarning && car.flaresCooldown > 0.0f && std::hypot(car.pos.x, car.pos.z) < 380.0f) {
         car.aiState = DmCar::AIState::Evade; // No flares left: break the lock underground
         car.aiGoal  = arena.ToWorld(0.0f, 0.0f, kDM.tunnelY);
         return;
     }
-    if (car.GetHpFrac() < 0.35f) {
+    if (quakeTimer_ > 0.0f && std::hypot(car.pos.x - quakePos_.x, car.pos.z - quakePos_.z) < kDM.quakeRadius) { // Out of the district before it falls
+        const Vector3 out = SafeDir({ car.pos.x - quakePos_.x, 0.0f, car.pos.z - quakePos_.z }, { 0, 0, 1 });
+        const int nn = arena.NearestNavNode({ quakePos_.x + out.x * (kDM.quakeRadius + 45.0f), car.pos.y, quakePos_.z + out.z * (kDM.quakeRadius + 45.0f) });
+        if (nn >= 0) { car.aiState = DmCar::AIState::Roam; car.aiGoal = arena.GetNavNodes()[static_cast<size_t>(nn)].pos; return; }
+    }
+    if (car.GetHpFrac() < (car.temper == DmTemper::Kamikaze ? 0.12f : 0.35f)) { // The kamikaze never goes home
         Vector3 goal{};
         bool found = bestPad(CityPadKind::Repair, 1e9f, goal);
         for (const auto& orb : wreckOrbs_) {
+            if (orb.weapon != DmWeaponKind::None) continue;
             if (cost(orb.pos) < 80.0f && safe(orb.pos)) { goal = orb.pos; found = true; }
         }
         if (found) { car.aiState = DmCar::AIState::SeekRepair; car.aiGoal = goal; return; }
@@ -2302,6 +2544,23 @@ void DeathmatchWorld::ChooseAIGoal(DmCar& car, const CityArena& arena) {
     if (orbitalActive_ && safe(orbitalPos_) && cost(orbitalPos_) < 180.0f) {
         car.aiState = DmCar::AIState::SeekOrbitalDrop;
         car.aiGoal  = orbitalPos_;
+        return;
+    }
+    if (const DmTrafficUnit* carrier = GetCarrier(); carrier && !overtimeActive_) { // Only for those who see it, or just did
+        if (SeesCarrier(car, arena, *carrier)) { car.aiCarrierAt = carrier->pos; car.aiCarrierUntil = matchTime_ + kDM.carrierMemorySec; }
+        if (matchTime_ < car.aiCarrierUntil) {
+            car.aiState     = DmCar::AIState::Roam;
+            car.aiGoal      = car.aiCarrierAt;
+            car.aiToCarrier = true;
+            return;
+        }
+    }
+    for (const auto& orb : wreckOrbs_) { // What the dead leave behind: the scavenger comes from far away for it
+        const bool scav = car.temper == DmTemper::Scavenger;
+        if (!safe(orb.pos) || cost(orb.pos) > (scav ? 170.0f : 45.0f) || !WantsDrop(car, orb)) continue;
+        if (orb.weapon == DmWeaponKind::None && (!scav || car.GetHpFrac() > 0.85f)) continue;
+        car.aiState = orb.weapon == DmWeaponKind::None ? DmCar::AIState::SeekRepair : DmCar::AIState::SeekWeapon;
+        car.aiGoal  = orb.pos;
         return;
     }
     if (car.secondaryWeapon == DmWeaponKind::None) {
@@ -2319,8 +2578,10 @@ void DeathmatchWorld::ChooseAIGoal(DmCar& car, const CityArena& arena) {
         float s = cost(o.pos) + 45.0f * std::sin(static_cast<float>(car.id * 7 + o.id * 13) + matchTime_ * 0.11f); // Not always the closest one: everybody has their own target
         for (const auto& rec : car.dmgHistory) if (rec.attackerId == o.id && rec.lastHitAge < 3.0f) s *= 0.65f; // Shoots back
         if (o.mostWanted)             s *= 0.6f;
+        if (car.temper == DmTemper::Scavenger) s *= 0.25f + 1.0f * o.GetHpFrac(); // Finishes the wounded
         if (o.id == car.aiTargetCarId) s *= 0.8f; // Do not switch target all the time
         if (o.invulnTimer > 0.0f)     s += 120.0f;
+        if (o.ghostTimer > 0.0f && Vector3Distance(o.pos, car.pos) > kDM.ghostSeenDist) continue; // Lost from sight
         if (!safe(o.pos))             s += 200.0f;
         if (s < bestScore) { bestScore = s; bestEnemy = o.id; }
     }
@@ -2412,7 +2673,7 @@ ControlInput DeathmatchWorld::ComputeCombatAI(DmCar& car, CityArena& arena, floa
 
     // Flares: seen, understood, pressed. Sometimes a little too late
     if (!car.missileWarning && car.missileEta > 90.0f) car.aiFlareDelay = -1.0f;
-    else if (car.aiFlareDelay < 0.0f) car.aiFlareDelay = kDM.botFlaresSec * DmRngRange(rngState_, 0.15f, 1.5f);
+    else if (car.aiFlareDelay < 0.0f) car.aiFlareDelay = kDM.botFlaresSec * DmRngRange(rngState_, 0.3f, 1.6f);
     in.useFlares = car.aiFlareDelay > 0.0f && car.missileEta < car.aiFlareDelay;
 
     // Anti-stuck: < 2 m/s during 1.8 s -> 1.2 s of reverse; back on the road after three failures
@@ -2461,7 +2722,16 @@ ControlInput DeathmatchWorld::ComputeCombatAI(DmCar& car, CityArena& arena, floa
     Vector3 to = Vector3Subtract(FollowAIPath(car, arena, dt, maxSpeed), car.pos);
     float dist = std::hypot(to.x, to.z);
     const Vector3 ahead = car.GetForward(), side = car.GetRight();
-    const bool charging = car.aiBreach || car.abilityTell > 0.0f || car.bulldozeTimer > 0.0f || car.secondaryWeapon == DmWeaponKind::NitroRam;
+    const bool hunting  = car.aiDirect && car.aiState == DmCar::AIState::Hunt && car.aiTargetCarId >= 0;
+    const float targetD = hunting ? Vector3Distance(car.pos, cars_[static_cast<size_t>(car.aiTargetCarId)].pos) : 1e9f;
+    const bool suicidal = hunting && (car.temper == DmTemper::Kamikaze || car.potatoTimer > 0.0f) && targetD < 75.0f && cars_[static_cast<size_t>(car.aiTargetCarId)].invulnTimer <= 0.0f; // Straight into the target
+    if (suicidal) {
+        const DmCar& t = cars_[static_cast<size_t>(car.aiTargetCarId)];
+        const float lead = std::min(0.8f, targetD / 70.0f);
+        to.x += t.vel.x * lead; to.z += t.vel.z * lead;
+        dist = std::hypot(to.x, to.z);
+    }
+    const bool charging = suicidal || car.aiBreach || car.abilityTell > 0.0f || car.bulldozeTimer > 0.0f || car.secondaryWeapon == DmWeaponKind::NitroRam;
     const bool attack = car.aiDirect && car.aiState == DmCar::AIState::Hunt && car.aiTargetCarId >= 0 && !charging;
     const float road = std::fabs(arena.RelativeY(car.pos)); // Full width on the streets only: ramps, tunnels and the ring road are narrow
     if (!charging && dist > 12.0f && (road < 1.5f || attack)) {
@@ -2499,15 +2769,29 @@ ControlInput DeathmatchWorld::ComputeCombatAI(DmCar& car, CityArena& arena, floa
     in.steer = car.aiSteer;
     if (dist < 11.0f && std::fabs(diff) > 1.1f) in.steer = 0.0f; // Inside the turning circle: move away first instead of orbiting
     if (std::fabs(diff) > 0.6f) maxSpeed = std::min(maxSpeed, std::fabs(diff) > 1.4f ? 11.0f : 26.0f); // Tight enough for a U-turn on the ring road
-    if (car.aiDirect && car.aiState == DmCar::AIState::Hunt && dist < 16.0f && car.secondaryWeapon != DmWeaponKind::NitroRam) {
+    if (car.aiDirect && car.aiState == DmCar::AIState::Hunt && dist < 16.0f && car.secondaryWeapon != DmWeaponKind::NitroRam && !suicidal) {
         maxSpeed = std::min(maxSpeed, 26.0f);
     }
-    if (maxSpeed > 100.0f) maxSpeed = std::min(maxSpeed, kDM.archetypes[static_cast<int>(car.archetype)].topSpeed * car.aiPace); // Cruising, not always flat out
+    if (hunting && car.temper == DmTemper::Hunter && targetD < 60.0f && !charging) { // Follows at a distance and shoots from there
+        const DmCar& t = cars_[static_cast<size_t>(car.aiTargetCarId)];
+        const float away = std::max(0.0f, t.vel.x * ahead.x + t.vel.z * ahead.z);
+        maxSpeed = std::min(maxSpeed, std::max(12.0f, away + (targetD - 40.0f) * 0.7f));
+    }
+    if (const DmTrafficUnit* u = car.aiToCarrier ? GetCarrier() : nullptr; u && u->isTanker) { // Follows the golden tanker from outside its blast
+        const float d = Vector3Distance(car.pos, u->pos);
+        if (d < 80.0f) maxSpeed = std::min(maxSpeed, std::max(8.0f, u->speed + (d - kDM.carrierKeepAway) * 0.7f));
+    }
+    const bool fleeing = BotFleesStrike(car, arena, maxSpeed);
+    if (fleeing && std::fabs(diff) < 1.4f) maxSpeed = 200.0f;
+    else if (maxSpeed > 100.0f) maxSpeed = std::min(maxSpeed, kDM.archetypes[static_cast<int>(car.archetype)].topSpeed * car.aiPace); // Cruising, not always flat out
     const float over = car.forwardSpeed - maxSpeed; // Pedals pressed as much as needed, instead of all or nothing
     if (over > 2.0f)      in.brake    = std::clamp((over - 2.0f) / 7.0f, 0.15f, 1.0f);
     else if (over < 0.0f) in.throttle = std::clamp(-over / 5.0f, 0.25f, 1.0f);
     in.handbrake = std::fabs(diff) > 1.1f && car.forwardSpeed > 24.0f;
     in.nitro = in.throttle > 0.5f && std::fabs(diff) < 0.12f && maxSpeed > 70.0f && dist > 45.0f && car.nitro > (car.nitroOn ? 0.05f : 0.45f);
+    if (suicidal) in.nitro = std::fabs(diff) < 0.15f && targetD > 10.0f && car.nitro > (car.nitroOn ? 0.02f : 0.20f);
+
+    if (fleeing) in.nitro = std::fabs(diff) < 0.6f && car.nitro > 0.02f;
 
     // Ability: half a second of visible charge, then the nitro
     if (BotWantsAbility(car, arena, dist, diff)) {
@@ -2529,6 +2813,7 @@ ControlInput DeathmatchWorld::ComputeCombatAI(DmCar& car, CityArena& arena, floa
     in.firePrimary = aiming && car.gatlingHeat < 86.0f && car.aiBurstTimer > 0.0f;
     PickBotWall(car, arena, dt);
     if (car.aiWall >= 0) in.firePrimary = car.gatlingHeat < 92.0f;
+    if (Vector3 at{}; !car.aimbotHasTarget && CarrierTargetFor(car, arena, 0.94f, at)) in.firePrimary = car.gatlingHeat < 86.0f;
     if (car.secondaryWeapon == DmWeaponKind::None || car.secondaryCd > 0.0f) return in;
 
     const float dT = car.aimbotHasTarget ? Vector3Distance(car.pos, car.aimbotTargetPos) : 1e9f;
@@ -2547,6 +2832,21 @@ ControlInput DeathmatchWorld::ComputeCombatAI(DmCar& car, CityArena& arena, floa
                 const float l = Vector3Length(d);
                 if (l < 45.0f && l > 6.0f && (d.x * fwd.x + d.z * fwd.z) / l < -0.5f && DmRng01(rngState_) < dt * 1.6f) in.fireSecondary = true;
             }
+            break;
+        }
+        case DmWeaponKind::Switch: { // A way out: missile without flares, or about to die under fire
+            bool hurt = false;
+            for (const auto& rec : car.dmgHistory) hurt = hurt || (rec.attackerId >= 0 && rec.lastHitAge < 1.0f);
+            in.fireSecondary = (car.missileWarning && car.missileEta < 1.3f && car.flaresCooldown > 0.0f) || (hurt && car.GetHpFrac() < 0.35f) || DmRng01(rngState_) < 0.02f * dt;
+            break;
+        }
+        case DmWeaponKind::OrbitalStrike:  in.fireSecondary = strike_.empty() && DmRng01(rngState_) < 0.5f * dt; break; // Two seconds on average
+        case DmWeaponKind::HotPotato:      in.fireSecondary = aiming && dT < kDM.potatoRange; break;
+        case DmWeaponKind::BlackHole:      in.fireSecondary = aiming && dT > 16.0f && dT < kDM.vortexMaxThrow - 5.0f; break;
+        case DmWeaponKind::Ghost: { // Slips away when hurt, or creeps up on somebody
+            bool hurt = false;
+            for (const auto& rec : car.dmgHistory) hurt = hurt || (rec.attackerId >= 0 && rec.lastHitAge < 1.0f);
+            in.fireSecondary = (hurt && car.GetHpFrac() < 0.6f) || DmRng01(rngState_) < 0.06f * dt;
             break;
         }
         case DmWeaponKind::NitroRam:       in.fireSecondary = dT < 45.0f && std::fabs(diff) < 0.25f; break;
@@ -2576,7 +2876,16 @@ void DeathmatchWorld::UpdateRemoteCar(DmCar& c, CityArena& arena, float dt) {
     c.pos = (Vector3Distance(c.pos, c.netTargetPos) > 25.0f) ? c.netTargetPos
                                                              : Vector3Lerp(c.pos, c.netTargetPos, std::min(1.0f, 14.0f * dt));
     c.yaw = WrapAngle(c.yaw + WrapAngle(c.netTargetYaw - c.yaw) * std::min(1.0f, 16.0f * dt));
+    const Vector3 before = c.vel;
     c.vel = c.netTargetVel;
+    if (IsAuthority() && c.slamBy >= 0) { // Its own machine moves it: the host looks at the walls, and at the speed just before them
+        const CityArenaSample s = arena.SampleGroundAndWalls(c.pos, kDM.carRadius + 0.7f, c.pos.y);
+        if (s.hitWall) {
+            const Vector3 n = SafeDir({ s.wallPush.x, 0.0f, s.wallPush.z }, { 0, 0, 1 });
+            const float into = std::max(-(before.x * n.x + before.z * n.z), -(c.vel.x * n.x + c.vel.z * n.z));
+            if (into > kDM.slamMinSpeed) { SlamIntoWall(c, into, n, arena); if (!c.alive) return; }
+        }
+    }
     const Vector3 fwd = c.GetForward(), rgt = c.GetRight();
     c.forwardSpeed = c.vel.x * fwd.x + c.vel.z * fwd.z;
     c.lateralSpeed = c.vel.x * rgt.x + c.vel.z * rgt.z;
@@ -2656,7 +2965,7 @@ void DeathmatchWorld::BeginSmoothView(float alpha) {
     const float back = -(1.0f - alpha) * lastSimDt_;
     trueFx_.clear();
     auto rewind = [&](auto& list) { for (auto& o : list) { trueFx_.push_back(o.pos); o.pos = Vector3Add(o.pos, Vector3Scale(o.vel, back)); } };
-    rewind(projectiles_); rewind(flares_); rewind(debris_); rewind(particles_); rewind(detachedParts_); rewind(peds_); rewind(balls_);
+    rewind(projectiles_); rewind(flares_); rewind(debris_); rewind(particles_); rewind(detachedParts_); rewind(bits_); rewind(wrecks_); rewind(peds_); rewind(balls_);
     trueTime_   = matchTime_;
     matchTime_ += back;
 }
@@ -2673,8 +2982,58 @@ void DeathmatchWorld::EndSmoothView() {
     for (size_t i = 0; i < traffic_.size() && i < trueTraffic_.size(); ++i) { traffic_[i].pos = trueTraffic_[i].pos; traffic_[i].yaw = trueTraffic_[i].yaw; }
     size_t k = 0;
     auto restore = [&](auto& list) { for (auto& o : list) if (k < trueFx_.size()) o.pos = trueFx_[k++]; };
-    restore(projectiles_); restore(flares_); restore(debris_); restore(particles_); restore(detachedParts_); restore(peds_); restore(balls_);
+    restore(projectiles_); restore(flares_); restore(debris_); restore(particles_); restore(detachedParts_); restore(bits_); restore(wrecks_); restore(peds_); restore(balls_);
     matchTime_ = trueTime_;
+}
+
+DeathmatchWorld::MissileThreat DeathmatchWorld::GetMissileThreat() const {
+    MissileThreat t{};
+    if (cars_.empty() || matchOver_ || attractMode_) return t;
+    const DmCar& me = GetPlayer();
+    if (!me.alive) return t;
+    for (const auto& pr : projectiles_) {
+        if (!pr.active || pr.kind != DmWeaponKind::HomingMissiles || pr.targetCarId != me.id || pr.decoyFlareId >= 0) continue;
+        const float d = Vector3Distance(pr.pos, me.pos);
+        ++t.count;
+        if (!t.chased || d < t.dist) { t.dist = d; t.from = pr.pos; t.eta = MissileEta(pr, me); }
+        t.chased = true;
+    }
+    for (const auto& c : cars_) {
+        if (c.id == me.id || !c.alive || c.secondaryWeapon != DmWeaponKind::HomingMissiles || c.secondaryAmmo <= 0 || c.missileLockId != me.id) continue;
+        if (c.missileLockProg < 0.15f || (t.locking && c.missileLockProg <= t.lockProg)) continue; // Not for a glance
+        t.locking = true; t.lockProg = c.missileLockProg; t.lockFrom = c.pos;
+    }
+    return t;
+}
+
+void DeathmatchWorld::BeginCountdown() {
+    countdown_     = kDM.countdownSec;
+    countdownWait_ = 0.0f;
+    countdownHold_ = isMultiplayer_; // Online: until everybody is there
+    goTimer_       = 0.0f;
+}
+
+// True while the cars are held on the start
+bool DeathmatchWorld::StepCountdown(float dt) {
+    goTimer_ = std::max(0.0f, goTimer_ - dt);
+    if (countdown_ <= 0.0f) return false;
+    if (countdownHold_) {
+        countdownWait_ += dt;
+        bool ready = countdownWait_ >= kDM.countdownMaxWait * (isHost_ ? 1.0f : 1.6f); // A client normally hears it from the host
+        if (isHost_ && !ready) {
+            ready = true;
+            for (const auto& c : cars_) if (c.isRemoteHuman && !c.netHasTarget) ready = false;
+        }
+        if (ready) countdownHold_ = false;
+    }
+    if (!countdownHold_) {
+        const float was = countdown_;
+        countdown_ = std::max(0.0f, countdown_ - dt);
+        if (std::ceil(was) != std::ceil(countdown_) || was >= kDM.countdownSec) (countdown_ > 0.0f ? audioEvents_.countTick : audioEvents_.countGo) = true;
+    }
+    if (countdown_ <= 0.0f) { goTimer_ = 1.0f; idleThrottle_ = 0.0f; }
+    for (auto& c : cars_) if (c.alive) c.invulnTimer = std::max(c.invulnTimer, kDM.spawnInvulnDur); // The protection starts at GO
+    return countdown_ > 0.0f;
 }
 
 void DeathmatchWorld::Step(float dt, CityArena& arena, const ControlInput& playerInput, const Settings& settings) {
@@ -2728,7 +3087,9 @@ void DeathmatchWorld::Step(float dt, CityArena& arena, const ControlInput& playe
     lastSimDt_  = simDt;
     matchTime_ += simDt;
     skyClock_  += simDt;
-    if (format_ != DmWinFormat::KillsOnly && !overtimeActive_) {
+    const bool held = StepCountdown(dt);
+    if (held) idleThrottle_ = playerInput.throttle;
+    if (format_ != DmWinFormat::KillsOnly && !overtimeActive_ && !held) {
         timeRemaining_ = std::max(0.0f, timeRemaining_ - simDt);
         if (timeRemaining_ <= 0.0f && IsAuthority()) {
             int top = -999999, topCount = 0;
@@ -2744,19 +3105,23 @@ void DeathmatchWorld::Step(float dt, CityArena& arena, const ControlInput& playe
     for (size_t i = 0; i < cars_.size(); ++i) {
         DmCar& c = cars_[i];
         if (c.isRemoteHuman) { UpdateRemoteCar(c, arena, simDt); continue; }
-        const ControlInput in = (c.isPlayer && !attractMode_) ? playerInput : ComputeCombatAI(c, arena, simDt);
+        ControlInput in{};
+        if (held) in.handbrake = true;
+        else      in = (c.isPlayer && !attractMode_) ? playerInput : ComputeCombatAI(c, arena, simDt);
         UpdateCarPhysics(c, in, arena, simDt);
     }
 
+    UpdateSwaps();
     UpdateHooks(arena, simDt);
     UpdateCarCollisions(arena);
     UpdateProjectilesAndMines(arena, simDt);
+    UpdateRareWeapons(arena, simDt);
     UpdateBuildingsAndProps(arena, simDt);
     UpdateTrafficAndDrones(arena, simDt);
     UpdateCranes(arena, simDt);
     UpdatePedestrians(arena, simDt);
     UpdatePadsAndOrbs(arena, simDt);
-    UpdateCityEventsAndOvertime(arena, simDt);
+    if (!held) UpdateCityEventsAndOvertime(arena, simDt);
     UpdateEffects(simDt);
     FlushHitConfirms(simDt);
     if (!matchOver_) UpdateStandingsAndMostWanted();
@@ -2786,6 +3151,7 @@ void DeathmatchWorld::StepAfterEnd(float dt, CityArena& arena, const ControlInpu
     UpdateHooks(arena, simDt);
     UpdateCarCollisions(arena);
     UpdateProjectilesAndMines(arena, simDt);
+    UpdateRareWeapons(arena, simDt);
     UpdateBuildingsAndProps(arena, simDt);
     UpdateTrafficAndDrones(arena, simDt);
     UpdateCranes(arena, simDt);
@@ -2800,7 +3166,161 @@ void DeathmatchWorld::StepAfterEnd(float dt, CityArena& arena, const ControlInpu
 }
 
 // Purely visual: tracers, shockwaves, debris, particles, torn body panels
+// The car comes apart: wheels, panels in its own colour, engine, weapon, torn metal and a rain of glass
+void DeathmatchWorld::ThrowCarBits(const DmCar& car, Vector3 at) {
+    if (Vector3Distance(at, viewEye_) > 260.0f && Vector3Distance(at, GetPlayer().pos) > 260.0f) return;
+    auto rnd = [&](float lo, float hi) { return DmRngRange(rngState_, lo, hi); };
+    const size_t cap = static_cast<size_t>(fxHigh_ ? kDM.bitsMaxHigh : kDM.bitsMaxLow);
+    const Color  paint = MakeCarLook(car.archetype, car.look).primary;
+    const Vector3 f = car.GetForward(), r = car.GetRight();
+    const float  floorY = FloorUnder(at);
+    auto add = [&](uint8_t kind, Vector3 local, float out, float up, float spin, float rest, float size, float life, float hot) {
+        SceneBit b{};
+        const Vector3 o{ r.x * local.x + f.x * local.z, 0.0f, r.z * local.x + f.z * local.z };
+        const float   l = std::max(0.2f, std::hypot(o.x, o.z));
+        b.pos    = { at.x + o.x, at.y + local.y, at.z + o.z };
+        b.vel    = { car.vel.x * 0.35f + o.x / l * out + rnd(-2.5f, 2.5f), up, car.vel.z * 0.35f + o.z / l * out + rnd(-2.5f, 2.5f) };
+        b.rot    = { 0.0f, car.yaw, 0.0f };
+        b.angVel = { rnd(-spin, spin), rnd(-spin, spin) * 0.6f, rnd(-spin, spin) };
+        b.kind   = kind; b.archetype = car.archetype; b.look = car.look; b.color = paint;
+        b.rest   = rest; b.size = size; b.life = life; b.hot = hot; b.groundY = floorY;
+        if (bits_.size() >= cap) { // The smallest and oldest leave first
+            auto it = std::find_if(bits_.begin(), bits_.end(), [](const SceneBit& q) { return q.size < 0.8f; });
+            bits_.erase(it != bits_.end() ? it : bits_.begin());
+        }
+        bits_.push_back(b);
+    };
+    const float L = kDM.bitsLife;
+    for (int k = 0; k < 4; ++k) {
+        const float sx = (k & 1) ? 1.0f : -1.0f, sz = k < 2 ? 1.0f : -1.0f;
+        add(k < 2 ? kBitFrontWheel : kBitRearWheel, { sx * 0.95f, 0.4f, sz * 1.4f }, rnd(8.0f, 17.0f), rnd(6.0f, 13.0f), 9.0f, 0.38f, 1.0f, L + rnd(-1.0f, 3.0f), k == 1 ? 5.0f : 0.0f);
+    }
+    add(0, { rnd(-0.4f, 0.4f), 1.0f, 1.6f }, 7.0f, rnd(13.0f, 18.0f), 6.0f, 0.08f, 1.0f, L + 2.0f, 0.0f);
+    add(1, {  1.1f, 0.8f, 0.0f }, rnd(9.0f, 14.0f), rnd(6.0f, 10.0f), 7.0f, 0.08f, 1.0f, L + 1.0f, 0.0f);
+    add(1, { -1.1f, 0.8f, 0.0f }, rnd(9.0f, 14.0f), rnd(6.0f, 10.0f), 7.0f, 0.08f, 1.0f, L + 1.0f, 3.0f);
+    add(2, { rnd(-0.4f, 0.4f), 1.0f, -1.7f }, 7.0f, rnd(11.0f, 16.0f), 6.0f, 0.08f, 1.0f, L + 2.0f, 0.0f);
+    add(3, { 0.3f, 0.5f,  2.1f }, rnd(10.0f, 15.0f), rnd(5.0f, 9.0f), 7.0f, 0.10f, 1.0f, L, 0.0f);
+    add(3, { 0.3f, 0.5f, -2.1f }, rnd(10.0f, 15.0f), rnd(5.0f, 9.0f), 7.0f, 0.10f, 1.0f, L, 0.0f);
+    add(4, { 0.2f, 0.7f,  1.2f }, rnd(3.0f, 7.0f), rnd(7.0f, 10.0f), 3.0f, 0.22f, 1.0f, L + 3.0f, 8.0f);
+    bits_.back().color = WHITE;
+    add(kBitTurret, { -0.2f, 1.4f, 0.1f }, rnd(3.0f, 6.0f), rnd(15.0f, 20.0f), 5.0f, 0.20f, 1.0f, L + 2.0f, 0.0f);
+    for (int k = 0, n = fxHigh_ ? 52 : 14; k < n; ++k) { // Torn sheet metal, some of it on fire
+        const float a = rnd(0.0f, 2.0f * PI), s = rnd(0.35f, 1.0f);
+        const bool  burnt = k % 3 == 0;
+        add(static_cast<uint8_t>(5 + k % 3), { std::cos(a) * 1.2f, rnd(0.4f, 1.4f), std::sin(a) * 1.6f }, rnd(5.0f, 22.0f), rnd(5.0f, 19.0f), 13.0f, 0.04f, s, rnd(6.0f, 13.0f), k % 5 == 0 ? rnd(1.5f, 3.5f) : 0.0f);
+        if (burnt) bits_.back().color = Color{ 46, 42, 40, 255 };
+    }
+    for (int k = 0, n = fxHigh_ ? 46 : 14; k < n && particles_.size() < 1000; ++k) { // Glass
+        const float a = rnd(0.0f, 2.0f * PI), sp = rnd(3.0f, 14.0f);
+        AddParticle(ParticleKind::Spark, { at.x, at.y + 1.0f, at.z }, { std::cos(a) * sp, rnd(4.0f, 15.0f), std::sin(a) * sp }, Color{ 196, 226, 240, 255 }, rnd(0.03f, 0.07f), rnd(0.8f, 1.8f), 0.0f);
+    }
+}
+
+// Slabs, columns and stairs thrown where a building lands
+void DeathmatchWorld::ThrowRuins(Vector3 at, Vector3 dir, float spread, int count) {
+    auto rnd = [&](float lo, float hi) { return DmRngRange(rngState_, lo, hi); };
+    const size_t cap = static_cast<size_t>(fxHigh_ ? kDM.bitsMaxHigh : kDM.bitsMaxLow);
+    for (int k = 0; k < count && bits_.size() < cap; ++k) {
+        SceneBit b{};
+        const float a = rnd(0.0f, 2.0f * PI), sp = rnd(3.0f, 13.0f);
+        b.kind   = static_cast<uint8_t>(kBitRuin + k % 5);
+        b.size   = rnd(0.45f, 1.05f);
+        b.pos    = { at.x + std::cos(a) * spread * rnd(0.1f, 0.8f), at.y + rnd(1.0f, 7.0f), at.z + std::sin(a) * spread * rnd(0.1f, 0.8f) };
+        b.vel    = { std::cos(a) * sp + dir.x * 5.0f, rnd(3.0f, 11.0f), std::sin(a) * sp + dir.z * 5.0f };
+        b.rot    = { rnd(-1.0f, 1.0f), rnd(0.0f, 6.0f), rnd(-1.0f, 1.0f) };
+        b.angVel = { rnd(-2.5f, 2.5f), rnd(-1.5f, 1.5f), rnd(-2.5f, 2.5f) };
+        b.groundY = FloorUnder(b.pos); b.rest = 0.16f * b.size; b.life = rnd(9.0f, 16.0f);
+        bits_.push_back(b);
+    }
+}
+
+void DeathmatchWorld::UpdateBits(float dt) {
+    for (auto& b : bits_) {
+        b.life -= dt; b.hot = std::max(0.0f, b.hot - dt);
+        const bool lying = b.pos.y <= b.groundY + b.rest + 0.01f && std::fabs(b.vel.y) < 0.6f;
+        const bool wheel = b.kind == kBitFrontWheel || b.kind == kBitRearWheel, still = lying && std::fabs(b.vel.x) + std::fabs(b.vel.z) < 0.15f;
+        if (!still) {
+            b.vel.y -= 21.0f * dt;
+            const Vector3 from = b.pos;
+            b.pos = Vector3Add(b.pos, Vector3Scale(b.vel, dt));
+            b.rot = Vector3Add(b.rot, Vector3Scale(b.angVel, dt));
+            if (city_ && (tick_ + static_cast<uint32_t>(&b - bits_.data())) % 4u == 0u) { // Walls stop them
+                const CityArenaSample s = city_->SampleGroundAndWalls({ b.pos.x, b.pos.y, b.pos.z }, 0.25f, std::max(b.groundY, from.y - 1.0f));
+                b.groundY = s.groundY;
+                if (s.hitWall) { b.pos.x += s.wallPush.x; b.pos.z += s.wallPush.z; b.vel.x *= -0.35f; b.vel.z *= -0.35f; }
+            }
+            if (b.pos.y < b.groundY + b.rest) {
+                b.pos.y = b.groundY + b.rest;
+                const float hit = -b.vel.y;
+                b.vel.y = hit > 1.6f ? hit * (wheel ? 0.48f : 0.26f) : 0.0f;
+                const float keep = wheel ? 0.965f : 0.66f;
+                b.vel.x *= keep; b.vel.z *= keep;
+                if (hit > 5.0f && b.kind < kBitRuin && particles_.size() < 850 && b.size > 0.9f) for (int k = 0; k < 3; ++k)
+                    AddParticle(ParticleKind::Spark, b.pos, { b.vel.x + DmRngRange(rngState_, -3.0f, 3.0f), DmRngRange(rngState_, 1.0f, 4.0f), b.vel.z + DmRngRange(rngState_, -3.0f, 3.0f) }, Color{ 255, 196, 110, 255 }, 0.04f, 0.35f, 0.0f);
+                b.angVel = Vector3Scale(b.angVel, 0.55f);
+            }
+            if (b.pos.y <= b.groundY + b.rest + 0.02f) { // Settles flat; a wheel rolls on, then falls on its side
+                const float sp = std::hypot(b.vel.x, b.vel.z), k = std::min(1.0f, 7.0f * dt);
+                if (wheel && sp > 1.6f) {
+                    b.rot.y += std::remainder(std::atan2(b.vel.x, b.vel.z) - b.rot.y, 2.0f * PI) * k;
+                    b.rot.z += (0.0f - b.rot.z) * k; b.rot.x += sp / 0.38f * dt; b.angVel = { 0, 0, 0 };
+                    b.vel.x *= 1.0f - 0.35f * dt; b.vel.z *= 1.0f - 0.35f * dt;
+                } else {
+                    const float lie = wheel ? PI * 0.5f : 0.0f;
+                    b.rot.z += std::remainder(lie - b.rot.z, PI) * k;
+                    if (!wheel) b.rot.x += std::remainder(0.0f - b.rot.x, PI) * k;
+                    if (wheel) b.rest += (0.13f - b.rest) * k;
+                    b.vel.x *= 1.0f - std::min(1.0f, 4.0f * dt); b.vel.z *= 1.0f - std::min(1.0f, 4.0f * dt);
+                }
+            }
+        }
+        if (b.hot > 0.0f && particles_.size() < 820 && DmRng01(rngState_) < dt * (still ? 7.0f : 26.0f)) {
+            if (DmRng(rngState_) & 1u) AddParticle(ParticleKind::Fire, b.pos, { 0.0f, 1.2f, 0.0f }, Color{ 255, 142, 44, 255 }, DmRngRange(rngState_, 0.18f, 0.36f) * (0.6f + b.size), 0.35f, 0.3f);
+            else                       AddParticle(ParticleKind::Smoke, b.pos, { 0.0f, 1.6f, 0.0f }, Color{ 40, 38, 38, 170 }, DmRngRange(rngState_, 0.25f, 0.45f), 0.9f, 2.0f);
+        }
+    }
+    // Nobody is blocked: a car pushes away what lies in front of it
+    for (const auto& c : cars_) {
+        const float sp = std::fabs(c.forwardSpeed);
+        if (!c.alive || sp < 2.0f) continue;
+        for (auto& b : bits_) {
+            const float dx = b.pos.x - c.pos.x, dz = b.pos.z - c.pos.z;
+            if (b.size < 0.8f || dx * dx + dz * dz > 5.3f || std::fabs(b.pos.y - c.pos.y) > 2.0f || b.vel.x * b.vel.x + b.vel.z * b.vel.z > sp * sp) continue;
+            const float l = std::max(0.3f, std::hypot(dx, dz));
+            b.vel    = { c.vel.x * 0.8f + dx / l * 5.0f, 2.0f + 0.10f * sp, c.vel.z * 0.8f + dz / l * 5.0f };
+            b.angVel = { DmRngRange(rngState_, -6.0f, 6.0f), DmRngRange(rngState_, -4.0f, 4.0f), DmRngRange(rngState_, -6.0f, 6.0f) };
+        }
+        for (auto& w : wrecks_) {
+            const float dx = w.pos.x - c.pos.x, dz = w.pos.z - c.pos.z;
+            if (dx * dx + dz * dz > 11.0f || std::fabs(w.pos.y - c.pos.y) > 2.0f || w.vel.x * w.vel.x + w.vel.z * w.vel.z > sp * sp * 0.5f) continue;
+            const float l = std::max(0.3f, std::hypot(dx, dz));
+            w.vel  = { c.vel.x * 0.75f + dx / l * 4.0f, 0.0f, c.vel.z * 0.75f + dz / l * 4.0f };
+            w.spin = DmRngRange(rngState_, -3.0f, 3.0f);
+            EmitSparks({ 0.5f * (w.pos.x + c.pos.x), c.pos.y + 0.6f, 0.5f * (w.pos.z + c.pos.z) }, 10, Color{ 255, 200, 110, 255 });
+        }
+    }
+    bits_.erase(std::remove_if(bits_.begin(), bits_.end(), [](const SceneBit& b) { return b.life <= 0.0f; }), bits_.end());
+    for (auto& w : wrecks_) {
+        w.life -= dt;
+        if (std::fabs(w.vel.x) + std::fabs(w.vel.z) > 0.1f && city_) {
+            Vector3 p{ w.pos.x + w.vel.x * dt, w.pos.y, w.pos.z + w.vel.z * dt };
+            const CityArenaSample s = city_->SampleGroundAndWalls(p, 1.6f, w.pos.y);
+            if (s.hitWall) { p = Vector3Add(p, s.wallPush); w.vel = Vector3Scale(w.vel, -0.3f); }
+            w.pos = { p.x, s.groundY, p.z };
+            w.vel = Vector3Scale(w.vel, 1.0f - std::min(1.0f, 1.9f * dt));
+            w.yaw += w.spin * dt; w.spin *= 1.0f - std::min(1.0f, 1.9f * dt);
+        }
+        if (w.life > 3.0f && particles_.size() < 760 && DmRng01(rngState_) < dt * (fxHigh_ ? 17.0f : 8.0f)) {
+            const Vector3 at{ w.pos.x + DmRngRange(rngState_, -0.8f, 0.8f), w.pos.y + DmRngRange(rngState_, 0.5f, 1.1f), w.pos.z + DmRngRange(rngState_, -1.2f, 1.2f) };
+            if (DmRng(rngState_) & 1u) AddParticle(ParticleKind::Fire, at, { 0.0f, DmRngRange(rngState_, 1.4f, 2.8f), 0.0f }, Color{ 255, 142, 44, 255 }, DmRngRange(rngState_, 0.45f, 0.9f) * std::min(1.0f, w.life / 8.0f), 0.6f, 0.3f);
+            else                       AddParticle(ParticleKind::Smoke, { at.x, at.y + 0.8f, at.z }, { 0.5f, DmRngRange(rngState_, 3.0f, 4.6f), 0.3f }, Color{ 30, 30, 33, 185 }, 0.8f, 2.2f, 2.6f);
+        }
+    }
+    wrecks_.erase(std::remove_if(wrecks_.begin(), wrecks_.end(), [](const CarWreck& w) { return w.life <= 0.0f; }), wrecks_.end());
+}
+
 void DeathmatchWorld::UpdateEffects(float dt) {
+    UpdateBits(dt);
     for (auto& tr : tracers_) tr.life -= dt;
     tracers_.erase(std::remove_if(tracers_.begin(), tracers_.end(),
                                   [](const DmTracer& t) { return t.life <= 0.0f; }), tracers_.end());
@@ -2877,7 +3397,7 @@ NetCarPacket DeathmatchWorld::BuildCarPacket(int carIdx) const {
     p.driftAmount = c.driftAmount;
     p.flags       = static_cast<uint8_t>((c.alive ? 1 : 0) | (c.nitroRamTimer > 0.0f ? 2 : 0) |
                                          (c.empTimer > 0.0f ? 4 : 0) | (c.invulnTimer > 0.0f ? 8 : 0) | (c.nitroOn ? 16 : 0) |
-                                         (c.abilityTell > 0.05f ? 32 : 0) | (c.bulldozeTimer > 0.0f ? 64 : 0));
+                                         (c.abilityTell > 0.05f ? 32 : 0) | (c.bulldozeTimer > 0.0f ? 64 : 0) | (c.ghostTimer > 0.0f ? 128 : 0));
     p.visDmgFront  = q(c.visDmgFront);
     p.visDmgRear   = q(c.visDmgRear);
     p.visDmgLeft   = q(c.visDmgLeft);
@@ -2912,6 +3432,7 @@ void DeathmatchWorld::ApplyRemoteCarPacket(const NetCarPacket& pkt) {
     c.hp = c.maxHp * static_cast<float>(pkt.health) / 100.0f;
     if ((pkt.flags & 2) && c.nitroRamTimer <= 0.0f) c.nitroRamTimer = 0.3f;
     if ((pkt.flags & 4) && c.empTimer <= 0.0f)      c.empTimer      = 0.3f;
+    c.ghostTimer   = (pkt.flags & 128) ? std::max(c.ghostTimer, 0.3f) : 0.0f;
     c.invulnTimer  = (pkt.flags & 8) ? std::max(c.invulnTimer, 0.3f) : 0.0f;
     c.visDmgFront  = pkt.visDmgFront  / 255.0f;
     c.visDmgRear   = pkt.visDmgRear   / 255.0f;
@@ -2925,7 +3446,7 @@ void DeathmatchWorld::ApplyRemoteCarPacket(const NetCarPacket& pkt) {
 }
 
 void DeathmatchWorld::ApplyRemoteDmFire(const NetDmFirePacket& pkt, CityArena& arena) {
-    if (!isMultiplayer_ || matchOver_ || pkt.shooterId >= cars_.size() || pkt.weaponKind > 9) return;
+    if (!isMultiplayer_ || matchOver_ || pkt.shooterId >= cars_.size() || pkt.weaponKind > kFireLast) return;
     DmCar& shooter = cars_[pkt.shooterId];
     if (!shooter.isRemoteHuman || !shooter.alive) return;
     if (!std::isfinite(pkt.px) || !std::isfinite(pkt.py) || !std::isfinite(pkt.pz) ||
@@ -2951,7 +3472,7 @@ void DeathmatchWorld::ApplyRemoteDmFire(const NetDmFirePacket& pkt, CityArena& a
             BreachBuilding(shooter, idx, arena);
         }
     } else {
-        const auto wk = static_cast<DmWeaponKind>(pkt.weaponKind);
+        const auto wk = FiredWeapon(pkt.weaponKind);
         const bool owned = (shooter.secondaryWeapon == wk && shooter.secondaryAmmo > 0);
         if (!isHost_ && !owned) { shooter.secondaryWeapon = wk; shooter.secondaryAmmo = 1; }
         if (!isHost_ || (owned && shooter.secondaryCd < 0.25f)) {
@@ -2975,6 +3496,10 @@ void DeathmatchWorld::ApplyHostDmEvent(const NetDmEventPacket& ev, CityArena& ar
             if (!v.alive) break;
             v.hp = std::clamp(static_cast<float>(ev.targetId), 1.0f, v.maxHp);
             if (ev.actorId == localPlayerIdx_ && ev.victimId != localPlayerIdx_) hitMarkerTimer_ = 0.12f;
+            if (ev.weaponId == kWeaponSlam && Vector3Distance(GetPlayer().pos, v.pos) < 90.0f) {
+                audioEvents_.slam = true;
+                if (ev.actorId == localPlayerIdx_) PushAnnouncer("PLAQUAGE !", "-" + std::to_string(static_cast<int>(ev.points)) + " PV", Color{ 255, 150, 72, 255 }, 1.1f);
+            }
             if (!v.isPlayer) break;
             if (ev.points > 0 && ev.actorId != 255) {
                 PresentPlayerHit(ev.actorId, static_cast<float>(ev.points), ev.weaponId == static_cast<uint8_t>(DmWeaponKind::None));
@@ -3003,10 +3528,14 @@ void DeathmatchWorld::ApplyHostDmEvent(const NetDmEventPacket& ev, CityArena& ar
             arena.StartCollapse(ev.targetId, (ev.actorId == 255) ? -1 : static_cast<int>(ev.actorId), { std::sin(at.y), std::cos(at.y) }, ev.flags, std::clamp(static_cast<float>(ev.points) * 0.001f, 0.0f, kDM.trembleMaxSec));
             break;
         case DmNetEventKind::CraneDrop:
-            DropCrane(ev.targetId, (ev.actorId < cars_.size()) ? static_cast<int>(ev.actorId) : -1, at.x < 0.0f ? -1.0f : 1.0f, arena);
+            DropCrane(ev.targetId, (ev.actorId < cars_.size()) ? static_cast<int>(ev.actorId) : -1, at.x, arena);
             break;
         case DmNetEventKind::TankerExploded:
-            if (!traffic_.empty() && traffic_.back().isTanker) { traffic_.back().pos = at; ExplodeTanker(traffic_.back(), (ev.actorId < cars_.size()) ? static_cast<int>(ev.actorId) : -1, arena); }
+            if (ev.targetId >= 0 && ev.targetId < static_cast<int>(traffic_.size()) && traffic_[static_cast<size_t>(ev.targetId)].isTanker) {
+                DmTrafficUnit& u = traffic_[static_cast<size_t>(ev.targetId)];
+                u.pos = at;
+                ExplodeTanker(u, (ev.actorId < cars_.size()) ? static_cast<int>(ev.actorId) : -1, arena);
+            }
             break;
         case DmNetEventKind::PropExploded:
             if (ev.targetId >= 0 && ev.targetId < static_cast<int>(arena.GetExplosiveProps().size()) &&
@@ -3025,15 +3554,16 @@ void DeathmatchWorld::ApplyHostDmEvent(const NetDmEventPacket& ev, CityArena& ar
             for (auto& pd : arena.GetPads()) {
                 if (pd.id != ev.targetId) continue;
                 pd.cooldown = pd.maxCd;
+                if (pd.kind == CityPadKind::Weapon && ev.victimId >= 1 && ev.victimId < kDmWeaponKindCount && !IsSuperWeapon(static_cast<DmWeaponKind>(ev.victimId))) pd.weapon = static_cast<DmWeaponKind>(ev.victimId);
                 if (pd.kind == CityPadKind::Repair) { RepairBodywork(c); c.gatlingHeat = 0.0f; c.overheatTimer = 0.0f; }
             }
-            if (ev.targetId == kPickupWreckOrb) {
-                for (auto& orb : wreckOrbs_) if (Vector3Distance(orb.pos, at) < 6.0f) { orb.active = false; break; }
+            if (ev.targetId == kPickupWreckOrb || ev.targetId == kPickupWeaponDrop) {
+                for (auto& orb : wreckOrbs_) if ((orb.weapon != DmWeaponKind::None) == (ev.targetId == kPickupWeaponDrop) && Vector3Distance(orb.pos, at) < 6.0f) { orb.active = false; break; }
             }
             // Only weapon pickups touch the ammo: a heal must not refund shots still in flight
-            const bool weaponPickup = ev.targetId == kPickupOrbital ||
+            const bool weaponPickup = ev.targetId == kPickupOrbital || ev.targetId == kPickupWeaponDrop ||
                 (ev.targetId >= 0 && ev.targetId < kDM.weaponPadCount);
-            if (weaponPickup && ev.weaponId <= static_cast<uint8_t>(DmWeaponKind::SuperOrbital)) {
+            if (weaponPickup && ev.weaponId < kDmWeaponKindCount) {
                 c.secondaryWeapon = static_cast<DmWeaponKind>(ev.weaponId);
                 c.secondaryAmmo   = ev.flags;
                 c.missileLockId   = -1;
@@ -3050,7 +3580,30 @@ void DeathmatchWorld::ApplyHostDmEvent(const NetDmEventPacket& ev, CityArena& ar
         case DmNetEventKind::CarHooked:
             if (ev.actorId < cars_.size() && ev.victimId < cars_.size() && ev.actorId != ev.victimId) AttachHook(cars_[ev.actorId], cars_[ev.victimId]);
             break;
-        case DmNetEventKind::CityEventStart: StartCityEvent(ev.targetId == 1, at); break;
+        case DmNetEventKind::CarsSwapped: { // One event for each car, the one who asked for it first
+            if (ev.actorId >= cars_.size() || ev.victimId >= cars_.size() || ev.actorId == ev.victimId) break;
+            DmCar& a = cars_[ev.actorId]; DmCar& b = cars_[ev.victimId];
+            if (ev.flags == 0) PresentSwap(a, b);
+            PlaceSwapped(ev.flags == 0 ? a : b, at, static_cast<float>(ev.targetId) / 1000.0f, static_cast<float>(ev.points) * 0.01f);
+            break;
+        }
+        case DmNetEventKind::StrikeZone:
+            AddStrikeZone(ev.actorId < cars_.size() ? static_cast<int>(ev.actorId) : -1, ev.targetId, at, static_cast<float>(ev.points) * 0.001f);
+            break;
+        case DmNetEventKind::PotatoMoved:
+            if (ev.victimId >= cars_.size() || !cars_[ev.victimId].alive) break;
+            if (ev.targetId <= 0) PotatoBlastFx(cars_[ev.victimId]);
+            else GivePotato(cars_[ev.victimId], ev.actorId < cars_.size() ? static_cast<int>(ev.actorId) : -1, ev.assistId < cars_.size() ? static_cast<int>(ev.assistId) : -1, static_cast<float>(ev.targetId) * 0.001f);
+            break;
+        case DmNetEventKind::VortexOpened:
+            OpenVortex(ev.actorId < cars_.size() ? static_cast<int>(ev.actorId) : -1, at);
+            break;
+        case DmNetEventKind::CityEventStart:
+            if (ev.targetId < 0 || ev.targetId > static_cast<int>(DmCityEvent::TankerLoot)) break;
+            StartCityEvent(static_cast<DmCityEvent>(ev.targetId), at);
+            if (ev.targetId == static_cast<int>(DmCityEvent::ConvoyLoot) && ev.actorId == localPlayerIdx_) PushAnnouncer("CONVOI PILLE !", "RAMASSEZ LA FRAPPE ORBITALE", Color{ 255, 214, 52, 255 }, 2.4f);
+            if (ev.targetId == static_cast<int>(DmCityEvent::TankerLoot) && ev.actorId == localPlayerIdx_) PushAnnouncer("CITERNE EN OR PILLEE !", "RAMASSEZ LA FRAPPE ORBITALE", Color{ 255, 214, 52, 255 }, 2.4f);
+            break;
         case DmNetEventKind::OvertimeStart:  if (!overtimeActive_) StartOvertime(arena); break;
         case DmNetEventKind::MatchEnd:
             otWinnerId_ = (ev.actorId < cars_.size()) ? static_cast<int>(ev.actorId) : -1;
@@ -3065,6 +3618,7 @@ NetDmScoreSyncPacket DeathmatchWorld::BuildDmScoreSync() const {
     auto u8 = [](int v) { return static_cast<uint8_t>(std::clamp(v, 0, 255)); };
     s.timeRemaining  = timeRemaining_;
     s.overtimeRadius = overtimeRadius_;
+    s.countdown      = countdown_;
     s.mostWantedId   = (mostWantedId_ >= 0) ? static_cast<uint8_t>(mostWantedId_) : 255;
     s.overtimeActive = overtimeActive_ ? 1 : 0;
     s.blackoutActive = (blackoutTimer_ > 0.0f) ? 1 : 0;
@@ -3092,6 +3646,11 @@ NetDmScoreSyncPacket DeathmatchWorld::BuildDmScoreSync() const {
 
 void DeathmatchWorld::ApplyHostDmScoreSync(const NetDmScoreSyncPacket& sync) {
     if (!isMultiplayer_ || isHost_) return;
+    if (countdown_ > 0.0f && std::isfinite(sync.countdown)) { // The host gives the start
+        const float left = std::clamp(sync.countdown, 0.0f, kDM.countdownSec);
+        countdownHold_   = left >= kDM.countdownSec;
+        if (!countdownHold_ && std::fabs(left - countdown_) > 0.12f) countdown_ = std::max(0.001f, left);
+    }
     if (std::isfinite(sync.timeRemaining)) timeRemaining_ = std::max(0.0f, sync.timeRemaining);
     if (std::isfinite(sync.skyClock) && std::fabs(sync.skyClock - skyClock_) > 0.75f) skyClock_ = std::clamp(sync.skyClock, 0.0f, 1.0e6f);
     mostWantedId_ = (sync.mostWantedId < cars_.size()) ? static_cast<int>(sync.mostWantedId) : -1;
@@ -3118,10 +3677,10 @@ void DeathmatchWorld::ApplyHostDmScoreSync(const NetDmScoreSyncPacket& sync) {
 
 NetDmTrafficPacket DeathmatchWorld::BuildTrafficPacket() const {
     NetDmTrafficPacket p{};
-    p.count = static_cast<uint8_t>(std::min<size_t>(13, traffic_.size()));
+    p.count = static_cast<uint8_t>(std::min<size_t>(kDmTrafficMax, traffic_.size()));
     for (int i = 0; i < p.count; ++i) {
         const auto& u = traffic_[static_cast<size_t>(i)];
-        if (u.alive) p.aliveMask = static_cast<uint16_t>(p.aliveMask | (1u << i));
+        if (u.alive) p.aliveMask |= 1u << i;
         p.x[i] = u.pos.x;
         p.z[i] = u.pos.z;
     }
@@ -3130,7 +3689,7 @@ NetDmTrafficPacket DeathmatchWorld::BuildTrafficPacket() const {
 
 void DeathmatchWorld::ApplyTrafficPacket(const NetDmTrafficPacket& pkt) {
     if (!isMultiplayer_ || isHost_) return;
-    for (int i = 0; i < std::min<int>(pkt.count, static_cast<int>(std::min<size_t>(13, traffic_.size()))); ++i) {
+    for (int i = 0; i < std::min<int>(pkt.count, static_cast<int>(std::min<size_t>(kDmTrafficMax, traffic_.size()))); ++i) {
         DmTrafficUnit& u = traffic_[static_cast<size_t>(i)];
         if (!std::isfinite(pkt.x[i]) || !std::isfinite(pkt.z[i])) continue;
         const bool alive = (pkt.aliveMask & (1u << i)) != 0;
@@ -3139,10 +3698,16 @@ void DeathmatchWorld::ApplyTrafficPacket(const NetDmTrafficPacket& pkt) {
             if (!alive) { u.alive = false; continue; }
             if (!u.alive && u.respawnTimer > 0.0f) continue; // Late packet, just after the explosion
         }
+        if (u.convoy) { // Its explosion has its own event; otherwise the whole convoy drives away
+            const size_t truck = static_cast<size_t>(i - u.convoy + 2);
+            const bool   whole = truck < static_cast<size_t>(kDmTrafficMax) && (pkt.aliveMask & (1u << truck)) != 0;
+            if (alive && !u.alive && convoyLife_ > 0.0f) continue; // Late packet, just after the explosion
+            if (!alive && (u.convoy == 2 || !whole)) { u.alive = false; continue; }
+        }
         if (u.alive && !alive) DestroyTrafficUnit(u, -1);
         if (!u.alive && alive) {
             u.alive = true; u.hp = u.maxHp; u.pos = at;
-            if (u.isTanker) {
+            if (u.isTanker && !u.carrier) { // The golden one is announced by its event
                 audioEvents_.tankerHorn = true;
                 PushAnnouncer("CITERNE FOLLE !", "FAITES-LA SAUTER AU BON ENDROIT", Color{ 255, 138, 32, 255 }, 3.0f);
             }

@@ -17,6 +17,7 @@ struct ControlInput {
     bool  pausePressed   = false; // Rising edge
     bool  fullscreenKey  = false; // Rising edge
     bool  nextMusicTrack = false; // Rising edge: skip to next procedural music track
+    bool  showScores     = false; // Held
     int   quickChatKey   = 0;     // 1..4 rising edge for multiplayer quick chat (0 = none)
 
     // Deathmatch combat controls

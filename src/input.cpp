@@ -165,6 +165,7 @@ void InputManager::Update(float dt, float currentSpeedNorm, const Settings& sett
     out.pausePressed   = IsKeyPressed(KEY_ESCAPE) || pressed(GameAction::Pause);
     out.fullscreenKey  = IsKeyPressed(KEY_F11);
     out.nextMusicTrack = pressed(GameAction::NextTrack);
+    out.showScores     = keyDown(GameAction::Scores) || padDown(GameAction::Scores);
     out.firePrimary    = keyDown(GameAction::FirePrimary) || padDown(GameAction::FirePrimary);
     out.fireSecondary  = pressed(GameAction::FireSecondary);
     out.useFlares      = pressed(GameAction::Flares);

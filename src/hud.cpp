@@ -1,11 +1,15 @@
 #include "hud.h"
+#include "benchmark.h"
 #include "update.h"
 #include "music.h"
 #include "vehicles.h"
 #include "car_look.h"
 #include "raymath.h"
+#include "loading.h"
 
 #include <algorithm>
+#include <chrono>
+#include <future>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -351,7 +355,9 @@ enum OptionId : int {
     OptShadows,
     OptCityDetail,
     OptRenderScale,
-    OptAutoScale,
+    OptFpsTarget,
+    OptLightMode,
+    OptSteady,
     OptCelShading,
     OptInkOutlines,
     OptPostProcess,
@@ -359,6 +365,7 @@ enum OptionId : int {
     OptBlood,
     OptAutoUpdate,
     OptMeasure,
+    OptBenchmark,
     OptChaseMirror,
     OptProximityRadar,
     OptFullscreen,
@@ -371,8 +378,8 @@ enum OptionId : int {
     OptBack
 };
 
-constexpr int kGfxRows[] = { OptLevel, OptVisualQuality, OptReflections, OptShadows, OptCityDetail, OptRenderScale, OptAutoScale,
-                             OptCelShading, OptInkOutlines, OptPostProcess, OptAntiAliasing, OptMeasure, OptBack };
+constexpr int kGfxRows[] = { OptLevel, OptVisualQuality, OptReflections, OptShadows, OptCityDetail, OptRenderScale, OptLightMode, OptFpsTarget, OptSteady,
+                             OptCelShading, OptInkOutlines, OptPostProcess, OptAntiAliasing, OptMeasure, OptBenchmark, OptBack };
 constexpr int kSysRows[] = { OptChaseMirror, OptProximityRadar, OptShowNames, OptBlood, OptCamera, OptUnit, OptAutoUpdate,
                              OptFullscreen, OptVsync, OptFpsLimit, OptShowFps, OptBack };
 constexpr int kGfxRowCount = static_cast<int>(sizeof(kGfxRows) / sizeof(kGfxRows[0]));
@@ -391,7 +398,9 @@ const char* OptionLabel(int id) {
         case OptShadows:        return "Ombres";
         case OptCityDetail:     return "Detail de la ville";
         case OptRenderScale:    return "Definition interne";
-        case OptAutoScale:      return "Definition automatique";
+        case OptFpsTarget:      return "FPS vises";
+        case OptLightMode:      return "Rendu allege";
+        case OptSteady:         return "Image stable";
         case OptCelShading:     return "Cel-Shading (BD)";
         case OptInkOutlines:    return "Contours encres";
         case OptPostProcess:    return "Post-Processing";
@@ -399,6 +408,7 @@ const char* OptionLabel(int id) {
         case OptBlood:          return "Sang";
         case OptAutoUpdate:     return "Mise a jour auto";
         case OptMeasure:        return "Trouver le niveau conseille";
+        case OptBenchmark:      return "Mesurer les FPS";
         case OptChaseMirror:    return "Retro Poursuite";
         case OptProximityRadar: return "Radar Proximite";
         case OptFullscreen:     return "Plein Ecran [F11]";
@@ -414,20 +424,23 @@ const char* OptionLabel(int id) {
 
 const char* OptionHelp(int id) {
     switch (id) {
-        case OptLevel:          return "Regle d'un coup les cinq lignes suivantes. Ultra : tout au maximum. Bas : pour les PC modestes.";
+        case OptLevel:          return "Regle d'un coup les six lignes suivantes. Ultra : tout au maximum. Performance : le plus d'images par seconde.";
         case OptVisualQuality:  return "Realiste : ciel atmospherique multicouche et reflets Fresnel. Standard : leger.";
         case OptReflections:    return "Complets, legers (immeubles proches, moitie moins fins) ou coupes.";
         case OptShadows:        return "Completes, legeres (bords moins doux) ou coupees.";
         case OptCityDetail:     return "Distance a partir de laquelle les immeubles sont simplifies.";
         case OptRenderScale:    return "Finesse de l'image 3D, en % de celle de l'ecran. Les textes restent nets.";
-        case OptAutoScale:      return "Baisse la definition interne quand le PC peine, la remonte des qu'il respire.";
+        case OptLightMode:      return "Une seule passe de finition, arbres et mobilier simplifies : pour les PC modestes.";
+        case OptSteady:         return "Les lignes fines (grilles, cables, balcons) ne scintillent plus. Demande l'anticrenelage.";
+        case OptFpsTarget:      return "Baisse la finesse de la 3D quand le PC ne suit pas, la remonte des qu'il respire. Au-dela de l'ecran, couper la VSync.";
         case OptCelShading:     return "Look BD : ombrage en 3 bandes, ombres froides, reflets nets et demi-teintes.";
         case OptInkOutlines:    return "Contours encres autour des voitures proches (exclusif avec Cel-Shading).";
         case OptPostProcess:    return "Bloom, ACES, etalonnage des couleurs, vignette et aberration chromatique.";
         case OptAntiAliasing:   return "Antialiasing : MSAA 4x, FXAA (passe rapide) ou OFF.";
-        case OptBlood:          return "Eclaboussures rouges quand un pieton est touche. Coupe : poussiere et confettis.";
+        case OptBlood:          return "Eclaboussures rouges et gouttes sur l'ecran quand un pieton est touche. Coupe : poussiere et confettis.";
         case OptAutoUpdate:     return "Cherche une version plus recente sur GitHub au lancement, l'installe et relance le jeu.";
         case OptMeasure:        return "Mesure ce PC pendant quelques secondes, puis choisit le niveau graphique.";
+        case OptBenchmark:      return "Mesure chaque niveau dans les trois villes, environ 4 minutes, et ecrit le resultat dans un fichier.";
         case OptChaseMirror:    return "Affiche le retroviseur en haut au centre en vue Poursuite (toujours present en Cockpit).";
         case OptProximityRadar: return "Signale la direction des voitures toutes proches, a cote de la barre de vie.";
         case OptFullscreen:     return "Plein ecran sans bordure (F11 a tout moment).";
@@ -445,7 +458,8 @@ const char* OptionHelp(int id) {
 // The switch behind an on / off option, nullptr for the others
 bool* OptionFlag(Settings& s, int id) {
     switch (id) {
-        case OptAutoScale:      return &s.autoScale;
+        case OptLightMode:      return &s.lightMode;
+        case OptSteady:         return &s.steadyImage;
         case OptCelShading:     return &s.celShading;
         case OptInkOutlines:    return &s.inkOutlines;
         case OptPostProcess:    return &s.postProcessing;
@@ -477,6 +491,7 @@ std::string OptionValue(const Settings& s, int id) {
         case OptShadows:       return kShadow[std::clamp(s.shadows, 0, 2)];
         case OptCityDetail:    return kDetail[std::clamp(s.cityDetail, 0, 3)];
         case OptRenderScale:   return std::to_string(s.renderScale) + " %";
+        case OptFpsTarget:     return FpsTargetLabel(s.fpsTarget);
         case OptAntiAliasing:  return AntiAliasingLabel(s.antialiasing);
         case OptCamera:        return CameraModeLabel(s.cameraMode);
         case OptFpsLimit:      return FpsLimitLabel(s.fpsLimit);
@@ -496,7 +511,7 @@ MenuAction ChangeOption(Settings& s, int id, int delta) {
     switch (id) {
         case OptLevel: {
             const GraphicsLevel l = GetGraphicsLevel(s);
-            ApplyGraphicsLevel(s, l == GraphicsLevel::Custom ? (delta > 0 ? 3 : 0) : wrap(static_cast<int>(l), kGraphicsLevelCount));
+            ApplyGraphicsLevel(s, l == GraphicsLevel::Custom ? (delta > 0 ? kGraphicsLevelCount - 1 : 0) : wrap(static_cast<int>(l), kGraphicsLevelCount));
             break;
         }
         case OptVisualQuality: s.visualQuality = (s.visualQuality == VisualQuality::Realistic) ? VisualQuality::Standard : VisualQuality::Realistic; break;
@@ -504,6 +519,11 @@ MenuAction ChangeOption(Settings& s, int id, int delta) {
         case OptShadows:       s.shadows     = wrap(s.shadows, 3); break;
         case OptCityDetail:    s.cityDetail  = wrap(s.cityDetail, 4); break;
         case OptRenderScale:   s.renderScale = std::clamp(s.renderScale + delta * kGfx.scaleStep, kGfx.scaleMin, 100); break;
+        case OptFpsTarget: {
+            const int at = static_cast<int>(std::find(std::begin(kFpsTargets), std::end(kFpsTargets), s.fpsTarget) - std::begin(kFpsTargets));
+            s.fpsTarget = kFpsTargets[wrap(at % kFpsTargetCount, kFpsTargetCount)];
+            break;
+        }
         case OptAntiAliasing:  s.antialiasing = static_cast<AntiAliasing>(wrap(static_cast<int>(s.antialiasing), kAntiAliasingCount)); break;
         case OptCamera:        s.cameraMode = static_cast<CameraMode>(wrap(static_cast<int>(s.cameraMode), kCameraModeCount)); break;
         case OptUnit:          s.speedUnit = (s.speedUnit == SpeedUnit::MPH) ? SpeedUnit::KMH : SpeedUnit::MPH; break;
@@ -515,6 +535,7 @@ MenuAction ChangeOption(Settings& s, int id, int delta) {
             break;
         }
         case OptMeasure: return MenuAction::MeasureGraphics;
+        case OptBenchmark: return MenuAction::Benchmark;
         default:         return MenuAction::None;
     }
     return MenuAction::SettingsChanged;
@@ -835,6 +856,40 @@ void HudAndMenus::DrawMusicToast() const {
              WithAlpha(kUi.info, alpha));
 }
 
+void HudAndMenus::DrawBenchmark(const BenchmarkReport& report, const std::string& path) const {
+    const float W = static_cast<float>(GetScreenWidth()), H = static_cast<float>(GetScreenHeight()), k = std::min(W / 1280.0f, H / 720.0f);
+    auto text = [&](const std::string& s, float x, float y, float size, Color c, int align) { // -1 left, 0 centred, 1 right
+        const int f = std::max(10, static_cast<int>(size * k)), w = UiMeasureText(s.c_str(), f);
+        UiDrawText(s.c_str(), static_cast<int>(x - (align == 0 ? 0.5f : align > 0 ? 1.0f : 0.0f) * static_cast<float>(w)), static_cast<int>(y), f, c);
+    };
+    std::vector<std::string> cities, names;
+    for (const BenchmarkRow& r : report.rows) {
+        if (std::find(cities.begin(), cities.end(), r.city) == cities.end()) cities.push_back(r.city);
+        if (std::find(names.begin(), names.end(), r.name) == names.end())    names.push_back(r.name);
+    }
+    const float x0 = W * 0.5f - 480.0f * k, col = 230.0f * k;
+    float y = 70.0f * k;
+    text(report.complete ? "MESURE DES FPS TERMINEE" : "MESURE DES FPS INTERROMPUE", W * 0.5f, y, 34.0f, WHITE, 0);
+    y += 80.0f * k;
+    for (size_t c = 0; c < cities.size(); ++c) text(cities[c], x0 + 500.0f * k + col * static_cast<float>(c), y, 20.0f, kUi.textSecondary, 1);
+    y += 40.0f * k;
+    for (const std::string& n : names) {
+        text(n, x0, y, 20.0f, WHITE, -1);
+        for (const BenchmarkRow& r : report.rows) {
+            if (r.name != n) continue;
+            const float x = x0 + 500.0f * k + col * static_cast<float>(std::find(cities.begin(), cities.end(), r.city) - cities.begin());
+            const Color c = r.fps >= 200.0f ? kUi.success : r.fps >= 60.0f ? WHITE : kUi.danger;
+            text(TextFormat("%.0f FPS", r.fps), x, y, 20.0f, c, 1);
+            text(TextFormat("1%% bas : %.0f", r.low), x, y + 23.0f * k, 13.0f, kUi.textSecondary, 1);
+        }
+        y += 52.0f * k;
+    }
+    y += 26.0f * k;
+    text(path.empty() ? "Le fichier n'a pas pu etre ecrit." : "Resultat complet a envoyer :", W * 0.5f, y, 18.0f, kUi.textSecondary, 0);
+    if (!path.empty()) text(path, W * 0.5f, y + 28.0f * k, 18.0f, kUi.gold, 0);
+    text("Appuyez sur une touche pour revenir au menu", W * 0.5f, H - 50.0f * k, 16.0f, kUi.textSecondary, 0);
+}
+
 void HudAndMenus::DrawNotice() const {
     if (noticeTimer_ <= 0.0f || notice_.empty()) return;
     const UiMetrics m = ComputeUiMetrics();
@@ -845,6 +900,101 @@ void HudAndMenus::DrawNotice() const {
     DrawGlassCard(r, 0.3f, kUi.bgPanel, kUi.info, kUi.info, false, a, true);
     DrawCrispText(notice_.c_str(), static_cast<int>(r.x + 22.0f * m.scale), static_cast<int>(r.y + (h - static_cast<float>(SnapPixelFont(f))) * 0.5f), f,
                   WithAlpha(WHITE, a), WithAlpha(BLACK, a), 1);
+}
+
+float HudAndMenus::GreyAmount(const DeathmatchWorld& dm) {
+    if (dm.IsMatchOver())          return std::clamp(dm.GetEndTime() / 0.60f, 0.0f, 1.0f);
+    if (dm.GetCountdown() > 0.0f)  return 1.0f;
+    return std::clamp((dm.GetGoTimer() - 0.45f) / 0.55f, 0.0f, 1.0f); // Colours come back with GO
+}
+
+// Skyline of the city about to be played, whose windows light up as the loading goes on
+namespace { struct SkylineLook { Color top, low, far, near, window; }; }
+
+static const SkylineLook& SkylineOf(int city) {
+    static const SkylineLook kLooks[3] = {
+        { Color{   8,  8, 22, 255 }, Color{  88, 34, 92, 255 }, Color{ 34, 22, 56, 255 }, Color{ 10, 9, 20, 255 }, Color{ 255, 196, 120, 255 } },
+        { Color{  38, 60, 116, 255 }, Color{ 246, 150, 104, 255 }, Color{ 150, 92, 116, 255 }, Color{ 34, 28, 52, 255 }, Color{ 255, 224, 160, 255 } },
+        { Color{   6, 14, 24, 255 }, Color{  38, 92, 104, 255 }, Color{ 18, 46, 58, 255 }, Color{  6, 14, 22, 255 }, Color{ 255, 214, 140, 255 } }
+    };
+    return kLooks[std::clamp(city, 0, 2)];
+}
+
+void HudAndMenus::DrawCityBackdrop(int city, float progress) const {
+    const int       c = std::clamp(city, 0, 2);
+    const SkylineLook& k = SkylineOf(c);
+    const UiMetrics m = ComputeUiMetrics();
+    const float     done = std::clamp(progress, 0.0f, 1.0f);
+    const int       W = static_cast<int>(m.sw), H = static_cast<int>(m.sh);
+    DrawRectangleGradientV(0, 0, W, static_cast<int>(m.sh * 0.80f) + 1, k.top, k.low);
+    auto rnd = [](uint32_t v) { v ^= v >> 15; v *= 2246822519u; v ^= v >> 13; v *= 3266489917u; v ^= v >> 16; return static_cast<float>(v & 0xFFFFu) / 65535.0f; };
+    for (int layer = 0; layer < 2; ++layer) {
+        float x = -10.0f * m.scale - (layer ? 30.0f * m.scale : 0.0f);
+        const float unit = m.sh / 100.0f, base = m.sh * (layer ? 0.86f : 0.80f);
+        for (uint32_t i = 0; x < m.sw; ++i) {
+            const uint32_t id = i * 97u + static_cast<uint32_t>(layer) * 5003u + static_cast<uint32_t>(c) * 90001u + 17u;
+            const float bw = unit * (6.0f + 7.0f * rnd(id)), bh = unit * ((layer ? 12.0f : 26.0f) + (c == 1 ? 18.0f : 34.0f) * rnd(id + 1u) * rnd(id + 2u));
+            DrawRectangleRec({ std::floor(x), std::floor(base - bh), std::ceil(bw), std::ceil(m.sh - base + bh) }, layer ? k.near : k.far);
+            if (rnd(id + 3u) > 0.6f) DrawRectangleRec({ x + bw * 0.47f, base - bh - unit * 5.0f, std::max(1.0f, unit * 0.22f), unit * 5.0f }, layer ? k.near : k.far);
+            const float ww = unit * 0.62f, wh = unit * 0.85f, sx = unit * 1.35f, sy = unit * 2.0f;
+            for (float wy = base - bh + sy; layer && wy < m.sh * 0.98f; wy += sy) for (float wx = x + sx * 0.6f; wx + ww < x + bw - sx * 0.3f; wx += sx) {
+                const float r = rnd(static_cast<uint32_t>(wx * 13.0f) * 31u + static_cast<uint32_t>(wy * 7.0f) + id);
+                if (r > 0.52f * done) continue; // One more window for each step
+                DrawRectangleRec({ std::floor(wx), std::floor(wy), std::ceil(ww), std::ceil(wh) }, Fade(k.window, 0.45f + 0.5f * rnd(static_cast<uint32_t>(r * 9e6f))));
+            }
+            x += bw + unit * (layer ? 0.4f : 1.6f) * rnd(id + 4u);
+        }
+    }
+    DrawRectangleGradientV(0, static_cast<int>(m.sh * 0.52f), W, H - static_cast<int>(m.sh * 0.52f), Fade(BLACK, 0.0f), Fade(BLACK, 0.88f));
+}
+
+void HudAndMenus::DrawLoadingScreen(int city, const char* step, float progress, bool canLeave) const {
+    static const char* kTips[] = {
+        "Tire sur un immeuble affaibli : il peut s'effondrer sur les autres.", "Garde tes leurres pour les missiles, pas pour la mitrailleuse.",
+        "La nitro sert aussi a s'enfuir.", "Les camions-citernes explosent : reste loin, ou attire un rival a cote.",
+        "Ramasse les pads orange pour trouver une arme lourde.", "Le harpon accroche la voiture visee.",
+        "Pousse un rival contre un mur : le plaquage peut le tuer.", "Une roquette renverse l'immeuble de l'autre cote, la mitrailleuse le fait tomber vers toi.",
+        "Tiens un long derapage au frein a main : il remplit la nitro.", "L'arme d'une borne se voit de loin : choisis celle qui te manque.",
+        "Relache la gachette avant la surchauffe : la Gatling refroidit plus vite qu'elle ne se debloque.", "Le camion du convoi blinde porte la frappe orbitale : detruis-le et ramasse-la.",
+        "Leurres laches a la derniere demi-seconde : le missile repart vers celui qui l'a tire.", "Un virage serre juste avant l'impact fait rater le missile.",
+        "Switch t'echange avec une autre voiture au hasard : garde-le pour quand un missile arrive.",
+        "Une frappe orbitale arrive ? Quitte les cercles rouges, ou descends dans un tunnel.", "Patate chaude sur le toit : touche une autre voiture avant la fin du compte a rebours." };
+    DrawCityBackdrop(city, progress);
+    const int       c = std::clamp(city, 0, 2);
+    const SkylineLook& k = SkylineOf(c);
+    const UiMetrics m = ComputeUiMetrics();
+    const float     done = std::clamp(progress, 0.0f, 1.0f), t = static_cast<float>(GetTime());
+    const int   f1 = std::clamp(static_cast<int>(std::round(54.0f * m.scale)), 28, 96), f2 = std::clamp(static_cast<int>(std::round(15.0f * m.scale)), 12, 26);
+    const float left = std::round(m.sw * 0.06f), y = m.sh * 0.76f;
+    DrawCrispText(DmCityLabel(static_cast<DmCity>(c)), static_cast<int>(left), static_cast<int>(y - static_cast<float>(f1) - 16.0f * m.scale), f1, WHITE, BLACK, 2);
+    const Rectangle bar{ left, std::round(y), std::round(m.sw * 0.88f), std::max(4.0f, std::round(6.0f * m.scale)) };
+    DrawRectangleRec(bar, Fade(WHITE, 0.16f));
+    DrawRectangleRec({ bar.x, bar.y, bar.width * done, bar.height }, k.window);
+    const float glow = 0.35f + 0.25f * std::sin(t * 5.0f);
+    DrawRectangleRec({ bar.x + bar.width * done - 3.0f * m.scale, bar.y - 2.0f * m.scale, 6.0f * m.scale, bar.height + 4.0f * m.scale }, Fade(WHITE, glow));
+    char pct[16];
+    std::snprintf(pct, sizeof(pct), "%d %%", static_cast<int>(std::round(done * 100.0f)));
+    DrawCrispText(step, static_cast<int>(left), static_cast<int>(y + 18.0f * m.scale), f2, WHITE, BLACK, 1);
+    DrawCrispText(pct, static_cast<int>(bar.x + bar.width) - UiMeasureText(pct, f2), static_cast<int>(y + 18.0f * m.scale), f2, WHITE, BLACK, 1);
+    DrawCrispText(kTips[static_cast<size_t>(loadingTip) % (sizeof(kTips) / sizeof(kTips[0]))], static_cast<int>(left), static_cast<int>(y + 48.0f * m.scale), f2, kUi.textSecondary, BLACK, 1);
+    if (canLeave) DrawCrispText("Echap : retour au menu", static_cast<int>(left), static_cast<int>(y + 78.0f * m.scale), f2, kUi.textMuted, BLACK, 1);
+}
+
+void HudAndMenus::DrawCityLoading(int city, const char* step, float progress, float alpha) const {
+    if (alpha <= 0.0f) return;
+    const UiMetrics m = ComputeUiMetrics();
+    const float done = std::clamp(progress, 0.0f, 1.0f), w = std::round(350.0f * m.scale), x = m.sw - w - m.pad, y = m.sh - std::round(24.0f * m.scale);
+    const int   f = std::clamp(static_cast<int>(std::round(12.0f * m.scale)), 10, 18);
+    const Color c = SkylineOf(city).window;
+    char txt[96], pct[16];
+    std::snprintf(txt, sizeof(txt), "%s : %s", DmCityLabel(static_cast<DmCity>(std::clamp(city, 0, 2))), done >= 1.0f ? "pret" : step);
+    std::snprintf(pct, sizeof(pct), "%d %%", static_cast<int>(done * 100.0f));
+    DrawRectangleRounded({ x - 10.0f, y - 6.0f, w + 20.0f, 25.0f * m.scale }, 0.3f, 5, WithAlpha(Color{ 5, 7, 16, 215 }, alpha));
+    DrawTextFitted(txt, static_cast<int>(x), static_cast<int>(y - 2.0f), static_cast<int>(w * 0.84f), f, 9, WHITE, false, 1, alpha);
+    DrawTextRightFitted(pct, static_cast<int>(x + w), static_cast<int>(y - 2.0f), 60, f, 9, c, false, 1, alpha);
+    const Rectangle bar{ x, y + 13.0f * m.scale, w, std::max(3.0f, std::round(3.0f * m.scale)) };
+    DrawRectangleRec(bar, WithAlpha(Color{ 255, 255, 255, 44 }, alpha));
+    DrawRectangleRec({ bar.x, bar.y, bar.width * done, bar.height }, WithAlpha(c, alpha));
 }
 
 // Alone on the screen, while the game starts
@@ -1114,7 +1264,7 @@ MenuAction HudAndMenus::UpdateMainMenu(const ControlInput& input, Settings& s, b
                 }
                 bool unused = false;
                 const bool isArrowRow = ((optionsTab_ == 0 || optionsTab_ == 3) && !OptionIsOn(s, OptionAt(optionsTab_, i), unused)
-                                          && OptionAt(optionsTab_, i) != OptBack && OptionAt(optionsTab_, i) != OptMeasure)
+                                          && OptionAt(optionsTab_, i) != OptBack && OptionAt(optionsTab_, i) != OptMeasure && OptionAt(optionsTab_, i) != OptBenchmark)
                                      || (optionsTab_ == 1 && (i == AudMusicMode || i == AudMusicTrack));
                 if (isArrowRow && CheckCollisionPointRec(mp, OptArrowRect(L, i, false, optionsTab_))) {
                     delta = -1;
@@ -1512,11 +1662,11 @@ void HudAndMenus::DrawMainMenu(const Settings& s, const PlayerProfile& profile) 
             for (int i = 0; i < OptRowCount(optionsTab_); ++i) {
                 const int  id  = OptionAt(optionsTab_, i);
                 const bool sel = (i == optionsIdx_);
-                const Color ac = (id == OptBack) ? kUi.danger : (id == OptLevel || id == OptMeasure) ? kUi.gold : kUi.info;
+                const Color ac = (id == OptBack) ? kUi.danger : (id == OptLevel || id == OptMeasure || id == OptBenchmark) ? kUi.gold : kUi.info;
                 const Rectangle r = drawOptRowBase(i, optionsTab_, sel, ac);
                 const float cy = r.y + r.height * 0.5f;
-                if (id == OptBack || id == OptMeasure) {
-                    const char* txt = (id == OptBack) ? "<<  RETOUR AU MENU PRINCIPAL" : "TROUVER LE NIVEAU CONSEILLE";
+                if (id == OptBack || id == OptMeasure || id == OptBenchmark) {
+                    const char* txt = (id == OptBack) ? "<<  RETOUR AU MENU PRINCIPAL" : (id == OptBenchmark) ? "MESURER LES FPS" : "TROUVER LE NIVEAU CONSEILLE";
                     const int f = FitFontSize(txt, static_cast<int>(r.width - 24.0f), lblMaxFont, 11);
                     DrawCrispText(txt, static_cast<int>(r.x + (r.width - static_cast<float>(UiMeasureText(txt, f))) * 0.5f), static_cast<int>(cy - static_cast<float>(f) * 0.5f),
                                   f, WithAlpha(sel ? WHITE : ac, fade), WithAlpha(BLACK, fade), 1);
@@ -1922,13 +2072,12 @@ float HudAndMenus::DrawFpsCounter(const Settings& settings, float yOverride) con
     if (!settings.showFps) return (yOverride >= 0.0f) ? yOverride : 0.0f;
     const UiMetrics m = ComputeUiMetrics();
     const float sc = m.scale;
-    float dtMs = std::clamp(GetFrameTime() * 1000.0f, 0.5f, 250.0f);
-    smoothFrameMs_ += (dtMs - smoothFrameMs_) * 0.12f;
-    int fps = std::max(1, static_cast<int>(std::round(1000.0f / std::max(0.5f, smoothFrameMs_))));
+    fpsMeter_.Add(GetFrameTime());
+    const int fps = std::max(1, static_cast<int>(std::round(fpsMeter_.shownFps)));
 
     Color col = (fps >= 60) ? kUi.success : ((fps >= 35) ? kUi.warning : kUi.danger);
     char buf[32];
-    std::snprintf(buf, sizeof(buf), "%3d FPS  |  %.1f ms", fps, smoothFrameMs_);
+    std::snprintf(buf, sizeof(buf), "%3d FPS  |  %.1f ms", fps, fpsMeter_.shownMs);
     int f = std::clamp(static_cast<int>(std::round(12.0f * sc)), 10, 15);
     float w = std::max(std::round(148.0f * sc), static_cast<float>(UiMeasureText(buf, f)) + 20.0f);
     float h = std::round(24.0f * sc);

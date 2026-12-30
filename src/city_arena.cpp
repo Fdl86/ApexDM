@@ -365,6 +365,7 @@ void CityArena::BuildCityLayout() {
     staticCells_.clear();
 
     BuildRoadStructures();
+    BuildSightBlocks();
     const float rRing = kDM.ringRoadRadius, yRing = kDM.ringRoadY, yTun = kDM.tunnelY;
 
     // --- Explosive clusters: 12 corner lots next to major intersections + 2 underground parkings ---
@@ -858,6 +859,25 @@ void CityArena::PlaceStreetFurniture() {
             }
         }
     }
+    // Lived-in streets: cars parked half on the pavement, terraces, scooters, poster columns, hydrants (own draw: the rest of the city stays the same)
+    uint32_t live = seed_ * 2654435761u + 0x11FEu;
+    if (live == 0u) live = 1u;
+    static const Color kPaints[8] = { Color{ 196, 198, 202, 255 }, Color{ 44, 46, 52, 255 }, Color{ 232, 232, 228, 255 }, Color{ 128, 30, 32, 255 }, Color{ 36, 62, 104, 255 }, Color{ 104, 110, 112, 255 }, Color{ 70, 92, 78, 255 }, Color{ 186, 156, 108, 255 } };
+    for (int a = 0; a < 8; ++a) for (int k = 0; k < kDM.gridBlocks; ++k) for (int s = -1; s <= 1; s += 2) for (int axis = 0; axis < 2; ++axis) for (int q = 0; q < 5; ++q) {
+        const float av = AvenueCenterCoord(a), side = static_cast<float>(s), along = BlockCenterCoord(k) - 32.0f + 16.0f * static_cast<float>(q), roll = Rng01(live);
+        const Color paint = kPaints[RngNext(live) % 8u];
+        const bool  flip = (RngNext(live) & 1u) != 0u;
+        CityLightPropKind kind = CityLightPropKind::Hydrant;
+        float off = 12.7f, yaw = axis == 0 ? (flip ? PI : 0.0f) : (flip ? -PI * 0.5f : PI * 0.5f), room = 1.0f;
+        if (roll < 0.36f)      { kind = roll < 0.07f ? CityLightPropKind::ParkedVan : CityLightPropKind::ParkedCar; off = 11.9f; room = 1.4f; }
+        else if (roll < 0.52f) { kind = CityLightPropKind::Cafe; off = 15.6f; room = 1.7f; }
+        else if (roll < 0.66f) { kind = CityLightPropKind::Scooter; off = 13.0f; yaw += PI * 0.5f + (flip ? 0.2f : -0.2f); }
+        else if (roll < 0.73f) { kind = CityLightPropKind::Posters; off = 13.6f; }
+        else if (roll < 0.82f) { off = 12.6f; }
+        else continue;
+        if (axis == 0) place(kind, av + side * off, along, yaw, paint, room);
+        else           place(kind, along, av + side * off, yaw, paint, room);
+    }
 }
 
 // ============================================================================
@@ -1059,6 +1079,16 @@ void CityArena::RebuildSpatialGrid() {
     const size_t totalCells = static_cast<size_t>(gridDim_ * gridDim_);
     buildingCells_.assign(totalCells, {});
     staticCells_.assign(totalCells, {});
+    sightCells_.assign(totalCells, {});
+    for (size_t i = 0; i < sight_.size(); ++i) { // Plan coordinates
+        const auto& s = sight_[i];
+        float lo[2] = { 1e9f, 1e9f }, hi[2] = { -1e9f, -1e9f };
+        for (int e = 0; e < 2; ++e) for (float l : { s.lat0[e], s.lat1[e] }) {
+            const float along = e ? s.len : 0.0f, p[2] = { s.o.x + s.dir.x * along - s.dir.y * l, s.o.y + s.dir.y * along + s.dir.x * l };
+            for (int k = 0; k < 2; ++k) { lo[k] = std::min(lo[k], p[k]); hi[k] = std::max(hi[k], p[k]); }
+        }
+        InsertAABBIntoGrid(sightCells_, static_cast<int>(i), lo[0] - 6.0f, hi[0] + 6.0f, lo[1] - 6.0f, hi[1] + 6.0f);
+    }
     for (size_t i = 0; i < buildings_.size(); ++i) { // World coordinates
         const auto& b = buildings_[i];
         const float ex = std::fabs(b.cosY) * b.halfW + std::fabs(b.sinY) * b.halfD + 4.0f, ez = std::fabs(b.sinY) * b.halfW + std::fabs(b.cosY) * b.halfD + 4.0f;
@@ -1126,16 +1156,32 @@ float CityArena::EvalRoadSurfaceHeight(float x, float z, float prevY, Vector3& o
             if (b.state != CityBuildingState::Rubble) continue;
             const Vector2 l = b.ToLocal(x, z);
             const float nx = std::fabs(l.x) / b.halfW, nz = std::fabs(l.y) / b.halfD, k = std::max(nx, nz);
-            const float ry = b.center.y + kDM.rubbleHeight * (1.0f - k);
+            const float ry = RuinHeightAt(b, x, z);
             if (k >= 1.0f || ry <= y || ry > prevY + kDM.surfaceStepUp) continue;
             y = ry;
             grad = (nx > nz) ? b.DirToWorld(-std::copysign(kDM.rubbleHeight / b.halfW, l.x), 0.0f)
                              : b.DirToWorld(0.0f, -std::copysign(kDM.rubbleHeight / b.halfD, l.y));
+            if (hill_ > 0.0f) {
+                grad.x += (Lookup(x + 1.5f, z).h - Lookup(x - 1.5f, z).h) / 3.0f;
+                grad.y += (Lookup(x, z + 1.5f).h - Lookup(x, z - 1.5f).h) / 3.0f;
+            }
         }
     }
     outNormal    = Vector3Normalize({ -grad.x, 1.0f, -grad.y });
     outUnderRoof = s.roof;
     return y;
+}
+
+// The heap is laid on the slope: same height above the ground everywhere
+float CityArena::RuinHeightAt(const CityBuilding& b, float x, float z) const {
+    const Vector2 l = b.ToLocal(x, z);
+    const float k = std::max(std::fabs(l.x) / b.halfW, std::fabs(l.y) / b.halfD);
+    return k >= 1.0f ? -1e9f : TerrainY(x, z) + kDM.rubbleHeight * (1.0f - k);
+}
+
+CityArena::Ground CityArena::GroundKindAt(float x, float z) const {
+    const Vector2 p = ToPlan(x, z);
+    return InTrench(p.x, p.y) ? Ground::Trench : (InCanal(p.x, p.y) ? Ground::Water : Ground::Street);
 }
 
 float CityArena::GroundHeightAt(Vector3 pos) const {
@@ -1247,6 +1293,26 @@ CityArenaSample CityArena::SampleGroundAndWalls(Vector3 pos, float radius, float
     return out;
 }
 
+// Segment against the six faces of the slice, in fractions of the segment
+bool CityArena::SightBlock::Hit(Vector3 a, Vector3 b, float maxT, float& outT) const {
+    if (std::min(a.y, b.y) > std::max(hi[0], hi[1]) || std::max(a.y, b.y) < std::min(lo[0], lo[1])) return false;
+    float t0 = 0.0f, t1 = maxT;
+    auto face = [&](float fa, float fb) { // Positive inside
+        if (fa < 0.0f && fb < 0.0f) return false;
+        if (fa < 0.0f)      t0 = std::max(t0, fa / (fa - fb));
+        else if (fb < 0.0f) t1 = std::min(t1, fa / (fa - fb));
+        return t0 <= t1;
+    };
+    const float sa = (a.x - o.x) * dir.x + (a.z - o.y) * dir.y, sb = (b.x - o.x) * dir.x + (b.z - o.y) * dir.y;
+    const float la = (a.z - o.y) * dir.x - (a.x - o.x) * dir.y, lb = (b.z - o.y) * dir.x - (b.x - o.x) * dir.y;
+    auto edge = [&](const float (&e)[2], float s) { return e[0] + (e[1] - e[0]) * s / len; };
+    if (!face(sa, sb) || !face(len - sa, len - sb) ||
+        !face(la - edge(lat0, sa), lb - edge(lat0, sb)) || !face(edge(lat1, sa) - la, edge(lat1, sb) - lb) ||
+        !face(a.y - edge(lo, sa), b.y - edge(lo, sb)) || !face(edge(hi, sa) - a.y, edge(hi, sb) - b.y)) return false;
+    outT = t0;
+    return true;
+}
+
 bool CityArena::RaycastLOS(Vector3 from, Vector3 to, float& outHitDist, int& outHitBuildingIdx) const {
     const Vector3 diff = Vector3Subtract(to, from);
     const float dist = Vector3Length(diff);
@@ -1269,10 +1335,22 @@ bool CityArena::RaycastLOS(Vector3 from, Vector3 to, float& outHitDist, int& out
         lastCell = cell;
         for (int bIdx : buildingCells_[cell]) {
             const auto& b = buildings_[static_cast<size_t>(bIdx)];
-            if (b.state == CityBuildingState::Rubble) continue;
             const Vector2 o = b.ToLocal(from.x, from.z);
             const Vector3 ro{ o.x, from.y - b.center.y, o.y }, d{ rd.x * b.cosY - rd.z * b.sinY, rd.y, rd.x * b.sinY + rd.z * b.cosY };
             float t = 0.0f;
+            if (b.state == CityBuildingState::Rubble) { // The heap as it is drawn, with the slabs standing in it: laid on the slope, followed step by step
+                if (!RayAABB(ro, d, bestT, { -b.halfW, -12.0f, -b.halfD }, { b.halfW, 12.0f, b.halfD }, t) || t >= bestT) continue;
+                for (; t < bestT + 0.7f; t += 0.7f) {
+                    const float q = std::min(t, bestT);
+                    const float k = std::max(std::fabs(ro.x + d.x * q) / b.halfW, std::fabs(ro.z + d.z * q) / b.halfD);
+                    if (k > 1.001f) break;
+                    const float top = kDM.rubbleHeight * kDM.rubbleSightMult * (1.0f - std::pow(k / 1.12f, 1.5f));
+                    if (from.y + rd.y * q - TerrainY(from.x + rd.x * q, from.z + rd.z * q) > top) continue;
+                    bestT = q; hitB = -1; hit = true;
+                    break;
+                }
+                continue;
+            }
             if (RayAABB(ro, d, bestT, { -b.halfW, -3.0f, -b.halfD }, { b.halfW, b.height + b.yOffset, b.halfD }, t) && t < bestT) {
                 bestT = t; hitB = bIdx; hit = true;
             }
@@ -1322,7 +1400,12 @@ bool CityArena::RaycastLOS(Vector3 from, Vector3 to, float& outHitDist, int& out
             for (int sIdx : staticCells_[cells[c]]) {
                 const auto& s = staticSolids_[static_cast<size_t>(sIdx)];
                 float t = 0.0f;
+                if (s.hidden) continue; // Lowered for the noses of the cars: the drawn shape is in sight_
                 if (RayAABB(a, d, std::min(1.0f, segHit), { s.minX, s.minY, s.minZ }, { s.maxX, s.maxY, s.maxZ }, t)) segHit = std::min(segHit, t);
+            }
+            for (int sIdx : sightCells_[cells[c]]) {
+                float t = 0.0f;
+                if (sight_[static_cast<size_t>(sIdx)].Hit(a, b, std::min(1.0f, segHit), t)) segHit = std::min(segHit, t);
             }
         }
         if (segHit <= 1.0f) {
@@ -1377,6 +1460,17 @@ Matrix CityBuilding::CollapseMatrix(int section) const {
     sink = std::max(sink, lift);
     const Matrix m = bend(section);
     return MatrixMultiply(MatrixMultiply(m, MatrixTranslate(0.0f, -sink, 0.0f)), place);
+}
+
+void CityBuilding::FallRect(float& len, float& half) const {
+    const float fx = std::fabs(fallDir.x * cosY - fallDir.y * sinY), fz = std::fabs(fallDir.x * sinY + fallDir.y * cosY);
+    len  = fx * halfW + fz * halfD + FallLength() + 1.0f;
+    half = fz * halfW + fx * halfD + 1.0f;
+}
+
+float CityBuilding::FallWarning() const {
+    if (state == CityBuildingState::Rubble || !collapseTold || collapseTimer > kDM.collapseLandStart + 0.35f) return 0.0f;
+    return std::clamp((collapseTimer + collapseDelay) / std::max(0.1f, collapseDelay + kDM.collapseLandStart), 0.02f, 1.0f);
 }
 
 bool CityBuilding::InFallZone(float x, float z, float pad) const {

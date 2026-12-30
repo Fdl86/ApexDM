@@ -3,11 +3,12 @@
 #include "raylib.h"
 #include <cmath>
 #include <cstdint>
+#include <string>
 
 namespace game {
 
 inline constexpr const char* kGameTitle   = "APEX DEATHMATCH";
-inline constexpr const char* kGameVersion = "3.8.1"; // First three numbers: GitHub adds the fourth one
+inline constexpr const char* kGameVersion = "3.9.0"; // First three numbers: GitHub adds the fourth one
 
 // Online and LAN play are kept in the code but stay unreachable from the menu until new Epic identifiers are supplied
 inline constexpr bool kMultiplayerEnabled = true;
@@ -108,8 +109,8 @@ inline const char* DmCityLabel(DmCity c) {
 }
 
 // Graphics level: a shortcut that sets the five heavy options below at once
-enum class GraphicsLevel : int { Low = 0, Medium, High, Ultra, Custom };
-inline constexpr int kGraphicsLevelCount = 4; // Custom is only a result
+enum class GraphicsLevel : int { Performance = 0, Low, Medium, High, Ultra, Custom };
+inline constexpr int kGraphicsLevelCount = 5; // Custom is only a result
 
 struct GraphicsPreset {
     const char*   name;
@@ -118,17 +119,21 @@ struct GraphicsPreset {
     int           shadows;     // 0 off (dark disc under the cars), 1 light, 2 full
     int           cityDetail;  // 0..3: distance where the buildings become simpler
     int           renderScale; // % of the definition of the screen
+    bool          lightMode;   // One finishing pass, furniture simplified at once
 };
 
 inline constexpr GraphicsPreset kGraphicsPresets[kGraphicsLevelCount] = {
-    { "BAS",    VisualQuality::Standard,  0, 0, 0, 75 },
-    { "MOYEN",  VisualQuality::Realistic, 1, 1, 1, 85 },
-    { "ELEVE",  VisualQuality::Realistic, 1, 2, 2, 100 },
-    { "ULTRA",  VisualQuality::Realistic, 2, 2, 3, 100 }
+    { "PERFORMANCE", VisualQuality::Standard, 0, 0, 0, 60, true },
+    { "BAS",    VisualQuality::Standard,  0, 0, 0, 75, false },
+    { "MOYEN",  VisualQuality::Realistic, 1, 1, 1, 85, false },
+    { "ELEVE",  VisualQuality::Realistic, 1, 2, 2, 100, false },
+    { "ULTRA",  VisualQuality::Realistic, 2, 2, 3, 100, false }
 };
 
 struct GraphicsParams {
     float lodDist[4]       = { 70.0f, 120.0f, 200.0f, 340.0f };  // Simplified buildings beyond this distance (m)
+    float propLod[4]       = { 45.0f, 60.0f, 100.0f, 130.0f };    // Simplified trees and furniture
+    float propDist         = 260.0f, propDistLight = 140.0f;     // Furniture no longer drawn
     float viewDist[4]      = { 480.0f, 640.0f, 900.0f, 900.0f };
     float lodDistRefl      = 130.0f;
     float reflDist[3]      = { 0.0f, 190.0f, 460.0f };
@@ -154,10 +159,15 @@ enum class DmWeaponKind : uint8_t {
     Mines          = 3,
     Emp            = 4,
     NitroRam       = 5,
-    SuperOrbital   = 6
+    SuperOrbital   = 6,
+    Switch         = 7,
+    OrbitalStrike  = 8,   // Carried by the armoured convoy only
+    HotPotato      = 9,
+    BlackHole      = 10,
+    Ghost          = 11
 };
 
-inline constexpr int kDmWeaponKindCount = 7;
+inline constexpr int kDmWeaponKindCount = 12;
 
 enum class AppState : int {
     Menu = 0,
@@ -237,6 +247,12 @@ struct CelShadingParams {
     float inkMaxScale       = 2.20f;   // Max thickness scale (far)
     float inkFadeStart      = 70.0f;   // Outline starts fading with distance (m)
     float inkFadeEnd        = 230.0f;  // Outline fully faded (m)
+    // Coloured outline of the opponents, always on: about 4 pixels wide at every distance
+    float rivalThickness    = 0.070f;
+    float rivalMinScale     = 0.55f;
+    float rivalMaxScale     = 20.0f;
+    float rivalFadeStart    = 260.0f;
+    float rivalFadeEnd      = 320.0f;
     float inkAlpha          = 0.92f;   // Anthracite outline opacity
     unsigned char inkR      = 30;      // Anthracite ink color
     unsigned char inkG      = 32;
@@ -272,7 +288,7 @@ inline constexpr int kMouseCode = 1000;
 inline constexpr int kPadCode   = 2000;
 
 enum class GameAction : int {
-    Throttle = 0, Brake, SteerLeft, SteerRight, Handbrake, Nitro, FirePrimary, FireSecondary, Flares, Camera, LookBack, Reset, NextTrack, Pause, Count
+    Throttle = 0, Brake, SteerLeft, SteerRight, Handbrake, Nitro, FirePrimary, FireSecondary, Flares, Camera, LookBack, Reset, NextTrack, Pause, Scores, Count
 };
 inline constexpr int kActionCount = static_cast<int>(GameAction::Count);
 
@@ -304,7 +320,8 @@ inline const ActionSpec kActions[kActionCount] = {
     { "lookback",  "Regarder derriere",      { { KEY_V, 0 },         kPadCode + GAMEPAD_BUTTON_LEFT_THUMB } },
     { "reset",     "Replacer la voiture",    { { 0, 0 },             0 } },
     { "nexttrack", "Musique suivante",       { { 0, 0 },             0 } },
-    { "pause",     "Pause",                  { { KEY_P, 0 },         kPadCode + GAMEPAD_BUTTON_MIDDLE_RIGHT } }
+    { "pause",     "Pause",                  { { KEY_P, 0 },         kPadCode + GAMEPAD_BUTTON_MIDDLE_RIGHT } },
+    { "scores",    "Voir le classement",     { { KEY_TAB, 0 },       kPadCode + GAMEPAD_BUTTON_MIDDLE_LEFT } }
 };
 
 struct ControlParams {
@@ -406,14 +423,17 @@ struct DeathmatchParams {
     float buildingTallHp       = 180.0f;
     float buildingTallThreshH  = 45.0f;
     float collapseDur          = 3.4f;
-    float trembleMinSec        = 1.0f;   // A beaten building shakes for a while before it falls
-    float trembleMaxSec        = 3.0f;
+    float trembleMinSec        = 2.0f;   // A beaten building shakes for a while before it falls
+    float trembleMaxSec        = 3.5f;
     float collapseCrushStart   = 0.5f;
     float collapseCrushEnd     = 3.0f;
     float collapseLandStart    = 1.7f;   // The top of the building reaches the street
     float collapseCrushPad     = 4.0f;
     float collapseCrushDmg     = 150.0f;
-    float rubbleHeight         = 2.2f;
+    float rubbleHeight         = 2.2f;   // Above the ground right below: the heap follows the slope
+    float rubbleSkirt          = 1.2f;   // Its rim goes that deep into the ground
+    float rubbleSightMult      = 1.25f;  // Shots and sight: height of the heap with the slabs standing in it
+    float railSightHeight      = 0.85f;  // Shots and sight: guardrails of the ring road and of its slip roads
 
     // Explosive props (chain reactions)
     float propHp               = 25.0f;
@@ -462,11 +482,16 @@ struct DeathmatchParams {
     float facadeCarDmg         = 1.3f;    // Per m/s above that speed
     float aiWallRest           = 11.0f;    // Bots without a target shoot at the buildings: seconds between two of them
     float aiWallHold           = 5.5f;
+    float aiWallClear          = 30.0f;    // Not a building with a car hidden that close behind it (m)
+    int   bitsMaxHigh          = 340;    // Pieces of cars and buildings lying around
+    int   bitsMaxLow           = 90;
+    float bitsLife             = 17.0f;
+    float wreckLife            = 18.0f;
     int   debrisMaxHigh        = 260;
     int   debrisMaxLow         = 120;
-    float gatlingHeatPerSec    = 18.0f;  // 5.5 s of continuous fire
-    float gatlingCoolPerSec    = 32.0f;
-    float gatlingOverheatLock  = 2.0f;
+    float gatlingHeatPerSec    = 24.0f;  // 4.2 s of continuous fire: a tall building, never a Juggernaut from the front
+    float gatlingCoolPerSec    = 45.0f;  // 2.3 s from full: releasing in time always beats overheating
+    float gatlingOverheatLock  = 3.0f;
     float gatlingRange         = 90.0f;
     float gatlingConeDeg       = 18.0f;
     float gatlingConeCos       = 0.9510565f; // cos(18 deg)
@@ -474,7 +499,8 @@ struct DeathmatchParams {
     float bulletHitShake       = 0.17f;  // Camera shake when the player takes a bullet (0..1)
 
     // Countermeasures: Flares
-    float botFlaresSec         = 0.45f;  // Bots only: how long before the impact they react, more or less
+    float botFlaresSec         = 1.0f;   // Bots only: how long before the impact they react, more or less
+    float flaresReturnSec      = 0.5f;   // Released this close to the impact: the missile goes back to the car that fired it
     int   flaresCount          = 8;
     float flaresLife           = 1.2f;
     float flaresBreakRadius    = 200.0f; // Any missile on its way: pressing as soon as the alert shows must work
@@ -493,8 +519,9 @@ struct DeathmatchParams {
     float missileSplashDmg     = 60.0f;
     float missileSplashRadius  = 8.0f;
     float missileBldgDmg       = 120.0f;
-    float missileSpeed         = 105.0f;
-    float missileTurnRate      = 3.4f;
+    float missileSpeed         = 75.0f;      // 270 km/h: 2.3 s to react from the longest range
+    float missileTurnRate      = 0.9f;       // rad/s: a hard turn at the last moment throws it off
+    float missileLife          = 8.0f;       // Long enough to catch a car running straight ahead
     float missileLockTime      = 0.85f;
     float missileLockRange     = 170.0f;
     float missileLockConeDeg   = 22.0f;      // Bots only: the player locks anything visible on the screen
@@ -534,6 +561,52 @@ struct DeathmatchParams {
     float superSpeed           = 150.0f;
     float superSalvoInterval   = 0.08f;
 
+    int   switchAmmo           = 1;
+    float switchKillSec        = 3.0f;   // The other car dies this soon after the exchange: the kill goes to the one who asked for it
+
+    // Orbital strike: circles announced on the whole map, then columns of fire one after the other
+    int   strikeZones          = 12;
+    int   strikeOnCars         = 6;      // Of those, around opponents drawn at random
+    float strikeAround         = 10.0f;  // Off the place where the car would be at the impact
+    float strikeLeadMin        = 0.70f;  // Share of the way it has the time to drive before the impact
+    float strikeLeadMax        = 1.0f;
+    float strikeRadius         = 15.0f;
+    float strikeGap            = 4.0f;   // Between two circles
+    float strikeWarnSec        = 2.5f;
+    float strikeSpreadSec      = 1.5f;   // From the first impact to the last one
+    float strikeClearSec       = 2.4f;   // The sky clears again
+    float strikeDmg            = 150.0f; // Inside the circle, nothing at all outside
+    float strikeBotSees[3]     = { 0.35f, 0.55f, 0.75f }; // Easy, normal, hard: how many bots notice the circles...
+    float strikeBotReact[3]    = { 1.5f, 1.2f, 0.9f };    // ...and after how long
+    int   strikeMaxFalls       = 3;      // Buildings brought down
+    // Hot potato
+    float potatoSec            = 8.0f;
+    float potatoRange          = 60.0f;
+    float potatoTouch          = 4.8f;   // Between the centres of two cars
+    float potatoRestSec        = 1.0f;   // Before it can be handed over again
+    float potatoMinLeft        = 0.8f;
+    float potatoDmg            = 400.0f; // Nobody survives it
+    float potatoSplashRadius   = 10.0f;
+    float potatoSplashDmg      = 60.0f;
+    float potatoBldgDmg        = 90.0f;
+    // Black hole
+    float vortexSec            = 3.0f;
+    float vortexRadius         = 30.0f;
+    float vortexThrow          = 45.0f;
+    float vortexMinThrow       = 14.0f;
+    float vortexMaxThrow       = 65.0f;
+    float vortexPullFar        = 26.0f;  // m/s2 on the rim, then at the heart
+    float vortexPullNear       = 85.0f;
+    float vortexDrag           = 2.2f;
+    float vortexBlastRadius    = 14.0f;
+    float vortexDmg            = 130.0f;
+    float vortexBldgDmg        = 120.0f;
+    // Ghost
+    float ghostSec             = 8.0f;
+    float ghostSeenDist        = 18.0f;  // Bots still notice it this close
+    // Chances of the weapon pads
+    float padChance[12]        = { 0.0f, 26.0f, 18.0f, 17.0f, 12.0f, 12.0f, 0.0f, 5.0f, 0.0f, 4.0f, 3.0f, 3.0f };
+
     // Pads & wreck orbs
     int   weaponPadCount       = 14;
     float weaponPadCooldown    = 10.0f;
@@ -544,7 +617,29 @@ struct DeathmatchParams {
     float wreckOrbHeal         = 40.0f;
 
     // Dynamic city events & Most Wanted
-    float cityEventInterval    = 90.0f;
+    float cityEventInterval    = 60.0f;
+    float cityEventFirst       = 45.0f;
+    // Orbital strike: convoy or golden tanker, drawn at random. Between two city events, twice in a match of 5 minutes
+    float carrierFirst         = 75.0f;
+    float carrierInterval      = 120.0f;
+    float carrierSeenDist      = 170.0f; // Bots go for it only once they see it,
+    float carrierMemorySec     = 4.0f;   // and forget it that long after losing sight of it
+    float carrierKeepAway      = 40.0f;  // They shoot at the tanker from outside its blast
+    float carrierTankerMult    = 2.0f;   // Golden tanker: twice as tough as the ordinary one
+    // Armoured convoy: three vehicles in a row, the truck in the middle carries the super weapon
+    float convoyHp             = 260.0f; // 3.1 s of cannon or 3 rockets
+    float convoySpeed          = 17.0f;
+    float convoyGap            = 11.5f;
+    float convoyLife           = 70.0f;
+    float convoyCrashDmg       = 45.0f;
+    int   ptsConvoy            = 60;
+    // Earthquake
+    float quakeWarnSec         = 5.0f;
+    float quakeRadius          = 85.0f;
+    int   quakeBuildings       = 7;
+    float quakeStepSec         = 0.55f;  // Between two buildings
+    // Nitro for everybody
+    float overdriveSec         = 20.0f;
     float blackoutDuration     = 25.0f;
     float blackoutFadeIn       = 3.0f;   // The lights die one district after the other...
     float blackoutFadeOut      = 4.0f;   // ...and come back the same way
@@ -556,7 +651,7 @@ struct DeathmatchParams {
     float rainDrySec           = 30.0f;  // The streets stay wet a little longer
     // End of a match: the city keeps living in slow motion until the scores
     float endSlowMo            = 0.30f;
-    float endDelaySec          = 2.6f;
+    float endDelaySec          = 3.4f;
     float endFadeSec           = 0.45f;
     float orbitalBeamHeight    = 80.0f;
     int   mostWantedMinKills   = 3;
@@ -568,10 +663,12 @@ struct DeathmatchParams {
     float killcamSlowMoScale   = 0.45f;
     float respawnDelay         = 3.0f;
     float spawnInvulnDur       = 2.5f;
+    float countdownSec         = 3.0f;   // Before the first start only
+    float countdownMaxWait     = 15.0f;  // Online: the host waits for the slowest machine, not for ever
     float minRespawnDist       = 90.0f;
     float respawnMoveDist      = 130.0f; // Never back to the place of the wreck
     // HUD
-    float nameplateRange       = 240.0f;
+    float nameplateRange       = 60.0f;  // Names of the cars around; the target keeps its own at any distance
     float mapRangeSlow         = 95.0f;  // Radar: half-width shown when stopped / at top speed (m)
     float mapRangeFast         = 340.0f;
     float mapLevelGap          = 5.0f;   // Up / down triangles beyond this height difference (m)
@@ -612,6 +709,13 @@ struct DeathmatchParams {
     float hookMinLen           = 9.0f;
     float hookWallMinSpeed     = 11.0f;  // Swung into a wall
     float hookWallDmg          = 1.7f;   // HP per m/s above that speed
+    // Deadly slam: a car pushed into a wall by another one
+    float slamWindowSec        = 1.3f;   // Time between the push and the wall
+    float slamPushSpeed        = 6.0f;   // Closing speed that counts as a push
+    float slamMinSpeed         = 9.0f;   // Speed into the wall that starts to hurt (m/s)
+    float slamBaseDmg          = 14.0f;
+    float slamDmgPerMs         = 3.2f;
+    float slamMaxDmg           = 75.0f;
     float bulldozeSec          = 3.0f;   // Juggernaut: through the buildings
     float bulldozeMinSpeed     = 15.0f;
     float botTellSec           = 0.5f;   // Bots show what they are about to do
@@ -643,6 +747,12 @@ struct DeathmatchParams {
     float nearMissCarNitro     = 0.16f;
     float nearMissWallPerSec   = 0.20f;  // Skimming along a wall, per second
     float nearMissCooldown     = 0.9f;
+    // A long drift fills the gauge too
+    float driftMinSpeed        = 17.0f;
+    float driftMinAmount       = 0.30f;
+    float driftDelay           = 0.45f;  // Just touching the handbrake gives nothing
+    float driftNitroPerSec     = 0.20f;  // More and more, up to
+    float driftNitroMax        = 0.36f;
 
     // Pedestrians
     int   pedCount             = 240;
@@ -716,7 +826,9 @@ struct Settings {
     int           shadows       = 2;
     int           cityDetail    = 3;
     int           renderScale   = 100;                      // 50..100 %
-    bool          autoScale     = false;                    // Lowers the definition by itself when the PC struggles
+    bool          steadyImage   = true;                     // Blends each frame with the previous ones: thin lines stop shimmering
+    bool          lightMode     = false;                    // Performance level: one finishing pass, light furniture
+    int           fpsTarget     = 0;                        // Aimed frame rate, held by lowering the definition of the 3D picture. 0: none, -1: the rate of the screen
     bool          celShading    = false;                    // 3-band shading + rim + halftone
     bool          inkOutlines   = false;                    // Ink outlines (exclusive with Cel-Shading)
     bool          postProcessing = true;                    // Bloom / ACES / grading / vignette
@@ -729,13 +841,13 @@ struct Settings {
     ControlBinding binds[kActionCount] = {};                // Filled by the constructor
     int           playerLook          = 2077;               // Style number of the car: paint and equipment (0..65535)
     bool          playerSpikes        = true;               // Spiked bumper: impales the pedestrians
-    bool          showBlood           = false;
+    bool          showBlood           = true;
     bool          autoUpdate          = true;               // Looks for a newer release when the game starts
     char          playerName[16]  = "PILOTE";
     bool          showDriverNames = true;                   // Name plates above the cars
     bool          showFps         = false;
     bool          vsync           = true;
-    int           fpsLimit        = 120;                    // 60 / 120 / 144 / 240 / 0 (unlimited)
+    int           fpsLimit        = 0;                      // 60 / 120 / 144 / 240 / 0 (unlimited). With vsync, a cap under the rate of the screen makes the image judder
     char          lastRoomCode[16] = "";
     char          lastLanIp[24]    = "127.0.0.1";
     // Match setup
@@ -743,7 +855,7 @@ struct Settings {
     int           dmTimeLimitSec     = 300;                 // 180 / 300 / 480 s
     int           dmKillLimit        = 15;                  // 10 / 15 / 25
     int           dmBotCount         = 10;                  // Total combatants: 6 / 8 / 10 / 12
-    uint32_t      dmCitySeed         = 2077u;               // 1..99999
+    uint32_t      dmCitySeed         = 2083u;               // 1..99999
     DmAmbiance    dmAmbiance         = DmAmbiance::NeonRain;
     DmCity        dmCity             = DmCity::Neon;
     DmArchetype   dmVehicleArchetype = DmArchetype::ArmoredMuscle;
@@ -828,12 +940,13 @@ inline void ApplyGraphicsLevel(Settings& s, int level) {
     s.shadows       = p.shadows;
     s.cityDetail    = p.cityDetail;
     s.renderScale   = p.renderScale;
+    s.lightMode     = p.lightMode;
 }
 
 inline GraphicsLevel GetGraphicsLevel(const Settings& s) {
     for (int i = 0; i < kGraphicsLevelCount; ++i) {
         const GraphicsPreset& p = kGraphicsPresets[i];
-        if (s.visualQuality == p.visualQuality && s.reflections == p.reflections && s.shadows == p.shadows && s.cityDetail == p.cityDetail && s.renderScale == p.renderScale)
+        if (s.visualQuality == p.visualQuality && s.reflections == p.reflections && s.shadows == p.shadows && s.cityDetail == p.cityDetail && s.renderScale == p.renderScale && s.lightMode == p.lightMode)
             return static_cast<GraphicsLevel>(i);
     }
     return GraphicsLevel::Custom;
@@ -862,6 +975,11 @@ inline const char* AntiAliasingLabel(AntiAliasing aa) {
         default:                 return "OFF";
     }
 }
+
+inline constexpr int kFpsTargets[] = { 0, -1, 60, 120, 144, 165, 200, 240 };
+inline constexpr int kFpsTargetCount = static_cast<int>(sizeof(kFpsTargets) / sizeof(kFpsTargets[0]));
+
+inline std::string FpsTargetLabel(int fps) { return fps == 0 ? "AUCUN" : fps < 0 ? "CEUX DE L'ECRAN" : std::to_string(fps) + " FPS"; }
 
 inline const char* FpsLimitLabel(int fps) {
     switch (fps) {
@@ -926,6 +1044,11 @@ inline const char* DmWeaponLabel(DmWeaponKind w) {
         case DmWeaponKind::Emp:            return "ONDE EMP";
         case DmWeaponKind::NitroRam:       return "BELIER NITRO";
         case DmWeaponKind::SuperOrbital:   return "SALVE ORBITALE";
+        case DmWeaponKind::Switch:         return "SWITCH";
+        case DmWeaponKind::OrbitalStrike:  return "FRAPPE ORBITALE";
+        case DmWeaponKind::HotPotato:      return "PATATE CHAUDE";
+        case DmWeaponKind::BlackHole:      return "TROU NOIR";
+        case DmWeaponKind::Ghost:          return "FANTOME";
         default:                           return "GATLING";
     }
 }

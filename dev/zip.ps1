@@ -29,9 +29,10 @@ if ($Play) {
 $files = if ($Ami) { Get-Item "$root\dist\game.exe", "$root\dist\EOSSDK-Win64-Shipping.dll", "$root\README.txt" }
          elseif ($Play) { Get-Item "$root\build\play\game.exe", "$root\README.txt" }
          else { (Get-ChildItem $root -File) + (Get-ChildItem "$root\src", "$root\dev" -File -Recurse) | Where-Object { $_.Name -notmatch '^eos_config_local|\.zip$|^eos\.ini$|^epic.*\.txt$' } }
+if ($Play -or $Ami) { $files = @($files) + @(Get-ChildItem "$root\textures" -File) }
 $z = [IO.Compression.ZipFile]::Open($out, 'Create')
 foreach ($f in $files) {
-  $name = if ($Play -or $Ami) { "ApexDeathmatch/$($f.Name)" } else { $f.FullName.Substring($root.Length + 1).Replace('\', '/') }
+  $name = if ($f.DirectoryName -eq "$root\textures") { "ApexDeathmatch/textures/$($f.Name)" } elseif ($Play -or $Ami) { "ApexDeathmatch/$($f.Name)" } else { $f.FullName.Substring($root.Length + 1).Replace('\', '/') }
   [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z, $f.FullName, $name, 'Optimal')
 }
 $z.Dispose()

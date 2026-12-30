@@ -1,6 +1,6 @@
 ========================================================================
   APEX DEATHMATCH - Combat automobile en ville destructible
-  100 % procédural | C++17 + raylib 5.5 + w64devkit | aucun installateur
+  C++17 + raylib 5.5 + w64devkit | aucun installateur
 ========================================================================
 
 DEMARRAGE (Windows 10 / 11, sans droits administrateur)
@@ -26,6 +26,7 @@ COMMANDES (par défaut)
   Frein à main    : Espace                        X
   Caméra          : C                             Y
   Vue arrière     : V                             Clic stick gauche (L3)
+  Classement      : Tab (maintenir)               Select
   Pause           : Echap ou P                    Start
   Plein écran     : F11                           -
 
@@ -40,10 +41,18 @@ nouvelle touche. Une touche déjà prise est échangée. Suppr efface une case,
 
 GRAPHISMES
 ------------------------------------------------------------------------
-Options > Graphismes > Niveau graphique : Bas, Moyen, Elevé ou Ultra. Au premier
-lancement, le jeu mesure le PC et choisit un niveau. Chaque réglage reste
-modifiable : reflets, ombres, détail de la ville, définition interne (50 à
-100 %), avec un ajustement automatique au choix.
+Options > Graphismes > Niveau graphique : Performance, Bas, Moyen, Elevé ou
+Ultra. Au premier lancement, le jeu mesure le PC et choisit un niveau. Chaque
+réglage reste modifiable : reflets, ombres, détail de la ville, définition
+interne (50 à 100 %).
+- FPS visés : le jeu baisse la finesse de la 3D quand le PC ne suit pas, et la
+  remonte dès qu'il peut. Pour dépasser la fréquence de l'écran, couper aussi la
+  VSync (Options > Affichage).
+- Mesurer les FPS : environ 4 minutes, résultat dans mesure_fps.txt.
+- Textures HD (environ 100 Mo) : téléchargées une fois, dans le dossier textures
+  à côté du jeu. Sans elles, le jeu calcule ses propres surfaces. Performance et
+  Bas n'en ont pas besoin.
+  Photos : Poly Haven (polyhaven.com), licence CC0.
 
 LE JEU
 ------------------------------------------------------------------------
@@ -65,13 +74,26 @@ LE JEU
   chaque kill.
 - Pare-chocs à pointes (à monter en préparant le combat) : embroche jusqu'à 8
   piétons. Plus la brochette est longue, plus vos points sont multipliés. Un gros
-  choc les décroche, une explosion fait tout perdre. L'option « Sang » est coupée
-  par défaut (Options > Affichage).
+  choc les décroche, une explosion fait tout perdre. L'option « Sang » se coupe
+  dans Options > Affichage.
 - Grues de chantier : tirer sur le câble pour lâcher la boule de démolition.
 - Citerne folle : elle traverse la ville de temps en temps et explose très fort.
 - Un immeuble abattu tremble 1 à 3 secondes, puis tombe du côté touché et peut
   entraîner ses voisins.
 - Deux roquettes ou deux missiles directs détruisent n'importe quelle voiture.
+- Missile : un virage serré au bon moment l'esquive. Les leurres le détournent ;
+  lâchés dans la dernière demi-seconde, ils le renvoient au tireur.
+- Switch (rare, sur les pads) : échange votre place avec un adversaire au hasard.
+  S'il meurt dans les 3 secondes, le kill est pour vous.
+- Patate chaude (rare, sur les pads) : colle une bombe de 8 secondes à un
+  adversaire. Celui qui la porte s'en débarrasse en touchant une autre voiture.
+- Trou noir (rare, sur les pads) : aspire les voitures proches, puis explose.
+- Fantôme (rare, sur les pads) : hors des cartes et des viseurs pendant 8
+  secondes, jusqu'à votre premier tir.
+- Frappe orbitale : elle se gagne en détruisant le convoi blindé ou la citerne en or, qui passe toutes les 2 minutes.
+  Quittez les cercles rouges ou descendez dans un tunnel : la frappe tombe
+  2,5 secondes après l'alerte.
+- Contour rouge : adversaire. Contour doré : le plus recherché.
 
 MISES A JOUR
 ------------------------------------------------------------------------

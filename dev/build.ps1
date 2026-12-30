@@ -72,16 +72,37 @@ if ($Only)   { "OK (sans lien), $warnings avertissement(s)"; exit 0 }
 
 & "$bin\g++.exe" -o "$root\dist\game.exe" ($all | ForEach-Object { "$obj\$_.o" }) "$root\build\libraylib.a" -O3 -static -static-libgcc -static-libstdc++ -mwindows '-Wl,--gc-sections' -lopengl32 -lgdi32 -lwinmm -lole32 -luuid -lws2_32 -lwinhttp -lbcrypt '-Wl,-s'
 if ($LASTEXITCODE) { Write-State 'ECHEC du lien'; exit 1 }
+New-Item -ItemType Directory -Force "$root\dist\textures" | Out-Null
+foreach ($t in Get-ChildItem "$root\textures" -File -ErrorAction Ignore) {
+  $to = "$root\dist\textures\$($t.Name)"
+  if (-not (Test-Path $to) -or (Get-Item $to).Length -ne $t.Length -or (Get-Item $to).LastWriteTime -lt $t.LastWriteTime) { Copy-Item $t.FullName $to }
+}
 $state = "compile, $warnings avertissement(s)"
 if (-not $Test) { Write-State "$state | tests non lances"; exit 0 }
 
-$codes = @{}
-foreach ($t in 'dm-test', 'smoke-test') {
-  $p = Start-Process "$root\dist\game.exe" "--$t" -WorkingDirectory "$root\dist" -PassThru -RedirectStandardOutput "$tmp\$t.log"
+# Les regles (dm-test) en 5 parts simultanees, independantes. Puis le rendu seul : ses FPS se mesurent sur un PC au calme,
+# et DM_PART=9 lui evite de refaire les regles que les 5 parts viennent de verifier
+$codes = @{ 'dm-test' = 0 }
+$bad = '\[FAIL\]|^ERROR|SHADER.*(WARN|ERR)|^WARNING: SHADER'
+$parts = foreach ($n in 1..5) {
+  $env:DM_PART = "$n"
+  $p = Start-Process "$root\dist\game.exe" '--dm-test' -WorkingDirectory "$root\dist" -PassThru -RedirectStandardOutput "$tmp\dm-test$n.log"
   $null = $p.Handle
-  if (-not $p.WaitForExit(180000)) { $p.Kill(); $codes[$t] = 'bloque' } else { $codes[$t] = $p.ExitCode }
-  Select-String "$tmp\$t.log" -Pattern '\[FAIL\]|^ERROR|SHADER.*(WARN|ERR)|^WARNING: SHADER' | ForEach-Object { $_.Line }
+  [pscustomobject]@{ N = $n; P = $p }
 }
+$limit = (Get-Date).AddSeconds(180)
+foreach ($r in $parts) {
+  $left = [math]::Max(1, [int]($limit - (Get-Date)).TotalMilliseconds)
+  if (-not $r.P.WaitForExit($left)) { $r.P.Kill(); $codes['dm-test'] = 'bloque' } elseif ($r.P.ExitCode -and $codes['dm-test'] -eq 0) { $codes['dm-test'] = $r.P.ExitCode }
+  "part $($r.N) : $([int]($r.P.ExitTime - $r.P.StartTime).TotalSeconds) s"
+  Select-String "$tmp\dm-test$($r.N).log" -Pattern $bad | ForEach-Object { $_.Line }
+}
+$env:DM_PART = '9'
+$p = Start-Process "$root\dist\game.exe" '--smoke-test' -WorkingDirectory "$root\dist" -PassThru -RedirectStandardOutput "$tmp\smoke-test.log"
+$null = $p.Handle
+if (-not $p.WaitForExit(180000)) { $p.Kill(); $codes['smoke-test'] = 'bloque' } else { $codes['smoke-test'] = $p.ExitCode }
+Remove-Item Env:DM_PART
+Select-String "$tmp\smoke-test.log" -Pattern $bad | ForEach-Object { $_.Line }
 $fps = Select-String "$tmp\smoke-test.log" -Pattern 'RENDER-TEST.*: (\d+) FPS' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value } | Measure-Object -Minimum
 Write-State "$state | dm-test=$($codes['dm-test']) smoke-test=$($codes['smoke-test']) | FPS min $($fps.Minimum)"
 if ("$($codes['dm-test'])$($codes['smoke-test'])" -ne '00') { exit 1 }

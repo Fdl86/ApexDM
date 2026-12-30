@@ -1,3 +1,9 @@
+#include "loading.h"
+#include <atomic>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include "city_arena.h"
 #include "city_buildings.h"
 #include "city_mesh.h"
@@ -10,7 +16,7 @@ namespace game {
 namespace {
 
 // Ground materials, read by the shader in the texture coordinates
-constexpr float kMatAsphalt = 0.0f, kMatPaving = 1.0f, kMatSand = 2.0f, kMatGrass = 3.0f, kMatConcrete = 4.0f;
+constexpr float kMatAsphalt = 0.0f, kMatPaving = 1.0f, kMatSand = 2.0f, kMatGrass = 3.0f, kMatConcrete = 4.0f, kMatFar = 5.0f; // kMatFar: distant buildings, windows made by the shader
 
 struct Palette {
     Color asphalt, pavingA, pavingB, plaza, grass, concrete, rail, deck;
@@ -208,6 +214,16 @@ void CityArena::BuildGroundTiles(ArenaMeshBuilder& g, ArenaMeshBuilder& gn) cons
                 const float low = water ? -3.2f : heightOf(o);
                 if ((o == Surface::Void && !water) || low > y - 0.06f || slope > 0.0f) return;
                 g.kind = kMatConcrete; g.SetColor(pal.rail);
+                if (!water && y - low < 0.6f) { // Rounded kerb stone, slightly proud of the paving
+                    const float hx = 0.5f * (a.x + b.x) - cu, hz = 0.5f * (a.z + b.z) - cv, hl = std::max(0.001f, std::hypot(hx, hz));
+                    const Vector3 o3{ hx / hl, 0.0f, hz / hl };
+                    Vector2 pr[7] = { { -0.22f, 0.012f }, { -0.05f, 0.015f }, { 0.0f, 0.005f }, { 0.035f, -0.020f }, { 0.05f, -0.055f }, { 0.055f, -0.10f }, { 0.06f, low - y } };
+                    for (int q = 0; q < 6; ++q) {
+                        auto pt = [&](Vector3 e, Vector2 d) { return Vector3{ e.x + o3.x * d.x, y + d.y, e.z + o3.z * d.x }; };
+                        g.AddQuadOut(pt(a, pr[q]), pt(b, pr[q]), pt(b, pr[q + 1]), pt(a, pr[q + 1]), { cu, y - 2.0f, cv });
+                    }
+                    return;
+                }
                 g.AddQuadOut(a, b, { b.x, low, b.z }, { a.x, low, a.z }, { cu, y - 0.1f, cv });
             };
             side(i + 1, k, { u1, y, v0 }, { u1, y, v1 });
@@ -348,6 +364,63 @@ void CityArena::BuildGroundTiles(ArenaMeshBuilder& g, ArenaMeshBuilder& gn) cons
     }
 }
 
+// Same shapes as BuildRoadMeshes below, for the bullets, the missiles and the sight
+void CityArena::BuildSightBlocks() {
+    sight_.clear();
+    const float yR = kDM.ringRoadY, hw = kDM.ringRoadHalfWidth, in = DeckInner(), rail = kDM.railSightHeight;
+    // a0, a1: both sides at one end, b0, b1: at the other end
+    auto add = [&](Vector2 a0, Vector2 a1, Vector2 b0, Vector2 b1, Vector2 dir, float loA, float hiA, float loB, float hiB) {
+        SightBlock s{};
+        s.o = a0; s.dir = dir;
+        auto lat = [&](Vector2 p) { return (p.y - a0.y) * dir.x - (p.x - a0.x) * dir.y; };
+        s.len = (b0.x - a0.x) * dir.x + (b0.y - a0.y) * dir.y;
+        s.lat0[0] = std::min(lat(a0), lat(a1)); s.lat1[0] = std::max(lat(a0), lat(a1));
+        s.lat0[1] = std::min(lat(b0), lat(b1)); s.lat1[1] = std::max(lat(b0), lat(b1));
+        s.lo[0] = loA; s.hi[0] = hiA; s.lo[1] = loB; s.hi[1] = hiB;
+        if (s.len > 0.01f) sight_.push_back(s);
+    };
+    // Guardrails of the ring road
+    const std::vector<Station> st = LoopStations(kDM.ringRoadRadius, kRingCorner, 5.0f);
+    for (size_t i = 0; i < st.size(); ++i) {
+        const Station &p = st[i], &q = st[(i + 1) % st.size()];
+        if (std::hypot(p.u - q.u, p.v - q.v) < 0.01f) continue;
+        auto side = [&](float o0, float o1) {
+            const Vector2 a0{ p.u + p.nu * o0, p.v + p.nv * o0 }, a1{ p.u + p.nu * o1, p.v + p.nv * o1 }, b0{ q.u + q.nu * o0, q.v + q.nv * o0 }, b1{ q.u + q.nu * o1, q.v + q.nv * o1 };
+            const float l = std::hypot(b0.x - a0.x, b0.y - a0.y);
+            add(a0, a1, b0, b1, { (b0.x - a0.x) / l, (b0.y - a0.y) / l }, yR, yR + rail, yR, yR + rail);
+        };
+        side(hw - 0.4f, hw);
+        const float am = std::fabs(0.5f * (p.a + q.a));
+        if (!(p.straight && q.straight && ((am > kSlipEnd && am < kSlipTop) || JumpGap(0.5f * (p.u + q.u), 0.5f * (p.v + q.v))))) side(-hw, -hw + 0.4f);
+    }
+    // Slip roads: the earth, then their walls
+    for (int side = 0; side < 4; ++side) {
+        const float sg = (side & 1) ? -1.0f : 1.0f;
+        for (float dir : { -1.0f, 1.0f }) {
+            auto P = [&](float a, float lat) { return side < 2 ? Vector2{ sg * lat, dir * a } : Vector2{ dir * a, sg * lat }; };
+            const Vector2 up = side < 2 ? Vector2{ 0.0f, -dir } : Vector2{ -dir, 0.0f };
+            for (float a = kSlipStart; a > kSlipEnd + 0.1f; a -= 4.0f) {
+                const float b = a - 4.0f, ya = SlipHeight(a), yb = SlipHeight(b), ia = SlipInner(a), ib = SlipInner(b);
+                const bool  climb = b >= kSlipTop - 0.1f;
+                if (climb) add(P(a, in - kSlipWidth), P(a, in), P(b, in - kSlipWidth), P(b, in), up, -0.7f, ya, -0.7f, yb);
+                if (yb <= 0.35f) continue;
+                add(P(a, ia), P(a, ia + 0.4f), P(b, ib), P(b, ib + 0.4f), up, ya - 0.1f, ya + rail, yb - 0.1f, yb + rail);
+                if (climb && ya < yR - 0.15f) add(P(a, in - 0.4f), P(a, in), P(b, in - 0.4f), P(b, in), up, ya - 0.1f, ya + rail, yb - 0.1f, yb + rail);
+            }
+        }
+    }
+    // Jump ramps (a slab in the air), kickers and tunnel accesses (earth below)
+    for (const auto& rm : ramps_) {
+        const Vector2 d{ rm.endPos.x - rm.startPos.x, rm.endPos.z - rm.startPos.z };
+        const float   l = std::hypot(d.x, d.y), y0 = rm.startPos.y, y1 = rm.endPos.y, w = rm.halfWidth;
+        const Vector2 e{ d.x / l, d.y / l };
+        const bool    slab = y0 > 1.0f;
+        const float   floor = y1 < 0.0f ? kDM.tunnelY - 2.0f : -0.7f;
+        auto at = [&](const Vector3& p, float s) { return Vector2{ p.x - e.y * w * s, p.z + e.x * w * s }; };
+        add(at(rm.startPos, -1.0f), at(rm.startPos, 1.0f), at(rm.endPos, -1.0f), at(rm.endPos, 1.0f), e, slab ? y0 - 1.0f : floor, y0, slab ? y1 - 1.0f : floor, y1);
+    }
+}
+
 // Ring road, slip roads, jump ramps and tunnels
 void CityArena::BuildRoadMeshes(ArenaMeshBuilder& g, ArenaMeshBuilder& gn) const {
     const Palette pal = PaletteOf(city_);
@@ -400,6 +473,23 @@ void CityArena::BuildRoadMeshes(ArenaMeshBuilder& g, ArenaMeshBuilder& gn) const
         }
     }
 
+    // Yellow and black bands on one face of a low wall, from p to q (points on the face, at the height of the ground), each end with its own heights
+    auto hazardFace = [&](Vector3 p, Vector3 q, float yp0, float yp1, float yq0, float yq1, Vector3 inside, float stripe) {
+        const float len = std::hypot(q.x - p.x, q.z - p.z);
+        const int   n   = std::max(2, static_cast<int>(std::lround(len / stripe)));
+        const float lean = std::min(0.45f / static_cast<float>(n), 0.40f / std::max(0.4f, len));
+        auto at = [&](float t, float up) {
+            const float lo = yp0 + (yq0 - yp0) * t, hi = yp1 + (yq1 - yp1) * t;
+            return Vector3{ p.x + (q.x - p.x) * t, lo + (hi - lo) * up, p.z + (q.z - p.z) * t };
+        };
+        g.kind = kMatConcrete;
+        for (int i = 0; i < n; ++i) {
+            const float a = static_cast<float>(i) / static_cast<float>(n), b = static_cast<float>(i + 1) / static_cast<float>(n);
+            g.SetColor((i & 1) ? Color{ 26, 26, 30, 255 } : Color{ 250, 196, 30, 255 });
+            g.AddQuadOut(at(a, 0.0f), at(b, 0.0f), at(std::min(1.0f, b + lean), 1.0f), at(i == 0 ? 0.0f : a + lean, 1.0f), inside);
+        }
+    };
+
     // Slip roads
     for (int side = 0; side < 4; ++side) {
         const float sg = (side & 1) ? -1.0f : 1.0f;
@@ -425,7 +515,25 @@ void CityArena::BuildRoadMeshes(ArenaMeshBuilder& g, ArenaMeshBuilder& gn) const
                 if (yb > 0.35f) {
                     g.SetColor(pal.rail);
                     bar(g, a, b, ia, ia + 0.4f, ib, ib + 0.4f, ya - 0.1f, ya + 0.8f, yb - 0.1f, yb + 0.8f);
-                    if (climb && ya < yR - 0.15f) bar(g, a, b, in - 0.4f, in, in - 0.4f, in, ya - 0.1f, ya + 0.8f, yb - 0.1f, yb + 0.8f);
+                    const bool inner = climb && ya < yR - 0.15f;
+                    if (inner) bar(g, a, b, in - 0.4f, in, in - 0.4f, in, ya - 0.1f, ya + 0.8f, yb - 0.1f, yb + 0.8f);
+                    if (climb && ya < 1.6f) { // First metres of both walls: marked on every side, they rise from the road without a warning
+                        const bool first = ya <= 0.35f;
+                        for (int w = 0; w < (inner ? 2 : 1); ++w) {
+                            const float l0 = w ? in - 0.4f : ia, l1 = w ? in : ia + 0.4f, k0 = w ? in - 0.4f : ib, k1 = w ? in : ib + 0.4f;
+                            const Vector3 mid = P(0.5f * (a + b), 0.5f * (l0 + l1), 0.5f * (ya + yb) + 0.4f);
+                            for (int s = 0; s < 2; ++s) {
+                                const float l = s ? l1 + 0.02f : l0 - 0.02f, k = s ? k1 + 0.02f : k0 - 0.02f;
+                                hazardFace(P(a, l, 0.0f), P(b, k, 0.0f), ya + 0.10f, ya + 0.78f, yb + 0.10f, yb + 0.78f, mid, 1.3f);
+                            }
+                            if (first) {
+                                hazardFace(P(a + 0.02f, l0, 0.0f), P(a + 0.02f, l1, 0.0f), ya + 0.02f, ya + 0.80f, ya + 0.02f, ya + 0.80f, mid, 0.2f);
+                                g.SetColor(Color{ 250, 196, 30, 255 });
+                                g.AddQuadUp(P(a, l0, ya + 0.815f), P(b, k0, yb + 0.815f), P(b, k1, yb + 0.815f), P(a, l1, ya + 0.815f));
+                                g.SetColor(pal.rail);
+                            }
+                        }
+                    }
                     if (!day) {
                         gn.SetColor(railIn);
                         bar(gn, a, b, ia + 0.08f, ia + 0.32f, ib + 0.08f, ib + 0.32f, ya + 0.8f, ya + 0.94f, yb + 0.8f, yb + 0.94f);
@@ -485,6 +593,56 @@ void CityArena::BuildRoadMeshes(ArenaMeshBuilder& g, ArenaMeshBuilder& gn) const
         if (s.hidden) continue;
         g.SetColor(s.minY < -4.0f ? Color{ 44, 50, 66, 255 } : (s.maxY > 20.0f ? Color{ 206, 110, 40, 255 } : pal.concrete));
         g.AddBox({ 0.5f * (s.minX + s.maxX), 0.5f * (s.minY + s.maxY), 0.5f * (s.minZ + s.maxZ) }, s.maxX - s.minX, s.maxY - s.minY, s.maxZ - s.minZ);
+        if (s.minY < -2.9f && s.maxY > 0.9f && s.maxY < 1.0f) { // Quay of a canal: low, grey on grey, and water behind it
+            const Vector3 mid{ 0.5f * (s.minX + s.maxX), 0.6f, 0.5f * (s.minZ + s.maxZ) };
+            const float x0 = s.minX - 0.03f, x1 = s.maxX + 0.03f, z0 = s.minZ - 0.03f, z1 = s.maxZ + 0.03f, y0 = 0.22f, y1 = 0.90f;
+            hazardFace({ x0, 0, z0 }, { x1, 0, z0 }, y0, y1, y0, y1, mid, x1 - x0 < 2.0f ? 0.4f : 1.5f);
+            hazardFace({ x0, 0, z1 }, { x1, 0, z1 }, y0, y1, y0, y1, mid, x1 - x0 < 2.0f ? 0.4f : 1.5f);
+            hazardFace({ x0, 0, z0 }, { x0, 0, z1 }, y0, y1, y0, y1, mid, z1 - z0 < 2.0f ? 0.4f : 1.5f);
+            hazardFace({ x1, 0, z0 }, { x1, 0, z1 }, y0, y1, y0, y1, mid, z1 - z0 < 2.0f ? 0.4f : 1.5f);
+        }
+    }
+
+    // Parapets of the tunnel accesses: hazard stripes on both sides, light coping and amber light line, so that the hole never reads as road
+    {
+        const float e0 = kDM.tunnelFlatHalf - 0.2f, e1 = kDM.tunnelTopCoord - 2.0f, wIn = kDM.tunnelHalfWidth, wOut = wIn + 1.2f;
+        for (int axis = 0; axis < 2; ++axis) for (float e : { -1.0f, 1.0f }) {
+            // l: along the wall, o: across it
+            auto wall = [&](bool along, float l0, float l1, float o0, float o1, bool insideToo) {
+                auto at = [&](float l, float y, float o) {
+                    const float a = along ? l : o, c = along ? o : l;
+                    return (axis == 0) ? Vector3{ e * a, y, c } : Vector3{ c, y, e * a };
+                };
+                const float mid = 0.5f * (o0 + o1);
+                const int   n   = std::max(1, static_cast<int>((l1 - l0) / 1.5f));
+                const float dl  = (l1 - l0) / static_cast<float>(n), y0 = 0.30f, y1 = 1.02f, lean = 0.45f * dl;
+                g.kind = kMatConcrete;
+                for (int side = insideToo ? 0 : 1; side < 2; ++side) {
+                    const bool  far = std::fabs(o1) > std::fabs(o0);
+                    const float o   = (side == 1) == far ? o1 + (o1 > mid ? 0.03f : -0.03f) : o0 + (o0 > mid ? 0.03f : -0.03f);
+                    for (int i = 0; i < n; ++i) {
+                        const float a = l0 + dl * static_cast<float>(i), b = a + dl;
+                        g.SetColor((i & 1) ? Color{ 26, 26, 30, 255 } : Color{ 250, 196, 30, 255 });
+                        g.AddQuadOut(at(a, y0, o), at(b, y0, o), at(std::min(b + lean, l1), y1, o), at(i == 0 ? a : a + lean, y1, o), at(a, 0.6f, mid));
+                    }
+                }
+                auto bar = [&](ArenaMeshBuilder& m, float w, float yb, float h) {
+                    const Vector3 a = at(l0, yb, mid - w), b = at(l1, yb + h, mid + w);
+                    m.AddBox({ 0.5f * (a.x + b.x), yb + h * 0.5f, 0.5f * (a.z + b.z) }, std::fabs(b.x - a.x), h, std::fabs(b.z - a.z));
+                };
+                g.SetColor(Color{ 214, 210, 198, 255 });
+                bar(g, 0.5f * std::fabs(o1 - o0) + 0.08f, 1.08f, 0.12f);
+                gn.SetColor(Color{ 255, 168, 36, 255 });
+                bar(gn, 0.11f, 1.19f, 0.09f);
+            };
+            for (float s : { -1.0f, 1.0f }) {
+                wall(true, e0, e1, s * wIn, s * wOut, true);
+                auto face = [&](float o) { return (axis == 0) ? Vector3{ e * (e1 + 0.03f), 0.0f, o } : Vector3{ o, 0.0f, e * (e1 + 0.03f) }; };
+                const Vector3 c = face(s * 0.5f * (wIn + wOut));
+                hazardFace(face(s * wIn), face(s * wOut), 0.10f, 1.06f, 0.10f, 1.06f, { c.x - (axis == 0 ? e : 0.0f), 0.6f, c.z - (axis == 0 ? 0.0f : e) }, 0.4f); // The end that faces the cars coming down
+            }
+            wall(false, -wOut, wOut, e0, e0 - 1.2f, true); // Above the mouth of the tunnel
+        }
     }
 
     // Jump ramps, kickers and tunnel accesses with glowing edges
@@ -542,6 +700,80 @@ void CityArena::BuildRoadMeshes(ArenaMeshBuilder& g, ArenaMeshBuilder& gn) const
 }
 
 // What surrounds the arena: city limit, distant skyline, harbour, beach, lanterns above the streets
+// Light really thrown on the street by the shop windows and the neon signs: gathered from the meshes themselves
+struct GlowSpot { float x, y, z, h; float r, g, b; float nx, nz; };
+
+static void CollectGlow(const CityBuilding& b, const ArenaMeshBuilder& body, const ArenaMeshBuilder& neon, std::vector<GlowSpot>& out) {
+    struct Sum { float x = 0, z = 0, h = 0, w = 0, r = 0, g = 0, b = 0, nx = 0, nz = 0; };
+    std::unordered_map<int64_t, Sum> cells;
+    auto take = [&](const ArenaMeshBuilder& m, bool shops) {
+        for (size_t v = 0; v + 2 < m.verts.size() / 3; v += 3) {
+            const float* p = &m.verts[v * 3];
+            const unsigned char* c = &m.cols[v * 4];
+            const float ny = m.norms[v * 3 + 1];
+            if (shops && (c[3] != 102 || std::fabs(ny) > 0.4f)) continue;
+            const float h = (p[1] + p[4] + p[7]) / 3.0f;
+            if (h > 34.0f || h < -1.0f) continue;
+            const Vector3 e0{ p[3] - p[0], p[4] - p[1], p[5] - p[2] }, e1{ p[6] - p[0], p[7] - p[1], p[8] - p[2] };
+            const float area = 0.5f * Vector3Length(Vector3CrossProduct(e0, e1));
+            if (area < 1e-4f) continue;
+            const float lx = (p[0] + p[3] + p[6]) / 3.0f, lz = (p[2] + p[5] + p[8]) / 3.0f;
+            const Vector2 n = b.DirToWorld(m.norms[v * 3], m.norms[v * 3 + 2]);
+            const Vector3 w = b.PointToWorld(lx, h, lz);
+            const float k = area * (shops ? 0.34f : 1.35f) / (1.0f + h * h / 60.0f);
+            const float warm = 0.5f + 0.5f * std::sin(std::floor(lx * 0.12f) * 12.9f + std::floor(lz * 0.12f) * 78.2f + static_cast<float>(b.seed % 91u));
+            const float cr = shops ? 1.0f : static_cast<float>(c[0]) / 255.0f, cg = shops ? 0.80f + 0.10f * warm : static_cast<float>(c[1]) / 255.0f, cb = shops ? 0.56f + 0.38f * warm : static_cast<float>(c[2]) / 255.0f;
+            Sum& s = cells[(static_cast<int64_t>(std::floor(w.x / 2.0f)) << 32) ^ static_cast<int64_t>(static_cast<uint32_t>(static_cast<int>(std::floor(w.z / 2.0f)) * 64 + static_cast<int>(h / 5.0f)))];
+            s.x += w.x * k; s.z += w.z * k; s.h += h * k; s.w += k; s.r += cr * k; s.g += cg * k; s.b += cb * k; s.nx += n.x * k; s.nz += n.y * k;
+        }
+    };
+    take(body, true);
+    take(neon, false);
+    for (const auto& [key, s] : cells) if (s.w > 0.02f) out.push_back({ s.x / s.w, b.center.y, s.z / s.w, s.h / s.w, s.r, s.g, s.b, s.nx / s.w, s.nz / s.w });
+}
+
+void CityArena::BuildGlowMap(const std::vector<GlowSpot>& spots) {
+    const int   N = 1024;
+    const float E = kGlowHalf, px = 2.0f * E / static_cast<float>(N);
+    std::vector<float> acc(static_cast<size_t>(N * N * 3), 0.0f);
+    for (const GlowSpot& s : spots) {
+        const float r = 8.0f + 0.60f * s.h, ln = std::hypot(s.nx, s.nz), norm = 3.4f / (r * r * 0.35f + 6.0f);
+        const float cx = s.x + s.nx * 1.2f, cz = s.z + s.nz * 1.2f;
+        const int x0 = std::max(0, static_cast<int>((cx - r + E) / px)), x1 = std::min(N - 1, static_cast<int>((cx + r + E) / px));
+        const int z0 = std::max(0, static_cast<int>((cz - r + E) / px)), z1 = std::min(N - 1, static_cast<int>((cz + r + E) / px));
+        for (int z = z0; z <= z1; ++z) for (int x = x0; x <= x1; ++x) {
+            const float wx = -E + (static_cast<float>(x) + 0.5f) * px, wz = -E + (static_cast<float>(z) + 0.5f) * px, dx = wx - cx, dz = wz - cz, d = (dx * dx + dz * dz) / (r * r);
+            if (d >= 1.0f) continue;
+            float k = (1.0f - d) * (1.0f - d) * norm;
+            if (ln > 0.5f) k *= std::clamp(((wx - s.x) * s.nx + (wz - s.z) * s.nz) / ln + 0.6f, 0.0f, 1.0f); // Nothing goes through the facade
+            float* a = &acc[static_cast<size_t>((z * N + x) * 3)];
+            a[0] += s.r * k; a[1] += s.g * k; a[2] += s.b * k;
+        }
+    }
+    float lo = 1e9f, hi = -1e9f;
+    std::vector<float> ground(static_cast<size_t>(129 * 129));
+    for (int z = 0; z <= 128; ++z) for (int x = 0; x <= 128; ++x) { const float y = TerrainY(-E + 2.0f * E * static_cast<float>(x) / 128.0f, -E + 2.0f * E * static_cast<float>(z) / 128.0f); ground[static_cast<size_t>(z * 129 + x)] = y; lo = std::min(lo, y); hi = std::max(hi, y); }
+    hi = std::max(hi, lo + 1.0f);
+    std::vector<unsigned char> img(static_cast<size_t>(N * N * 4));
+    for (int z = 0; z < N; ++z) for (int x = 0; x < N; ++x) {
+        const float* a = &acc[static_cast<size_t>((z * N + x) * 3)];
+        unsigned char* o = &img[static_cast<size_t>((z * N + x) * 4)];
+        for (int c = 0; c < 3; ++c) { const float v = a[c] * 1.0f, t = v / (1.0f + 0.35f * v); o[c] = static_cast<unsigned char>(std::clamp(std::sqrt(t / 2.86f) * 255.0f, 0.0f, 255.0f)); }
+        const float gx = static_cast<float>(x) / static_cast<float>(N) * 128.0f, gz = static_cast<float>(z) / static_cast<float>(N) * 128.0f;
+        const int ix = static_cast<int>(gx), iz = static_cast<int>(gz);
+        const float fx = gx - static_cast<float>(ix), fz = gz - static_cast<float>(iz), *g = &ground[static_cast<size_t>(iz * 129 + ix)];
+        const float y = (g[0] * (1 - fx) + g[1] * fx) * (1 - fz) + (g[129] * (1 - fx) + g[130] * fx) * fz;
+        o[3] = static_cast<unsigned char>(std::clamp((y - lo) / (hi - lo) * 255.0f, 0.0f, 255.0f));
+    }
+    glowLow_ = lo; glowRange_ = hi - lo;
+    bg::OnGpu([&] {
+        Image im{ img.data(), N, N, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
+        glowTex_ = LoadTextureFromImage(im);
+        SetTextureFilter(glowTex_, TEXTURE_FILTER_BILINEAR);
+        SetTextureWrap(glowTex_, TEXTURE_WRAP_CLAMP);
+    });
+}
+
 void CityArena::BuildScenery(ArenaMeshBuilder& g, ArenaMeshBuilder& gn) const {
     const bool neon = (city_ == DmCity::Neon || city_ == DmCity::TestGrid), miami = (city_ == DmCity::Miami), hongKong = (city_ == DmCity::HongKong);
     auto seaSide = [&](float u, float v) { return (miami && u > kDM.arenaHalfExtent - 70.0f && u >= std::fabs(v) - 30.0f) || (hongKong && v > kDM.arenaHalfExtent - 70.0f && v >= std::fabs(u) - 30.0f); };
@@ -587,26 +819,33 @@ void CityArena::BuildScenery(ArenaMeshBuilder& g, ArenaMeshBuilder& gn) const {
         if (sr == 0u) sr = 1u;
         auto tower = [&](float cu, float cv, float w, float dep, float h, float nu, float nv) {
             const float tu = -nv, tv = nu; // Along the limit
-            const Color body = miami ? kPastel[RngNext(sr) % 5u] : Color{ 24, 28, 44, 255 };
-            g.SetColor(body);
+            static const Color kFarNeon[5] = { Color{ 92, 100, 112, 255 }, Color{ 128, 118, 106, 255 }, Color{ 70, 82, 100, 255 }, Color{ 118, 88, 74, 255 }, Color{ 104, 108, 110, 255 } };
+            static const Color kFarHk[5]   = { Color{ 162, 150, 138, 255 }, Color{ 140, 150, 154, 255 }, Color{ 170, 146, 132, 255 }, Color{ 134, 148, 142, 255 }, Color{ 96, 112, 128, 255 } };
+            const uint32_t pick = RngNext(sr);
+            const Color body = miami ? kPastel[pick % 5u] : (hongKong ? kFarHk[pick % 5u] : kFarNeon[pick % 5u]);
             auto at = [&](float a, float o, float y) { return Vector3{ cu + tu * a + nu * o, y, cv + tv * a + nv * o }; };
-            Prism(g, { at(-w * 0.5f, -dep * 0.5f, -4.0f), at(w * 0.5f, -dep * 0.5f, -4.0f), at(w * 0.5f, -dep * 0.5f, h), at(-w * 0.5f, -dep * 0.5f, h) },
-                     { at(-w * 0.5f, dep * 0.5f, -4.0f), at(w * 0.5f, dep * 0.5f, -4.0f), at(w * 0.5f, dep * 0.5f, h), at(-w * 0.5f, dep * 0.5f, h) });
+            auto block = [&](float hw, float hd, float y0, float y1, float a0 = 0.0f, float o0 = 0.0f) {
+                Prism(g, { at(a0 - hw, o0 - hd, y0), at(a0 + hw, o0 - hd, y0), at(a0 + hw, o0 - hd, y1), at(a0 - hw, o0 - hd, y1) },
+                         { at(a0 - hw, o0 + hd, y0), at(a0 + hw, o0 + hd, y0), at(a0 + hw, o0 + hd, y1), at(a0 - hw, o0 + hd, y1) });
+            };
+            const int   shape = static_cast<int>((pick >> 8) % 4u);
+            const float hw = w * 0.5f, hd = dep * 0.5f;
+            g.kind = kMatFar; g.SetColor(body);
+            if (shape == 0)      { block(hw, hd, -4.0f, h * 0.55f); block(hw * 0.78f, hd * 0.78f, h * 0.55f, h * 0.84f); block(hw * 0.52f, hd * 0.52f, h * 0.84f, h); }      // Set back
+            else if (shape == 1) { block(hw, hd * 0.62f, -4.0f, h); block(hw * 0.62f, hd, -4.0f, h + 1.5f); }                                                              // Cross
+            else if (shape == 2) { block(hw * 1.1f, hd * 1.1f, -4.0f, h * 0.18f); block(hw * 0.86f, hd * 0.86f, h * 0.18f, h); }                                             // On its base
+            else                   block(hw, hd, -4.0f, h);
+            g.kind = kMatConcrete; g.SetColor(Color{ static_cast<unsigned char>(body.r * 0.6f), static_cast<unsigned char>(body.g * 0.6f), static_cast<unsigned char>(body.b * 0.6f), 255 });
+            block(hw * 0.30f, hd * 0.30f, h, h + 3.6f, hw * 0.15f);
+            block(0.22f, 0.22f, h, h + 9.0f + static_cast<float>((pick >> 12) % 9u), -hw * 0.2f);
             const Color tint = kSkyNeon[RngNext(sr) % 4u];
             auto pane = [&](ArenaMeshBuilder& m, float a, float y, float ha, float hy, Color c) {
                 m.SetColor(c);
-                const float o = -dep * 0.5f - 0.2f;
+                const float o = -dep * 0.55f - 0.3f;
                 m.AddQuadOut(at(a - ha, o, y - hy), at(a + ha, o, y - hy), at(a + ha, o, y + hy), at(a - ha, o, y + hy), { cu, y, cv });
             };
-            for (float y = miami ? 6.0f : 12.0f; y < h - 4.0f; y += miami ? 5.0f : 7.0f) {
-                if (miami) { pane(g, 0.0f, y, w * 0.45f, 1.1f, Color{ 74, 104, 124, 255 }); continue; }
-                for (float a = -w * 0.5f + 3.0f; a < w * 0.5f - 2.0f; a += 4.6f) {
-                    const float roll = Rng01(sr);
-                    if (roll < 0.36f) pane(gn, a, y, 1.3f, 1.0f, roll < 0.12f ? Color{ 74, 104, 140, 255 } : Color{ 136, 108, 72, 255 });
-                }
-            }
-            if (!miami && Rng01(sr) < 0.45f) pane(gn, 0.0f, h - 2.0f, w * 0.42f, 0.7f, tint);
-            if (!miami && Rng01(sr) < 0.30f) pane(gn, w * 0.28f, h * 0.55f, 1.6f, h * 0.18f, tint);
+            if (!miami && shape == 3 && Rng01(sr) < 0.45f) pane(gn, 0.0f, h - 2.0f, w * 0.42f, 0.7f, tint);
+            if (!miami && shape == 3 && Rng01(sr) < 0.30f) pane(gn, w * 0.28f, h * 0.55f, 1.6f, h * 0.18f, tint);
         };
         const std::vector<Station> st = LoopStations(kDM.arenaHalfExtent, kLimitCorner, 34.0f);
         for (int row = 0; row < 2; ++row) {
@@ -753,44 +992,105 @@ void CityArena::BuildWater(ArenaMeshBuilder& w) const {
     if (city_ == DmCity::HongKong) sheet(-900.0f, 900.0f, 541.0f, 1100.0f, 60.0f);
 }
 
-void CityArena::BuildGPU(Shader lightingShader) {
-    Unload();
+bool CityArena::BuildGPU(Shader lightingShader) {
+    bg::OnMain([&] { Unload(); });
 
     // 1. Ground, roads and surroundings
     {
         ArenaMeshBuilder g, gn, w; // gn: emissive strips (turned off during the Blackout)
+        LoadTick("Trace des rues", 0.05f);
         BuildGroundTiles(g, gn);
         BuildRoadMeshes(g, gn);
+        LoadTick("Trace des rues", 0.10f);
         BuildScenery(g, gn);
+        if (bg::Cancelled()) return false;
         BuildWater(w);
         WarpMesh(g, 12.0f);
         WarpMesh(gn, 12.0f);
         WarpMesh(w, 60.0f);
-        groundModel_     = g.BuildModel();
-        groundNeonModel_ = gn.BuildModel();
-        waterModel_      = w.BuildModel();
+        groundModel_     = gfx::Upload(g.Pack(gfx::Uv::Keep, 48.0f, false)); // By squares: only those in the view are drawn
+        groundNeonModel_ = gfx::Upload(gn.Pack(gfx::Uv::None, 96.0f, false));
+        waterModel_      = gfx::Upload(w.Pack(gfx::Uv::Keep, 0.0f, false));
     }
     // 2. One detailed mesh per building (architecture, shops, balconies, rooftops and signs all differ)
-    bldgBody_.assign(buildings_.size(), Model{});
-    bldgNeon_.assign(buildings_.size(), Model{});
-    bldgBodyFar_.assign(buildings_.size(), Model{});
-    bldgNeonFar_.assign(buildings_.size(), Model{});
+    bldgBody_.assign(buildings_.size(), gfx::CityMesh{});
+    bldgNeon_.assign(buildings_.size(), gfx::CityMesh{});
+    bldgBodyFar_.assign(buildings_.size(), gfx::CityMesh{});
+    bldgNeonFar_.assign(buildings_.size(), gfx::CityMesh{});
     screens_.clear();
-    for (size_t i = 0; i < buildings_.size(); ++i) {
-        ArenaMeshBuilder bb, bn;
-        BuildCityBuildingMesh(*this, buildings_[i], static_cast<int>(i), bb, bn, screens_);
-        bldgBody_[i] = bb.BuildModel();
-        bldgNeon_[i] = bn.BuildModel();
-        ArenaMeshBuilder fb, fn;
-        std::vector<CityScreen> already; // The screens are the same ones
-        BuildCityBuildingMesh(*this, buildings_[i], static_cast<int>(i), fb, fn, already, true);
-        bldgBodyFar_[i] = fb.BuildModel();
-        bldgNeonFar_[i] = fn.BuildModel();
+    // The meshes are computed by several threads; this one sends them to the graphics card, in order
+    struct Built { gfx::Packed bb, bn, fb, fn; std::vector<CityScreen> screens, already; std::vector<GlowSpot> glow; };
+    std::vector<GlowSpot> glow;
+    const size_t               count = buildings_.size(), ahead = 96;
+    std::vector<std::unique_ptr<Built>> built(count);
+    std::atomic<size_t>        next{ 0 };
+    size_t                     sent = 0;
+    std::mutex                 lock;
+    std::condition_variable    ready, room;
+    std::vector<std::thread>   workers;
+    const bool                 behind = bg::InWorker(); // The menu keeps one more core for itself
+    const unsigned int         cores = std::clamp(std::thread::hardware_concurrency(), behind ? 3u : 2u, 9u) - (behind ? 2u : 1u);
+    for (unsigned int w = 0; w < cores; ++w) workers.emplace_back([&]() {
+        if (behind) bg::Enter();
+        ArenaMeshBuilder bb, bn, fb, fn; // Kept from one building to the next: their memory too
+        for (size_t i = next++; i < count; i = next++) {
+            { std::unique_lock<std::mutex> l(lock); room.wait(l, [&]() { return i < sent + ahead; }); } // Not too far ahead: memory
+            auto b = std::make_unique<Built>();
+            for (ArenaMeshBuilder* m : { &bb, &bn, &fb, &fn }) { m->verts.clear(); m->norms.clear(); m->uvs.clear(); m->cols.clear(); }
+            BuildCityBuildingMesh(*this, buildings_[i], static_cast<int>(i), bb, bn, b->screens);
+            BuildCityBuildingMesh(*this, buildings_[i], static_cast<int>(i), fb, fn, b->already, true); // The screens are the same ones
+            CollectGlow(buildings_[i], bb, bn, b->glow);
+            b->bb = bb.Pack(gfx::Uv::WallsOnly, 0.0f, true); b->bn = bn.Pack(gfx::Uv::None, 0.0f, true);
+            b->fb = fb.Pack(gfx::Uv::WallsOnly, 0.0f, true); b->fn = fn.Pack(gfx::Uv::None, 0.0f, true);
+            { std::lock_guard<std::mutex> l(lock); built[i] = std::move(b); }
+            ready.notify_one();
+        }
+    });
+    size_t vertices = 0, bytes = 0;
+    for (size_t i = 0; i < count; ++i) {
+        std::unique_ptr<Built> b;
+        if (bg::Cancelled()) { // Nobody wants this city any more: the threads finish what they hold
+            { std::lock_guard<std::mutex> l(lock); next = count; sent = count; }
+            room.notify_all();
+            for (std::thread& w : workers) w.join();
+            return false;
+        }
+        { std::unique_lock<std::mutex> l(lock); ready.wait(l, [&]() { return built[i] != nullptr; }); b = std::move(built[i]); sent = i + 1; }
+        room.notify_all();
+        auto send = [&] {
+            bldgBody_[i]    = gfx::Upload(b->bb, true);
+            bldgNeon_[i]    = gfx::Upload(b->bn, true);
+            bldgBodyFar_[i] = gfx::Upload(b->fb, true);
+            bldgNeonFar_[i] = gfx::Upload(b->fn, true);
+        };
+        if (bg::HasContext()) send(); else bg::OnMain(send);
+        for (const gfx::Packed* m : { &b->bb, &b->bn, &b->fb, &b->fn }) vertices += m->v.size();
+        for (const gfx::CityMesh* m : { &bldgBody_[i], &bldgNeon_[i], &bldgBodyFar_[i], &bldgNeonFar_[i] }) bytes += m->bytes;
+        screens_.insert(screens_.end(), b->screens.begin(), b->screens.end());
+        glow.insert(glow.end(), b->glow.begin(), b->glow.end());
+        if ((i & 7u) == 0u) LoadTick("Construction des immeubles", 0.18f + 0.70f * static_cast<float>(i) / static_cast<float>(count));
     }
+    for (std::thread& w : workers) w.join();
+    for (size_t at = 0; at < count; at += 40) bg::OnMain([&] {
+        for (size_t i = at; i < std::min(count, at + 40); ++i) for (gfx::CityMesh* m : { &bldgBody_[i], &bldgNeon_[i], &bldgBodyFar_[i], &bldgNeonFar_[i] }) gfx::Attach(*m);
+    });
+    LoadTick("Eclairage des rues", 0.90f);
+    BuildGlowMap(glow);
+    LoadTick("Mobilier et passants", 0.94f);
+    TraceLog(LOG_INFO, "[LOAD] %d immeubles, %.1f millions de sommets, %.0f Mo", static_cast<int>(count), static_cast<double>(vertices) * 1e-6, static_cast<double>(bytes) / 1048576.0);
     for (int k = 0; k < kDecorKindCount; ++k) {
+        for (bool distant : { false, true }) {
         ArenaMeshBuilder d;
+        d.coarse = distant;
         BuildStreetPropMesh(static_cast<CityLightPropKind>(kFirstDecorKind + k), d);
-        decorModels_[k] = d.BuildModel();
+        if (city_ != DmCity::Miami) for (size_t v = 0; v + 3 < d.cols.size(); v += 4) { // Purple leaves: green in Hong Kong, softer cherry trees in Neon City
+            unsigned char* c = &d.cols[v];
+            if (c[0] < c[1] * 1.35f || c[2] < c[1] * 1.25f) continue;
+            const float l = (c[0] + c[1] + c[2]) / 3.0f, g[3] = { 0.62f, 1.05f, 0.46f }, p[3] = { 1.32f, 0.86f, 1.02f };
+            for (int q = 0; q < 3; ++q) c[q] = static_cast<unsigned char>(std::min(255.0f, l * (city_ == DmCity::HongKong ? g[q] : p[q])));
+        }
+        (distant ? decorFar_ : decorModels_)[k] = d.BuildModel();
+        }
     }
     {
         ArenaMeshBuilder sc;
@@ -814,25 +1114,19 @@ void CityArena::BuildGPU(Shader lightingShader) {
 
     // 4. Explosive Props (Fuel Tanker, Gas Pump, High-Voltage Transformer)
     {
-        ArenaMeshBuilder t;
-        t.SetColor(Color{ 225, 62, 34, 255 });
-        t.AddBox({ 0.0f, 1.2f, 0.0f }, 2.6f, 2.2f, 5.2f);
-        t.SetColor(Color{ 255, 198, 42, 255 });
-        t.AddBox({ 0.0f, 2.45f, 0.0f }, 1.8f, 0.35f, 4.4f);
-        propTankerModel_ = t.BuildModel();
-
-        ArenaMeshBuilder gp;
-        gp.SetColor(Color{ 238, 86, 36, 255 });
-        gp.AddBox({ 0.0f, 1.15f, 0.0f }, 1.5f, 2.3f, 1.0f);
-        gp.SetColor(Color{ 255, 224, 102, 255 });
-        gp.AddBox({ 0.0f, 2.35f, 0.0f }, 1.7f, 0.25f, 1.2f);
-        propPumpModel_ = gp.BuildModel();
-
-        ArenaMeshBuilder tr;
-        tr.SetColor(Color{ 76, 84, 98, 255 });
-        tr.AddBox({ 0.0f, 1.1f, 0.0f }, 1.8f, 2.2f, 1.8f);
-        tr.SetColor(Color{ 255, 128, 28, 255 });
-        tr.AddBox({ 0.0f, 2.35f, 0.0f }, 1.1f, 0.35f, 1.1f);
+        ArenaMeshBuilder t, gp, tr, fl;
+        BuildFuelTankMesh(t);    propTankerModel_ = t.BuildModel();
+        BuildFuelDrumsMesh(gp);  propPumpModel_ = gp.BuildModel();
+        BuildTransformerMesh(tr);
+        for (int k = 0; k < kCarBitModels; ++k) { ArenaMeshBuilder b; BuildCarBitMesh(k, b); carBitModels_[k] = b.BuildModel(); }
+        for (int k = 0; k < kRuinModels; ++k)   { ArenaMeshBuilder b; BuildRuinMesh(k, b);   ruinModels_[k] = b.BuildModel(); }
+        BuildBrokenFloorMesh(fl); floorModel_ = fl.BuildModel();
+        for (int k = 0; k < kPersonParts; ++k) { ArenaMeshBuilder b; BuildPersonMesh(k, b); personModels_[k] = b.BuildModel(); }
+        HangStreetCables();
+        for (int k = 0; k < kCableSizes; ++k) for (int l = 0; l < 2; ++l) {
+            if (std::none_of(cables_.begin(), cables_.end(), [&](const StreetCable& c) { return c.size == k; })) continue;
+            ArenaMeshBuilder b; BuildStreetCableMesh(10.0f + 2.0f * static_cast<float>(k), city_ == DmCity::HongKong, l == 1, b); cableModels_[l][k] = b.BuildModel();
+        }
         propTransModel_ = tr.BuildModel();
     }
 
@@ -874,16 +1168,33 @@ void CityArena::BuildGPU(Shader lightingShader) {
     if (!cranes_.empty()) {
         ArenaMeshBuilder m;
         const float R = kDM.craneBallRadius;
-        auto p = [&](int i, int j) {
-            const float a = 2.0f * PI * static_cast<float>(i) / 16.0f, e = PI * (static_cast<float>(j) / 10.0f - 0.5f);
-            return Vector3{ std::cos(a) * std::cos(e) * R, std::sin(e) * R, std::sin(a) * std::cos(e) * R };
+        const int   N = 40, M = 24; // Closed on both poles, smooth normals
+        auto n = [&](int i, int j) {
+            const float a = 2.0f * PI * static_cast<float>(i) / static_cast<float>(N), e = PI * (static_cast<float>(j) / static_cast<float>(M) - 0.5f);
+            return Vector3{ std::cos(a) * std::cos(e), std::sin(e), std::sin(a) * std::cos(e) };
         };
-        for (int j = 0; j < 10; ++j) for (int i = 0; i < 16; ++i) {
-            m.SetColor(j == 4 || j == 5 ? (((i / 2) & 1) ? Color{ 240, 186, 40, 255 } : Color{ 36, 36, 40, 255 }) : Color{ 78, 82, 92, 255 }); // Warning band
-            m.AddQuadOut(p(i, j), p(i + 1, j), p(i + 1, j + 1), p(i, j + 1), { 0, 0, 0 });
+        auto dent = [&](Vector3 d) { // Forged steel: shallow dents and one raised seam
+            float k = 1.0f - 0.012f * (std::sin(d.x * 9.0f + d.y * 4.0f) * std::sin(d.z * 8.0f - d.y * 5.0f) + 1.0f);
+            if (std::fabs(d.y) < 0.10f) k += 0.02f;
+            return k * R;
+        };
+        for (int j = 0; j < M; ++j) for (int i = 0; i < N; ++i) {
+            const float wear = 0.5f + 0.5f * std::sin(static_cast<float>(i) * 1.7f) * std::sin(static_cast<float>(j) * 2.3f);
+            const bool  band = j >= 10 && j <= 13;
+            Color c = band ? (((i / 4) & 1) ? Color{ 214, 160, 34, 255 } : Color{ 34, 34, 38, 255 }) : Color{ 74, 76, 82, 255 };
+            if (!band && wear > 0.72f) c = Color{ 104, 78, 60, 255 }; // Rust
+            m.SetColor(c);
+            const Vector3 d[4] = { n(i, j), n(i, j + 1), n(i + 1, j + 1), n(i + 1, j) };
+            const Vector3 q[4] = { Vector3Scale(d[0], dent(d[0])), Vector3Scale(d[1], dent(d[1])), Vector3Scale(d[2], dent(d[2])), Vector3Scale(d[3], dent(d[3])) };
+            const Vector2 t[4] = { { 0, 0 }, { 0, 1 }, { 1, 1 }, { 1, 0 } };
+            m.AddSmoothQuad(q, t, d);
         }
         m.SetColor(Color{ 50, 52, 58, 255 });
-        m.AddBox({ 0.0f, R + 0.15f, 0.0f }, 0.8f, 0.6f, 0.8f);
+        m.AddPole({ 0.0f, R - 0.1f, 0.0f }, { 0.0f, R + 0.25f, 0.0f }, 0.42f, 0.34f, 14);
+        for (int k = 0; k < 10; ++k) { // Shackle holding the cable
+            const float a0 = PI * static_cast<float>(k) / 10.0f, a1 = PI * static_cast<float>(k + 1) / 10.0f;
+            m.AddPole({ std::cos(a0) * 0.26f, R + 0.2f + std::sin(a0) * 0.36f, 0.0f }, { std::cos(a1) * 0.26f, R + 0.2f + std::sin(a1) * 0.36f, 0.0f }, 0.07f, 0.07f, 8);
+        }
         ballModel_ = m.BuildModel();
     }
     {
@@ -919,13 +1230,21 @@ void CityArena::BuildGPU(Shader lightingShader) {
     {
         ArenaMeshBuilder lm;
         lm.SetColor(Color{ 92, 102, 122, 255 });
-        lm.AddBox({ 0.0f, 3.2f, 0.0f }, 0.24f, 6.4f, 0.24f);
-        lm.AddBox({ 0.7f, 6.3f, 0.0f }, 1.6f, 0.22f, 0.32f);
+        lm.AddPole({ 0.0f, 0.0f, 0.0f }, { 0.0f, 0.55f, 0.0f }, 0.20f, 0.17f, 16);
+        lm.AddPole({ 0.0f, 0.55f, 0.0f }, { 0.0f, 5.6f, 0.0f }, 0.11f, 0.075f, 16, false);
+        Vector3 prev{ 0.0f, 5.6f, 0.0f };
+        for (int k = 1; k <= 8; ++k) { // Swan neck
+            const float a = PI * 0.5f * static_cast<float>(k) / 8.0f;
+            const Vector3 q{ 0.85f * (1.0f - std::cos(a)), 5.6f + 0.78f * std::sin(a), 0.0f };
+            lm.AddPole(prev, q, 0.075f, 0.065f, 12, false); prev = q;
+        }
+        lm.AddPole(prev, { 1.45f, 6.36f, 0.0f }, 0.09f, 0.17f, 14);
+        lm.AddPole({ 1.35f, 6.36f, 0.0f }, { 1.35f, 6.26f, 0.0f }, 0.17f, 0.13f, 14);
         lampModel_ = lm.BuildModel();
 
         ArenaMeshBuilder bm;
         bm.SetColor(Color{ 64, 72, 92, 255 });
-        bm.AddCylinder({ 0.0f, 0.0f, 0.0f }, 0.28f, 1.1f, 6);
+        bm.AddPole({ 0.0f, 0.0f, 0.0f }, { 0.0f, 0.95f, 0.0f }, 0.17f, 0.15f, 18, false); bm.AddPole({ 0.0f, 0.95f, 0.0f }, { 0.0f, 1.08f, 0.0f }, 0.17f, 0.08f, 18);
         bollardModel_ = bm.BuildModel();
 
         ArenaMeshBuilder sm;
@@ -940,13 +1259,48 @@ void CityArena::BuildGPU(Shader lightingShader) {
 
     gpuReady_ = true;
     ApplyShader(lightingShader);
+    LoadTick("Tout le monde en place", 1.0f);
+    return true;
 }
 
-const Model& CityArena::GetStreetPropModel(CityLightPropKind k) const {
+// Lantern strings and light garlands from one facade to the other, over the streets of the crowded cities
+void CityArena::HangStreetCables() {
+    cables_.clear();
+    if (city_ != DmCity::Neon && city_ != DmCity::HongKong) return;
+    uint32_t rng = 0xCAB1E5u + static_cast<uint32_t>(city_) * 977u;
+    for (const auto& b : buildings_) for (int side = 0; side < 4; ++side) for (int row = 0; row < 3; ++row) {
+        const float t = RngRange(rng, -0.8f, 0.8f), h = RngRange(rng, 8.5f, 13.5f), odd = RngRange(rng, 0.0f, 1.0f);
+        if (odd > (city_ == DmCity::HongKong ? 0.75f : 0.45f) || b.height < h + 3.0f) continue;
+        const float sg = (side & 1) ? 1.0f : -1.0f;
+        const float lx = side < 2 ? sg * b.halfW : t * b.halfW * 0.9f, lz = side < 2 ? t * b.halfD * 0.9f : sg * b.halfD;
+        const Vector2 d = side < 2 ? b.DirToWorld(sg, 0.0f) : b.DirToWorld(0.0f, sg);
+        const Vector3 p = b.PointToWorld(lx, h, lz);
+        float len = 0.0f; int hit = -1;
+        for (float s = 3.0f; s < 33.0f && hit < 0; s += 0.25f) {
+            const float x = p.x + d.x * s, z = p.z + d.y * s;
+            for (const auto& o : buildings_) if (o.id != b.id && std::fabs(o.center.x - x) < 40.0f && std::fabs(o.center.z - z) < 40.0f && o.DistanceTo(x, z) <= 0.0f) { hit = o.id; len = s; break; }
+        }
+        if (hit < b.id || len < 10.0f) continue; // Seen from one side only, and no cable over an alley
+        const CityBuilding& o = buildings_[static_cast<size_t>(hit)];
+        Vector3 q{ p.x + d.x * len, o.center.y + h + RngRange(rng, -1.0f, 1.0f), p.z + d.y * len };
+        if (o.height < h + 3.0f) continue;
+        StreetCable c{};
+        const float full = std::hypot(len, q.y - p.y);
+        c.pos = Vector3Scale(Vector3Add(p, q), 0.5f); c.a = b.id; c.b = hit; c.end[0] = p; c.end[1] = q;
+        c.yaw = std::atan2(-d.y, d.x); c.pitch = std::atan2(q.y - p.y, len);
+        c.size = std::clamp(static_cast<int>(std::lround((full - 10.0f) / 2.0f)), 0, kCableSizes - 1);
+        c.stretch = full / (10.0f + 2.0f * static_cast<float>(c.size));
+        if (std::any_of(cables_.begin(), cables_.end(), [&](const StreetCable& e) { return Vector3DistanceSqr(e.pos, c.pos) < 36.0f; })) continue;
+        cables_.push_back(c);
+    }
+    TraceLog(LOG_INFO, "[ARENA] %d street cables", static_cast<int>(cables_.size()));
+}
+
+const Model& CityArena::GetStreetPropModel(CityLightPropKind k, bool distant) const {
     if (k == CityLightPropKind::StreetLamp)  return lampModel_;
     if (k == CityLightPropKind::NeonBollard) return bollardModel_;
     if (k == CityLightPropKind::RoadSign)    return signModel_;
-    return decorModels_[static_cast<int>(k) - kFirstDecorKind];
+    return (distant ? decorFar_ : decorModels_)[static_cast<int>(k) - kFirstDecorKind];
 }
 
 const Model& CityArena::GetPropModel(ExplosivePropKind k) const {
@@ -955,16 +1309,29 @@ const Model& CityArena::GetPropModel(ExplosivePropKind k) const {
     return propTankerModel_;
 }
 
+void CityArena::PrepareRuins() const {
+    if (!gpuReady_) return;
+    ruinHeaps_.resize(buildings_.size());
+    for (size_t i = 0; i < buildings_.size(); ++i) {
+        const CityBuilding& b = buildings_[i];
+        if (b.state == CityBuildingState::Intact || ruinHeaps_[i].meshCount > 0) continue;
+        ArenaMeshBuilder g;
+        BuildRuinHeapMesh(b.halfW * 1.02f, b.halfD * 1.02f, kDM.rubbleHeight * 1.15f, [&](float lx, float lz) {
+            const Vector3 w = b.PointToWorld(lx, 0.0f, lz);
+            return TerrainY(w.x, w.z) - b.center.y;
+        }, g);
+        ruinHeaps_[i] = g.BuildModel();
+        for (int k = 0; k < ruinHeaps_[i].materialCount; ++k) ruinHeaps_[i].materials[k].shader = ruinModels_[0].materials[0].shader;
+    }
+}
+
 void CityArena::ApplyShader(Shader lightingShader) const {
     if (!gpuReady_ || lightingShader.id == 0) return;
     auto setS = [&](const Model& m) {
         for (int i = 0; i < m.materialCount; ++i) m.materials[i].shader = lightingShader;
     };
-    setS(groundModel_);
-    setS(waterModel_);
-    for (const auto& m : bldgBody_) setS(m);
-    for (const auto& m : bldgBodyFar_) setS(m);
     for (const auto& m : decorModels_) setS(m);
+    for (const auto& m : decorFar_) setS(m);
     setS(skyCarModel_);
     setS(rubbleModel_);
     for (const auto& m : craneModels_) setS(m);
@@ -973,29 +1340,41 @@ void CityArena::ApplyShader(Shader lightingShader) const {
     setS(propTankerModel_);
     setS(propPumpModel_);
     setS(propTransModel_);
+    for (const auto& m : carBitModels_) setS(m);
+    for (const auto& m : ruinModels_) setS(m);
+    for (const auto& m : ruinHeaps_) if (m.meshCount > 0) setS(m);
+    setS(floorModel_);
+    for (const auto& m : personModels_) setS(m);
+    for (const auto& r : cableModels_) for (const auto& m : r) if (m.meshCount > 0) setS(m);
     setS(lampModel_);
     setS(bollardModel_);
     setS(signModel_);
 }
 
+bool CityArena::UnloadSome(int buildings) {
+    for (; buildings > 0 && !bldgBody_.empty(); --buildings) {
+        for (auto* set : { &bldgBody_, &bldgNeon_, &bldgBodyFar_, &bldgNeonFar_ }) if (!set->empty()) { gfx::Free(set->back()); set->pop_back(); }
+    }
+    if (!bldgBody_.empty()) return false;
+    Unload();
+    return true;
+}
+
 void CityArena::Unload() {
-    if (!gpuReady_) return;
     auto ul = [](Model& m) {
         if (m.meshCount > 0) { UnloadModel(m); m = Model{}; }
     };
-    ul(groundModel_);
-    ul(groundNeonModel_);
-    ul(waterModel_);
-    for (auto& m : bldgBody_) ul(m);
-    for (auto& m : bldgNeon_) ul(m);
-    for (auto& m : bldgBodyFar_) ul(m);
-    for (auto& m : bldgNeonFar_) ul(m);
+    gfx::Free(groundModel_);
+    gfx::Free(groundNeonModel_);
+    gfx::Free(waterModel_);
+    for (auto* set : { &bldgBody_, &bldgNeon_, &bldgBodyFar_, &bldgNeonFar_ }) for (auto& m : *set) gfx::Free(m);
     bldgBody_.clear();
     bldgNeon_.clear();
     bldgBodyFar_.clear();
     bldgNeonFar_.clear();
     screens_.clear();
     for (auto& m : decorModels_) ul(m);
+    for (auto& m : decorFar_) ul(m);
     ul(skyCarModel_);
     ul(rubbleModel_);
     for (auto& m : craneModels_) ul(m);
@@ -1005,6 +1384,14 @@ void CityArena::Unload() {
     ul(propTankerModel_);
     ul(propPumpModel_);
     ul(propTransModel_);
+    for (auto& m : carBitModels_) ul(m);
+    for (auto& m : ruinModels_) ul(m);
+    for (auto& m : ruinHeaps_) ul(m);
+    ruinHeaps_.clear();
+    ul(floorModel_);
+    for (auto& m : personModels_) ul(m);
+    for (auto& r : cableModels_) for (auto& m : r) ul(m);
+    if (glowTex_.id) { UnloadTexture(glowTex_); glowTex_ = Texture2D{}; }
     ul(lampModel_);
     ul(bollardModel_);
     ul(signModel_);

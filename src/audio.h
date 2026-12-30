@@ -4,6 +4,8 @@
 #include "deathmatch.h"
 #include "music.h"
 #include "raylib.h"
+#include <atomic>
+#include <thread>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -29,6 +31,9 @@ public:
 
 private:
     bool        ready_       = false;
+    std::atomic<bool> sfxReady_{ false }; // Sounds of the fight computed
+    std::thread builder_;
+    void BuildCombatSfx();
     AudioStream synthStream_{};
 
     // Synthesized one-shot sound effects
@@ -40,7 +45,12 @@ private:
     std::array<Sound, kGatlingVariants> sfxGatling_{};   // Local cannon: dry, metallic, with a street echo
     std::array<Sound, kGatlingFar>      sfxGatlingFar_{};
     std::array<Sound, 3> sfxCase_{};
-    std::array<Sound, 3> sfxScream_{};
+    // Passers-by: six voices (men, women, children), each with its own cries
+    static constexpr int kVoices = 6, kFearCries = 5, kPainCries = 3;
+    std::array<Sound, kVoices * kFearCries> sfxFear_{};
+    std::array<Sound, kVoices * kPainCries> sfxPain_{};
+    std::array<int, 4> lastCries_{ { -1, -1, -1, -1 } }; // Never the same one twice in a row
+    int                cryCount_ = 0;
     std::array<Sound, 2> sfxPedHit_{};
     Sound sfxNearMiss_{};
     Sound sfxNitro_{};
@@ -51,6 +61,8 @@ private:
     Sound sfxDmRocket_{};
     Sound sfxDmLockOn_{};
     Sound sfxDmMissile_{};
+    Sound sfxWarnLock_{};    // Somebody aims at the player
+    Sound sfxWarnMissile_{}; // A missile is on its way
     Sound sfxDmFlares_{};
     Sound sfxDmMine_{};
     Sound sfxDmExplosion_{};
@@ -97,6 +109,8 @@ private:
     double spinPhase_    = 0.0;
     float  nitroGain_    = 0.0f, nitroTarget_ = 0.0f, nitroLp_ = 0.0f;
     float  screamWait_   = 0.0f;
+    float  warnWait_     = 0.0f;
+    bool   wasChased_    = false;
     uint32_t noiseState_ = 0x98765432u;
 
     // Smoothed player & weather parameters
@@ -132,9 +146,11 @@ private:
     Sound BuildToneSfx(float freqStart, float freqEnd, float duration, float amp, bool chord = false, bool noise = false);
     Sound BuildArpeggioSfx(const float* freqs, int count, float stepDur, float amp);
     Sound BuildFilteredNoiseSfx(float duration, float cutoffStart, float cutoffEnd, float amp, bool rumble);
-    Sound BuildSfx(float seconds, const std::function<float(float t, float noise)>& wave);
+    Sound BuildSfx(float seconds, const std::function<float(float t, float noise)>& wave, float loudness = 0.0f); // loudness: same average level for all
     void  ForEachCitySfx(const std::function<void(Sound&)>& f);
     void  BuildCitySfx();
+    void  BuildVoices();
+    void  PlayCry(const DmAudioEvents& ev, const Camera3D& ear);
     void  PlaySfx(Sound& snd, float volume = 1.0f, float pitch = 1.0f);
     void  UpdateNearbyVoices(const DeathmatchWorld& dm, const Camera3D& listenerCam, bool enginesOn);
     void  FillSynthBuffer(int16_t* dst, int frames, float sfxGain, float musicGain,

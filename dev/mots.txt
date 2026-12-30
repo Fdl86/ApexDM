@@ -1,0 +1,104 @@
+# Lexique de dev\ou.ps1 : mots d'Eric = noms du code. Sans accents, au singulier. En PascalCase (BlackHole trouve aussi blackHole et "black hole").
+# Plusieurs mots a gauche et a droite, separes par des virgules. Un mot absent d'ici est cherche tel quel.
+# re: devant une expression reguliere, quand le code n'a pas de nom pour la chose.
+
+# Armes et capacites
+missile = Missile
+roquette = Rocket
+mine = Mine
+iem, emp, onde = Emp
+gatling, mitrailleuse, canon = Gatling
+frappe orbitale, orbitale = Orbital, Strike
+patate chaude, patate = Potato
+trou noir, vortex = BlackHole, Vortex
+fantome, invisible = Ghost
+switch, echange = Switch
+leurre = Flare
+verrouillage, visee = Lock
+ligne de tir, a travers, glissiere = RaycastLOS, Sight
+harpon = Hook, Harpoon
+lame = Blade
+bulldozer = Bulldoz
+lanceur = Launcher
+arme = Weapon
+tir, projectile = Projectile, FireSecondary, FireGatling
+borne = Pad
+bonus, ramassage = Pickup
+reparation, soin = Repair, Heal
+plaquage = Slam
+pointe = Spike
+
+# Ville et evenements
+citerne = Tanker
+convoi = Convoy
+porteur, citerne en or = Carrier
+seisme, tremblement = Quake
+grue, boule = Crane, WreckingBall
+rampe, tremplin = Ramp
+bretelle, autoroute = Ramp, Highway
+tunnel = Tunnel
+ruine, gravats = Ruin, Rubble
+effondrement, ecroulement = Collapse, Domino
+immeuble, batiment = Building
+facade, vitre = Facade
+muret, glissiere = LowWall, Hazard, Guardrail
+parapet = Parapet
+mur = Wall
+pieton = Pedestrian
+brochette = Skewer
+circulation, trafic = Traffic
+drone = Drone
+epave = Wreck
+orbe = Orb
+canal, eau = Canal, Water
+enseigne, neon = Sign, Neon
+lampadaire = Lamp
+palmier, arbre = Palm, Tree
+most wanted, prime = MostWanted, Bounty
+
+# Conduite et partie
+nitro = Nitro
+frolement = NearMiss
+derapage, drift = Drift
+collision, choc = Collision, Impact
+degat = Damage, Dmg
+reapparition, spawn = Respawn, Spawn
+kill cam, killcam = KillCam, Killcam
+prolongation = Overtime
+classement = Standings
+score = Score
+bot, ia = Bot
+caractere = Temper
+annonce = Announcer
+
+# Ecran, image et son
+losange = re:DrawPoly(Lines)?(Ex)?\([^;]*?, 4,
+halo, lueur = Halo, Glow, LightWall
+contour = Outline
+carte, minicarte = Map
+radar = Radar
+viseur, reticule = Reticle, Crosshair
+explosion = Explosion
+fumee = Smoke
+trainee = Trail
+etincelle = Spark
+secousse = Shake
+sang = Blood
+ombre = Shadow
+ciel, nuage = Sky, Cloud
+pluie, flaque = Rain, Puddle
+brouillard = Fog
+reflet = Reflection
+phare = Headlight
+roue, pneu = Wheel, Tire
+camera = Camera
+moteur = Engine
+musique = Music
+klaxon = Horn
+manette = Gamepad
+souris = Mouse
+touche, commande = Binding, GameAction
+salon = Lobby
+hote = Host
+mise a jour = Update
+sauvegarde = Save

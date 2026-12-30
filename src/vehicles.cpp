@@ -1,5 +1,6 @@
 #include "vehicles.h"
 #include "car_look.h"
+#include "gfx.h"
 #include "vehicle_build.h"
 #include "raymath.h"
 #include "rlgl.h"
@@ -42,7 +43,7 @@ void ApplyPartBendTransform(const VehiclePartModel& part, float dmg, float sideB
 }
 
 void DrawIf(const Model& m, Color tint) {
-    if (m.meshCount > 0) DrawModel(m, { 0, 0, 0 }, 1.0f, tint);
+    if (m.meshCount > 0) gfx::DrawModel(m, { 0, 0, 0 }, 1.0f, tint);
 }
 
 } // namespace
@@ -63,13 +64,13 @@ void VehicleAssets::ForEachShared(F f) {
     WeaponModelSet& w = weapons_;
     for (Model* m : { &w.turretBase, &w.turretBarrel, &w.rocket, &w.missile, &w.microRocket, &w.mine, &w.rocketPod[0], &w.rocketPod[1], &w.rocketPod[2],
                       &w.missileRail[0], &w.missileRail[1], &w.missileRail[2], &w.orbitalPod[0], &w.orbitalPod[1], &w.orbitalPod[2],
-                      &w.empCoil, &w.nitroRig, &w.ramBlade, &w.mineRack, &w.mineHatch, &w.flareBox, &w.weaponCrate, &w.repairKit,
-                      &civilSedan_, &civilVan_, &droneBody_, &droneGlow_ }) f(*m);
+                      &w.hotPotato, &w.vortexCore, &w.ghostCore, &w.strikeDish, &w.switchCore, &w.empCoil, &w.nitroRig, &w.ramBlade, &w.mineRack, &w.mineHatch, &w.flareBox, &w.weaponCrate, &w.repairKit,
+                      &civilSedan_, &civilVan_, &droneBody_, &droneGlow_, &convoyTruck_ }) f(*m);
 }
 
 void VehicleAssets::Build() {
     BuildWeaponModels(weapons_);
-    BuildTrafficModels(civilSedan_, civilVan_, droneBody_, droneGlow_);
+    BuildTrafficModels(civilSedan_, civilVan_, droneBody_, droneGlow_, convoyTruck_);
 }
 
 void VehicleAssets::Unload() {
@@ -148,6 +149,7 @@ void VehicleAssets::WalkCar(const VehicleModelSet& v, const CarDrawState& st, D 
     };
     if (!st.cockpit) {
         // Rotary cannon: the cradle kicks back a little at every shot
+        if (st.charred) return; // Wheels and weapon were blown off
         rlPushMatrix();
         rlTranslatef(v.turretPivot.x, v.turretPivot.y, v.turretPivot.z);
         rlRotatef(-st.turretYaw * RAD2DEG, 0.0f, 1.0f, 0.0f);
@@ -205,6 +207,19 @@ void VehicleAssets::WalkCar(const VehicleModelSet& v, const CarDrawState& st, D 
                     draw(weapons_.mineHatch, L::Detail, Tint::Plain);
                     rlPopMatrix();
                     break;
+                case DmWeaponKind::Switch:
+                    open(v.mountRear, 0.0f, 0.45f);
+                    at(weapons_.switchCore, { 0, 0, 0 }, 1.15f);
+                    rlPopMatrix();
+                    break;
+                case DmWeaponKind::OrbitalStrike:
+                case DmWeaponKind::HotPotato:
+                case DmWeaponKind::BlackHole:
+                case DmWeaponKind::Ghost:
+                    open(v.mountRear, 0.0f, 0.45f);
+                    at(st.weapon == DmWeaponKind::OrbitalStrike ? weapons_.strikeDish : st.weapon == DmWeaponKind::HotPotato ? weapons_.hotPotato : st.weapon == DmWeaponKind::BlackHole ? weapons_.vortexCore : weapons_.ghostCore, { 0, 0, 0 }, 1.15f);
+                    rlPopMatrix();
+                    break;
                 case DmWeaponKind::Emp:
                     open(v.mountRear, 0.0f, 0.45f);
                     at(weapons_.empCoil, { 0, 0, 0 }, 1.25f);
@@ -225,7 +240,7 @@ void VehicleAssets::WalkCar(const VehicleModelSet& v, const CarDrawState& st, D 
         }
     }
 
-    for (const auto& w : v.wheels) {
+    if (!st.charred) for (const auto& w : v.wheels) {
         rlPushMatrix();
         rlTranslatef(w.offset.x, w.offset.y, w.offset.z);
         if (w.isFront) rlRotatef(-st.steerAngle * RAD2DEG, 0.0f, 1.0f, 0.0f);
@@ -247,7 +262,7 @@ void VehicleAssets::DrawCar(const CarDrawState& st, VehicleLayerHook hook, void*
         if (m.meshCount <= 0) return;
         if (hook) hook(layer, hookUserData);
         const Color c = st.charred ? soot : (tint == Tint::Primary ? look.primary : (tint == Tint::Accent ? look.secondary : WHITE));
-        DrawModel(m, { 0, 0, 0 }, 1.0f, c);
+        gfx::DrawModel(m, { 0, 0, 0 }, 1.0f, c);
     });
     if (!st.cockpit && !st.charred) {
         if (hook) hook(VehicleMaterialLayer::Glass, hookUserData);
@@ -270,7 +285,7 @@ void VehicleAssets::DrawCarInk(const CarDrawState& st, Shader inkShader) const {
         if (m.meshCount <= 0 || m.materialCount <= 0) return;
         const Shader prev = m.materials[0].shader;
         m.materials[0].shader = inkShader;
-        DrawModel(m, { 0, 0, 0 }, 1.0f, WHITE);
+        gfx::DrawModel(m, { 0, 0, 0 }, 1.0f, WHITE);
         m.materials[0].shader = prev;
     });
     rlPopMatrix();
@@ -295,7 +310,21 @@ void VehicleAssets::DrawDetachedPart(DmArchetype arch, int look, DetachedPartKin
     rlPopMatrix();
 }
 
+void VehicleAssets::DrawConvoyTruck(const Matrix& world) const {
+    rlPushMatrix();
+    rlMultMatrixf(MatrixToFloat(world));
+    DrawIf(convoyTruck_, WHITE);
+    rlTranslatef(0.0f, 2.25f, -1.40f); // The super weapon in its bed
+    rlScalef(3.6f, 3.6f, 3.6f);
+    DrawIf(weapons_.orbitalPod[2], WHITE);
+    rlPopMatrix();
+}
+
+// Traffic and parked cars: dull paint, so that the cars of the match stand out
 void VehicleAssets::DrawCivilian(bool isVan, const Matrix& world, Color bodyColor) const {
+    const float grey = 0.30f * bodyColor.r + 0.59f * bodyColor.g + 0.11f * bodyColor.b;
+    auto dull = [&](unsigned char v) { return static_cast<unsigned char>((grey + (static_cast<float>(v) - grey) * 0.40f) * 0.80f); };
+    bodyColor = Color{ dull(bodyColor.r), dull(bodyColor.g), dull(bodyColor.b), bodyColor.a };
     rlPushMatrix();
     rlMultMatrixf(MatrixToFloat(world));
     DrawIf(isVan ? civilVan_ : civilSedan_, bodyColor);

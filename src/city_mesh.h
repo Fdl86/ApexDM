@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gfx.h"
 #include "raylib.h"
 #include "raymath.h"
 
@@ -34,6 +35,9 @@ struct ArenaMeshBuilder {
     Color                      col{ 255, 255, 255, 255 };
     float                      kind = -1.0f; // Ground material and height, given to the shader in the texture coordinates
 
+    bool                       coarse = false; // Copy seen from far away: rounded shapes with fewer sides
+    int  Sides(int n) const { return coarse ? std::max(4, n / 3) : n; }
+
     void SetColor(Color c) { col = c; }
 
     void AddTri(Vector3 a, Vector3 b, Vector3 c) {
@@ -64,6 +68,35 @@ struct ArenaMeshBuilder {
             norms.push_back(n.x);    norms.push_back(n.y);    norms.push_back(n.z);
             uvs.push_back(t[k].x);   uvs.push_back(t[k].y);
             cols.push_back(col.r); cols.push_back(col.g); cols.push_back(col.b); cols.push_back(col.a);
+        }
+    }
+
+    // Same, with one normal per corner: curved walls look round instead of faceted
+    void AddSmoothQuad(const Vector3 (&p)[4], const Vector2 (&t)[4], const Vector3 (&n)[4]) {
+        for (int k : { 0, 1, 2, 0, 2, 3 }) {
+            verts.push_back(p[k].x); verts.push_back(p[k].y); verts.push_back(p[k].z);
+            norms.push_back(n[k].x); norms.push_back(n[k].y); norms.push_back(n[k].z);
+            uvs.push_back(kind < 0.0f ? t[k].x : kind); uvs.push_back(kind < 0.0f ? t[k].y : p[k].y);
+            cols.push_back(col.r); cols.push_back(col.g); cols.push_back(col.b); cols.push_back(col.a);
+        }
+    }
+
+    // Round tapered bar with smooth shading
+    void AddPole(Vector3 a, Vector3 b, float ra, float rb, int segs, bool capEnd = true) {
+        segs = Sides(segs);
+        const Vector3 d = Vector3Normalize(Vector3Subtract(b, a));
+        const Vector3 x = Vector3Normalize(Vector3CrossProduct(d, std::fabs(d.y) > 0.9f ? Vector3{ 1, 0, 0 } : Vector3{ 0, 1, 0 })), z = Vector3CrossProduct(d, x);
+        for (int i = 0; i < segs; ++i) {
+            const float a0 = 2.0f * PI * static_cast<float>(i) / static_cast<float>(segs), a1 = 2.0f * PI * static_cast<float>(i + 1) / static_cast<float>(segs);
+            const Vector3 n0 = Vector3Add(Vector3Scale(x, std::cos(a0)), Vector3Scale(z, std::sin(a0))), n1 = Vector3Add(Vector3Scale(x, std::cos(a1)), Vector3Scale(z, std::sin(a1)));
+            const Vector3 p[4] = { Vector3Add(a, Vector3Scale(n1, ra)), Vector3Add(a, Vector3Scale(n0, ra)), Vector3Add(b, Vector3Scale(n0, rb)), Vector3Add(b, Vector3Scale(n1, rb)) };
+            const Vector2 t[4] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+            const Vector3 n[4] = { n1, n0, n0, n1 };
+            // Winding: outwards whatever the axis
+            const Vector3 g = Vector3CrossProduct(Vector3Subtract(p[1], p[0]), Vector3Subtract(p[2], p[0]));
+            if (Vector3DotProduct(g, Vector3Add(n0, n1)) >= 0.0f) AddSmoothQuad(p, t, n);
+            else { const Vector3 q[4] = { p[1], p[0], p[3], p[2] }; const Vector3 m[4] = { n0, n1, n1, n0 }; AddSmoothQuad(q, t, m); }
+            if (capEnd) AddQuadOut(b, p[2], p[3], b, a);
         }
     }
 
@@ -140,6 +173,7 @@ struct ArenaMeshBuilder {
     }
 
     void AddCylinder(Vector3 baseCenter, float radius, float height, int segs) {
+        segs = Sides(segs);
         float y0 = baseCenter.y;
         float y1 = baseCenter.y + height;
         for (int i = 0; i < segs; ++i) {
@@ -154,23 +188,9 @@ struct ArenaMeshBuilder {
         }
     }
 
-    Model BuildModel() {
-        Mesh m{};
-        int vCount = static_cast<int>(verts.size() / 3);
-        if (vCount <= 0) return Model{};
-        m.vertexCount   = vCount;
-        m.triangleCount = vCount / 3;
-        m.vertices  = static_cast<float*>(MemAlloc(static_cast<unsigned int>(verts.size() * sizeof(float))));
-        m.normals   = static_cast<float*>(MemAlloc(static_cast<unsigned int>(norms.size() * sizeof(float))));
-        m.texcoords = static_cast<float*>(MemAlloc(static_cast<unsigned int>(uvs.size() * sizeof(float))));
-        m.colors    = static_cast<unsigned char*>(MemAlloc(static_cast<unsigned int>(cols.size())));
-        std::copy(verts.begin(), verts.end(), m.vertices);
-        std::copy(norms.begin(), norms.end(), m.normals);
-        std::copy(uvs.begin(),   uvs.end(),   m.texcoords);
-        std::copy(cols.begin(),  cols.end(),  m.colors);
-        UploadMesh(&m, false);
-        return LoadModelFromMesh(m);
-    }
+    Model BuildModel() const { return gfx::BuildModel(verts, norms, uvs, cols, kind < 0.0f); }
+    // Ground and buildings: see gfx.h
+    gfx::Packed Pack(gfx::Uv keep, float cell, bool sides) const { return gfx::Pack(verts, norms, uvs, cols, keep, cell, sides); }
 };
 
 } // namespace game

@@ -14,8 +14,11 @@ public:
     void LoadSettings(Settings& outSettings) const;
     void SaveSettings(const Settings& settings) const;
     bool HasSettings() const; // false at the very first launch
+    bool SettingsAreOld() const; // Written before 3.9.0: the realistic picture was not measured on this PC
     void LoadProfile(PlayerProfile& outProfile) const;
     void SaveProfile(const PlayerProfile& profile) const;
+
+    static void Flush(); // Waits until everything saved so far is on the disk
 
     const std::string& GetSavesDir() const { return savesDir_; }
 

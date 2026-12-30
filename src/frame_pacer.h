@@ -26,4 +26,18 @@ struct FramePacer {
     }
 };
 
+// Frame counter: whole frames counted over a fixed time. Refreshed at each frame, the figures would only flicker
+struct FpsMeter {
+    float time = 0.0f, shownFps = 0.0f, shownMs = 0.0f;
+    int   frames = 0;
+    void Add(float dt, float period = 0.5f) {
+        if (dt <= 0.0f) return;
+        time += dt; ++frames;
+        if (time < period && shownFps > 0.0f) return;
+        shownFps = static_cast<float>(frames) / time;
+        shownMs  = 1000.0f * time / static_cast<float>(frames);
+        time = 0.0f; frames = 0;
+    }
+};
+
 } // namespace game

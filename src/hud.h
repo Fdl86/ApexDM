@@ -1,5 +1,6 @@
 #pragma once
 
+#include "frame_pacer.h"
 #include "config.h"
 #include "city_arena.h"
 #include "deathmatch.h"
@@ -37,6 +38,7 @@ enum class MenuAction : int {
     SettingsChanged,
     NextMusicTrack,
     MeasureGraphics,
+    Benchmark,
     QuitApp
 };
 
@@ -71,11 +73,23 @@ public:
     const std::string& GetLanIpInput() const    { return lanIpInput_; }
     int                GetBrowserSelectedIdx() const { return browserIdx_; }
     void               OpenOptions(int tab) { inOptionsMenu_ = true; optionsTab_ = tab & 3; } // Screenshots
+    bool               InOptions() const { return inOptionsMenu_; }
+    void               GetRows(int* r) const { r[0] = mainIdx_; r[1] = dmIdx_; r[2] = mpIdx_; } // The same line stays selected in the game that takes over (prepare.h)
+    void               SetRows(const int* r) { mainIdx_ = r[0]; dmIdx_ = r[1]; mpIdx_ = r[2]; }
     bool               IsRebindingKey() const { return rebindingRow_ >= 0; }
+
+    // 0..1: how grey the picture is. Full on the start line, gone soon after GO, back at the end of the match
+    static float GreyAmount(const DeathmatchWorld& dm);
 
     // Short message at the top of the screen (graphics measurement...)
     void ShowNotice(const std::string& text, float seconds) { notice_ = text; noticeTimer_ = seconds; }
     void DrawNotice() const;
+    void DrawBenchmark(const struct BenchmarkReport& report, const std::string& path) const; // Table of the measured frame rates
+    int  loadingTip = 0;
+    bool showScores = false; // Key held: the whole table instead of the rank
+    void DrawLoadingScreen(int city, const char* step, float progress, bool canLeave = false) const;
+    void DrawCityBackdrop(int city, float progress) const;                     // Skyline drawn without any 3D: behind the menus while the first city loads
+    void DrawCityLoading(int city, const char* step, float progress, float alpha) const; // Small bar in the corner of the menus
     void DrawUpdateScreen(const std::string& title, const std::string& detail, float progress) const; // progress < 0: no bar
 
     // Discreet HUD toast for procedural music track changes ("XX/43 - TITRE")
@@ -103,7 +117,7 @@ private:
     mutable float mapRange_          = 140.0f; // Radar zoom, follows the speed smoothly
     mutable float toastAnchorY_      = 16.0f;
     mutable bool  hudDrawnThisFrame_ = false;
-    mutable float smoothFrameMs_     = 16.6f;
+    mutable FpsMeter fpsMeter_;
     int  dmIdx_         = 0;
     int  mpIdx_         = 0;
     int  browserIdx_    = 0;
@@ -111,6 +125,8 @@ private:
     int  pauseIdx_      = 0;
     int  resultsIdx_    = 0;
     std::string lanIpInput_ = "127.0.0.1";
+
+    mutable float threatPhase_ = 0.0f; // Beat of the missile alarm
 
     void  DrawQuickChatFeed(const NetSession& net, bool inLobby, float bottomY = 0.0f) const;
     float DrawRearviewMirror(const Texture2D* mirrorTex) const; // Returns its bottom edge (0 = not shown)

@@ -1,6 +1,8 @@
 #pragma once
 
+#include "prop_models.h"
 #include "config.h"
+#include "gfx.h"
 #include "raylib.h"
 #include <algorithm>
 #include <cmath>
@@ -51,6 +53,7 @@ struct CityBuilding {
     int               chainDepth     = 0;    // Brought down by another tower: 1, then 2
     bool              neighboursHit  = false;
     int               lastAttackerId = -1;
+    Vector2           fallHint{ 0, 0 };      // Blown away by the last hit (0, 0 = eaten at its foot: comes down on the shooter)
     uint32_t          crushedMask    = 0u;   // Cars already hit by this collapse (one bit per car id)
     std::vector<FacadeHole> holes;            // Marks of the shots
     Vector3           lastHit{ 0, 0, 0 };
@@ -80,6 +83,8 @@ struct CityBuilding {
     float   FallLength() const { return std::min(kDM.collapseFallSpread * height, 48.0f); }
     // Is a point under the falling part? pad: extra room around it
     bool    InFallZone(float x, float z, float pad) const;
+    void  FallRect(float& len, float& half) const;  // Same zone, from the centre along the fall
+    float FallWarning() const;                       // 0 = nothing falls, then up to 1 at the impact
     // Horizontal distance to the walls (0 inside)
     float   DistanceTo(float x, float z) const {
         const Vector2 l = ToLocal(x, z);
@@ -122,11 +127,18 @@ enum class CityLightPropKind : uint8_t {
     Stall      = 7,
     Bin        = 8,
     Palm       = 9,
-    Parasol    = 10
+    Parasol    = 10,
+    ParkedCar  = 11,  // Drawn with the models of the traffic
+    ParkedVan  = 12,
+    Cafe       = 13,
+    Scooter    = 14,
+    Posters    = 15,
+    Hydrant    = 16
 };
 
+inline constexpr float kGlowHalf = 600.0f; // Half width of the map of street lights
 inline constexpr int kFirstDecorKind = 3;
-inline constexpr int kDecorKindCount = 8;
+inline constexpr int kDecorKindCount = 14;
 
 // Construction crane standing on a roof, its wrecking ball hanging over an avenue
 struct CityCrane {
@@ -176,6 +188,7 @@ struct CityPad {
     float       cooldown  = 0.0f; // 0 = ready
     float       maxCd     = 10.0f;
     int         level     = 0;    // -1, 0, +1
+    DmWeaponKind weapon   = DmWeaponKind::Rockets; // Weapon pads: what is waiting there
 };
 
 struct CityNavNode {
@@ -225,9 +238,10 @@ struct CityArenaValidation {
 class CityArena {
 public:
     void BuildCPUOnly(uint32_t seed, DmCity city = DmCity::TestGrid);
-    void BuildGPU(Shader lightingShader);
+    bool BuildGPU(Shader lightingShader); // false: abandoned on the way (bg::Cancel), to be unloaded
     void ApplyShader(Shader lightingShader) const;
     void Unload();
+    bool UnloadSome(int buildings); // A part of it at each picture. True once everything is gone
     void ResetDynamicState();
 
     // O(1) spatial-grid physics & collision query across all 3 vertical levels
@@ -292,16 +306,32 @@ public:
     const std::vector<CityRamp>&      GetRamps() const { return ramps_; }
 
     // GPU models for Renderer
-    const Model& GetGroundModel() const          { return groundModel_; }
-    const Model& GetGroundNeonModel() const      { return groundNeonModel_; }
-    const Model& GetWaterModel() const           { return waterModel_; }
+    const gfx::CityMesh& GetGroundModel() const          { return groundModel_; }
+    const gfx::CityMesh& GetGroundNeonModel() const      { return groundNeonModel_; }
+    const gfx::CityMesh& GetWaterModel() const           { return waterModel_; }
     // simple: same shape with far fewer triangles, for the distance
-    const Model& GetBuildingBodyModel(int idx, bool simple = false) const { return (simple ? bldgBodyFar_ : bldgBody_)[static_cast<size_t>(idx)]; }
-    const Model& GetBuildingNeonModel(int idx, bool simple = false) const { return (simple ? bldgNeonFar_ : bldgNeon_)[static_cast<size_t>(idx)]; }
+    const gfx::CityMesh& GetBuildingBodyModel(int idx, bool simple = false) const { return (simple ? bldgBodyFar_ : bldgBody_)[static_cast<size_t>(idx)]; }
+    const gfx::CityMesh& GetBuildingNeonModel(int idx, bool simple = false) const { return (simple ? bldgNeonFar_ : bldgNeon_)[static_cast<size_t>(idx)]; }
     const std::vector<CityScreen>& GetScreens() const { return screens_; }
-    const Model& GetStreetPropModel(CityLightPropKind k) const;
+    const Model& GetStreetPropModel(CityLightPropKind k, bool distant = false) const; // distant: simplified copy
     const Model& GetSkyCarModel() const          { return skyCarModel_; }
     const Model& GetRubbleModel() const          { return rubbleModel_; }
+    const Model& GetCarBitModel(int k) const     { return carBitModels_[k % kCarBitModels]; }
+    const Model& GetRuinModel(int k) const       { return ruinModels_[k % kRuinModels]; }
+    void         PrepareRuins() const;           // Heaps of the buildings that fell since the last picture
+    const Model& GetRuinHeap(int buildingIdx) const { return ruinHeaps_[static_cast<size_t>(buildingIdx)]; }
+    float        RuinHeightAt(const CityBuilding& b, float x, float z) const; // Top of the heap for the cars, world height (very low outside)
+    enum class Ground : uint8_t { Street, Trench, Water };
+    Ground       GroundKindAt(float x, float z) const;
+    const Texture2D& GetGlowMap() const          { return glowTex_; }
+    Vector2 GetGlowHeights() const               { return { glowLow_, glowRange_ }; }
+    const Model& GetPersonModel(int part) const { return personModels_[part]; }
+    // Cables hung across the streets, gone with either of their buildings
+    struct StreetCable { Vector3 pos; float yaw, pitch, stretch; int a, b, size; Vector3 end[2]; };
+    static constexpr int kCableSizes = 12;
+    const std::vector<StreetCable>& GetStreetCables() const { return cables_; }
+    const Model& GetCableModel(int size, bool lights) const { return cableModels_[lights ? 1 : 0][size]; }
+    const Model& GetFloorModel() const           { return floorModel_; } // Broken floor, unit half width and depth
     const Model& GetPropModel(ExplosivePropKind k) const;
     const Model& GetCraneModel(int id) const     { return craneModels_[static_cast<size_t>(id)]; } // Local axes of its building
     const Model& GetBallModel() const            { return ballModel_; }
@@ -321,6 +351,13 @@ private:
     struct SolidAABB {
         float minX, maxX, minY, maxY, minZ, maxZ;
         bool  hidden; // Already part of another mesh (earth under the ramps)
+    };
+    // Slice of a ramp or of a guardrail in the plan: along dir from o, both ends with their own sides (lat) and heights
+    struct SightBlock {
+        Vector2 o, dir;
+        float   len;
+        float   lat0[2], lat1[2], lo[2], hi[2];
+        bool    Hit(Vector3 a, Vector3 b, float maxT, float& outT) const; // a, b: plan and height above the street
     };
     enum class Infill : uint8_t { Open, Buildings, Park, Market, Stairs }; // What replaces a stretch of street
     struct PlanSurface { float y = 0.0f, gu = 0.0f, gv = 0.0f; bool roof = false; };
@@ -352,6 +389,7 @@ private:
     std::vector<CityCrane>     cranes_;
     std::vector<CityRamp>      ramps_;
     std::vector<SolidAABB>     staticSolids_;
+    std::vector<SightBlock>    sight_;   // Drawn shape of the ramps and guardrails: stops the shots and the views, never the cars
 
     // 2D spatial grid for O(1) building/solid queries
     int                             gridDim_ = 0;
@@ -359,22 +397,34 @@ private:
     float                           cellSize_ = 40.0f;
     std::vector<std::vector<int>>   buildingCells_;
     std::vector<std::vector<int>>   staticCells_;
+    std::vector<std::vector<int>>   sightCells_;
 
     // Procedural GPU meshes (optional - empty on BuildCPUOnly)
     bool  gpuReady_ = false;
-    Model groundModel_{};
-    Model groundNeonModel_{};
-    Model waterModel_{};
-    std::vector<Model>      bldgBody_; // One per building
-    std::vector<Model>      bldgNeon_;
-    std::vector<Model>      bldgBodyFar_, bldgNeonFar_;
+    gfx::CityMesh groundModel_{};
+    gfx::CityMesh groundNeonModel_{};
+    gfx::CityMesh waterModel_{};
+    std::vector<gfx::CityMesh> bldgBody_; // One per building
+    std::vector<gfx::CityMesh> bldgNeon_;
+    std::vector<gfx::CityMesh> bldgBodyFar_, bldgNeonFar_;
     std::vector<CityScreen> screens_;
-    Model decorModels_[kDecorKindCount]{};
+    Model decorModels_[kDecorKindCount]{}, decorFar_[kDecorKindCount]{};
     Model skyCarModel_{};
     Model rubbleModel_{};
     Model propTankerModel_{};
     Model propPumpModel_{};
     Model propTransModel_{};
+    Model carBitModels_[kCarBitModels]{};
+    Model ruinModels_[kRuinModels]{};
+    mutable std::vector<Model> ruinHeaps_; // One per building, empty until it falls
+    Model floorModel_{};
+    Model personModels_[kPersonParts]{};
+    Model cableModels_[2][kCableSizes]{};
+    std::vector<StreetCable> cables_;
+    void  HangStreetCables();
+    Texture2D glowTex_{};             // Light of the shops and signs on the streets, height of the ground in alpha
+    float     glowLow_ = 0.0f, glowRange_ = 1.0f;
+    void  BuildGlowMap(const std::vector<struct GlowSpot>& spots);
     std::vector<Model> craneModels_;
     Model ballModel_{};
     Model tankerTruckModel_{};
@@ -394,6 +444,7 @@ private:
     PlanSurface EvalPlanSurface(float u, float v, float prevRel) const;
     void    ClampToRoads(float& u, float& v, float relY, float radius, bool& hit) const;
 
+    void BuildSightBlocks(); // Beside the meshes (city_ground.cpp): what is drawn is what stops the bullets
     void RebuildSpatialGrid();
     void InsertAABBIntoGrid(std::vector<std::vector<int>>& cells, int itemIdx,
                             float minX, float maxX, float minZ, float maxZ) const;

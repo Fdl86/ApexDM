@@ -9,6 +9,7 @@ constexpr Color kDmPink   = { 255,  54, 156, 255 };
 constexpr Color kDmCyan   = {  52, 232, 255, 255 };
 constexpr Color kDmOrange = { 255, 132,  36, 255 };
 constexpr Color kDmGold   = { 255, 204,  44, 255 };
+constexpr Color kHudPlate = {   8,  11,  22, 158 }; // Behind the figures of the combat screen: the city stays visible
 
 inline Color DmHpColor(float f) {
     return (f > 0.55f) ? kUi.success : (f > 0.28f ? kUi.warning : kUi.danger);
@@ -22,21 +23,16 @@ const char* DmWeaponShort(DmWeaponKind w) {
         case DmWeaponKind::Emp:            return "EMP";
         case DmWeaponKind::NitroRam:       return "BELIER NITRO";
         case DmWeaponKind::SuperOrbital:   return "SALVE ORBITALE";
+        case DmWeaponKind::Switch:         return "SWITCH";
+        case DmWeaponKind::OrbitalStrike:  return "FRAPPE ORBITALE";
+        case DmWeaponKind::HotPotato:      return "PATATE CHAUDE";
+        case DmWeaponKind::BlackHole:      return "TROU NOIR";
+        case DmWeaponKind::Ghost:          return "FANTOME";
         default:                           return "AUCUNE";
     }
 }
 
-Color DmWeaponColor(DmWeaponKind w) {
-    switch (w) {
-        case DmWeaponKind::Rockets:        return kDmOrange;
-        case DmWeaponKind::HomingMissiles: return kDmPink;
-        case DmWeaponKind::Mines:          return kUi.danger;
-        case DmWeaponKind::Emp:            return kDmCyan;
-        case DmWeaponKind::NitroRam:       return Color{ 72, 150, 255, 255 };
-        case DmWeaponKind::SuperOrbital:   return kDmGold;
-        default:                           return kUi.textMuted;
-    }
-}
+Color DmWeaponColor(DmWeaponKind w) { return w == DmWeaponKind::None ? kUi.textMuted : DmWeaponTint(w); }
 
 const char* DmWeaponHint(DmWeaponKind w) {
     switch (w) {
@@ -46,6 +42,11 @@ const char* DmWeaponHint(DmWeaponKind w) {
         case DmWeaponKind::Emp:            return "paralyse autour de toi";
         case DmWeaponKind::NitroRam:       return "fonce dans une voiture";
         case DmWeaponKind::SuperOrbital:   return "salve a tete chercheuse";
+        case DmWeaponKind::Switch:         return "echange ta place";
+        case DmWeaponKind::OrbitalStrike:  return "le feu sur la ville";
+        case DmWeaponKind::HotPotato:      return "bombe sur un rival";
+        case DmWeaponKind::BlackHole:      return "aspire puis explose";
+        case DmWeaponKind::Ghost:          return "invisible sans tirer";
         default:                           return "";
     }
 }
@@ -72,6 +73,34 @@ void DrawPickupIcon(Vector2 c, float r, DmWeaponKind w, Color col) {
             break;
         case DmWeaponKind::NitroRam:
             for (int k = 0; k < 3; ++k) { const float x = -0.75f + 0.55f * static_cast<float>(k); DrawLineEx(at(x, -0.7f), at(x + 0.5f, 0.0f), r * 0.24f, col); DrawLineEx(at(x + 0.5f, 0.0f), at(x, 0.7f), r * 0.24f, col); }
+            break;
+        case DmWeaponKind::Switch: // Two opposite arrows
+            for (float s : { -1.0f, 1.0f }) {
+                DrawLineEx(at(-0.85f * s, 0.38f * s), at(0.35f * s, 0.38f * s), r * 0.26f, col);
+                tri(at(0.95f * s, 0.38f * s), at(0.25f * s, 0.80f * s), at(0.25f * s, -0.04f * s));
+            }
+            break;
+        case DmWeaponKind::OrbitalStrike: // Beam falling into a circle
+            DrawRing(at(0.0f, 0.45f), r * 0.42f, r * 0.60f, 0.0f, 360.0f, 28, col);
+            DrawLineEx(at(0.0f, -1.0f), at(0.0f, 0.30f), r * 0.24f, col);
+            tri(at(-0.32f, 0.10f), at(0.32f, 0.10f), at(0.0f, 0.58f));
+            break;
+        case DmWeaponKind::HotPotato: // Round bomb and its fuse
+            DrawCircleV(at(-0.10f, 0.22f), r * 0.66f, col);
+            DrawLineEx(at(0.28f, -0.25f), at(0.55f, -0.62f), r * 0.18f, col);
+            for (int k = 0; k < 5; ++k) { const float a = -0.9f + 0.7f * static_cast<float>(k) - 0.6f; DrawLineEx(at(0.62f, -0.70f), at(0.62f + 0.34f * std::cos(a), -0.70f + 0.34f * std::sin(a)), std::max(1.5f, r * 0.09f), col); }
+            break;
+        case DmWeaponKind::BlackHole: // Spiral
+            for (int arm = 0; arm < 3; ++arm) for (int k = 0; k < 9; ++k) {
+                auto on = [&](int i) { const float t = static_cast<float>(i) / 9.0f, a = static_cast<float>(arm) * 2.0f * PI / 3.0f + 2.6f * t; return at(std::cos(a) * (0.30f + 0.70f * t), std::sin(a) * (0.30f + 0.70f * t)); };
+                DrawLineEx(on(k), on(k + 1), r * (0.26f - 0.02f * static_cast<float>(k)), col);
+            }
+            break;
+        case DmWeaponKind::Ghost:
+            DrawCircleV(at(0.0f, -0.22f), r * 0.66f, col);
+            DrawRectangleV(at(-0.66f, -0.22f), { 1.32f * r, 0.80f * r }, col);
+            for (int k = 0; k < 3; ++k) { const float x = -0.66f + 0.44f * static_cast<float>(k); tri(at(x, 0.56f), at(x + 0.44f, 0.56f), at(x + 0.22f, 0.95f)); }
+            for (float x : { -0.26f, 0.26f }) DrawCircleV(at(x, -0.24f), r * 0.15f, Color{ 10, 14, 26, 255 });
             break;
         case DmWeaponKind::SuperOrbital:
             for (int k = 0; k < 5; ++k) { const float a = -PI * 0.5f + static_cast<float>(k) * 2.0f * PI / 5.0f; tri(at(std::cos(a), std::sin(a)), at(std::cos(a + 2.2f) * 0.42f, std::sin(a + 2.2f) * 0.42f), at(std::cos(a - 2.2f) * 0.42f, std::sin(a - 2.2f) * 0.42f)); }
@@ -191,6 +220,20 @@ void DrawCityMap(const CityArena& arena, float k, float reach, Vector3 around, T
         }
         quad(q, (b.state != CityBuildingState::Intact) ? Color{ 92, 58, 40, 150 } : (b.style == CityStyle::Containers ? Color{ 128, 78, 44, 235 } : Color{ 58, 78, 118, 235 }));
     }
+    for (const auto& b : arena.GetBuildings()) { // Where a building is about to land
+        const float w = b.FallWarning();
+        if (w <= 0.0f || !near(b.center, 60.0f + b.height)) continue;
+        float len = 0.0f, half = 0.0f;
+        b.FallRect(len, half);
+        Vector2 q[4];
+        for (int i = 0; i < 4; ++i) {
+            const float al = (i == 1 || i == 2) ? len : 0.0f, si = (i >= 2) ? half : -half;
+            q[i] = toMap(b.center.x + b.fallDir.x * al - b.fallDir.y * si, b.center.z + b.fallDir.y * al + b.fallDir.x * si);
+        }
+        const float beat = 0.5f + 0.5f * std::sin(static_cast<float>(GetTime()) * (6.0f + 9.0f * w));
+        quad(q, Color{ 255, 46, 24, static_cast<unsigned char>(110.0f + 110.0f * beat) });
+        for (int i = 0; i < 4; ++i) DrawLineEx(q[i], q[(i + 1) % 4], 2.0f, Color{ 255, 150, 60, 255 });
+    }
     auto loop = [&](const std::vector<Vector3>& pts, float th, Color c) {
         for (size_t i = 0; i < pts.size(); ++i) {
             const Vector3 &a = pts[i], &b = pts[(i + 1) % pts.size()];
@@ -203,11 +246,16 @@ void DrawCityMap(const CityArena& arena, float k, float reach, Vector3 around, T
 
 // Real plan of the city chosen in the menus
 void DrawCityPlan(Rectangle box, DmCity city, uint32_t seed) {
+    // Computed aside: the menu never waits for it, the previous plan stays until then
     static CityArena plan;
+    static std::future<CityArena> coming;
     static bool ready = false;
-    if (!ready || plan.GetSeed() != seed || plan.GetCity() != city) { plan.BuildCPUOnly(seed, city); ready = true; }
+    if (coming.valid() && coming.wait_for(std::chrono::seconds(0)) == std::future_status::ready) { plan = coming.get(); ready = true; }
+    if (!coming.valid() && (!ready || plan.GetSeed() != seed || plan.GetCity() != city))
+        coming = std::async(std::launch::async, [seed, city] { CityArena a; a.BuildCPUOnly(seed, city); return a; });
     DrawRectangleRounded(box, 0.06f, 5, Color{ 7, 10, 20, 235 });
     DrawRectangleRoundedLinesEx(box, 0.06f, 5, 1.2f, Color{ kDmPink.r, kDmPink.g, kDmPink.b, 130 });
+    if (!ready) return;
     float x0 = 0.0f, x1 = 0.0f, z0 = 0.0f, z1 = 0.0f;
     for (const Vector3& p : plan.GetLimitLine()) { x0 = std::min(x0, p.x); x1 = std::max(x1, p.x); z0 = std::min(z0, p.z); z1 = std::max(z1, p.z); }
     const float k = (std::min(box.width, box.height) - 14.0f) / std::max(x1 - x0, z1 - z0);
@@ -240,12 +288,6 @@ void DrawBracket(Rectangle r, float len, float thick, Color c) {
     DrawLineEx({ x1, r.y }, { x1 - len, r.y }, thick, c);   DrawLineEx({ x1, r.y }, { x1, r.y + len }, thick, c);
     DrawLineEx({ r.x, y1 }, { r.x + len, y1 }, thick, c);   DrawLineEx({ r.x, y1 }, { r.x, y1 - len }, thick, c);
     DrawLineEx({ x1, y1 }, { x1 - len, y1 }, thick, c);     DrawLineEx({ x1, y1 }, { x1, y1 - len }, thick, c);
-}
-
-void DrawGauge(Rectangle r, float frac, Color c) {
-    frac = std::clamp(frac, 0.0f, 1.0f);
-    DrawRectangleRounded(r, 0.5f, 4, Color{ 20, 28, 44, 235 });
-    if (frac > 0.01f) DrawRectangleRounded({ r.x, r.y, std::max(r.height, r.width * frac), r.height }, 0.5f, 4, c);
 }
 
 struct DmResultsLayout {
@@ -343,8 +385,7 @@ MenuAction HudAndMenus::UpdateDeathmatchMenu(const ControlInput& input, Settings
         case DmRowKills: s.dmKillLimit    = CyclePreset(s.dmKillLimit,    kDmKillPresets, 3, delta); break;
         case DmRowBots:  s.dmBotCount     = CyclePreset(s.dmBotCount,     kDmBotPresets,  4, delta); break;
         case DmRowCity:
-            s.dmCity     = static_cast<DmCity>((static_cast<int>(s.dmCity) + delta + kDmCityCount) % kDmCityCount);
-            s.dmAmbiance = DmCityAmbiance(s.dmCity); // Its usual weather, that can still be changed below
+            s.dmCity     = static_cast<DmCity>((static_cast<int>(s.dmCity) + delta + kDmCityCount) % kDmCityCount); // The weather stays the chosen one
             return MenuAction::DmCityChanged;
         case DmRowSeed:
             s.dmCitySeed = (delta > 0) ? (s.dmCitySeed >= 99999u ? 1u : s.dmCitySeed + 1u)
@@ -507,37 +548,51 @@ void HudAndMenus::DrawDeathmatchHUD(const DeathmatchWorld& dm, const CityArena& 
     const int   f14 = std::clamp(static_cast<int>(std::round(14.0f * sc)), 11, 20);
     char buf[96];
     const float mirrorBottom = DrawRearviewMirror(mirrorTex);
-    float announceY = m.sh * 0.24f;
+    float announceY = m.sh * 0.20f;
+    // Start line and end of the match: the renderer takes the colours away, this lowers the light behind the big text
+    if (const float grey = GreyAmount(dm); grey > 0.0f) DrawRectangle(0, 0, static_cast<int>(m.sw), static_cast<int>(m.sh), WithAlpha(Color{ 16, 18, 24, 255 }, grey * (settings.postProcessing ? 0.34f : 0.58f)));
 
-    // --- World-anchored markers: health plates, aim lock, missile lock, objectives
-    auto objective = [&](Vector3 wp, const char* label, Color c) {
-        float dist = Vector3Distance(p.pos, wp);
-        Vector2 sp{};
-        bool front = ProjectToScreen(wp, camera, sp);
-        const float mg = 60.0f * sc;
-        if (!front || sp.x < mg || sp.x > m.sw - mg || sp.y < mg * 1.6f || sp.y > m.sh - mg * 2.4f) {
-            // Off screen: arrow on an ellipse around the center, pointing to the target
-            Vector3 d = Vector3Subtract(wp, camera.position);
-            Vector3 cf = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
-            Vector3 cr = Vector3Normalize(Vector3CrossProduct(cf, Vector3{ 0, 1, 0 }));
-            float ang = std::atan2(Vector3DotProduct(d, cr), Vector3DotProduct(d, cf));
-            Vector2 dir{ std::sin(ang), -std::cos(ang) };
-            sp = { m.sw * 0.5f + dir.x * m.sw * 0.36f, m.sh * 0.5f + dir.y * m.sh * 0.30f };
-            Vector2 tip{ sp.x + dir.x * 14.0f * sc, sp.y + dir.y * 14.0f * sc };
-            Vector2 n{ -dir.y * 8.0f * sc, dir.x * 8.0f * sc };
-            DrawTriangle(tip, { sp.x - n.x, sp.y - n.y }, { sp.x + n.x, sp.y + n.y }, c);
-            DrawTriangle(tip, { sp.x + n.x, sp.y + n.y }, { sp.x - n.x, sp.y - n.y }, c);
-        } else {
-            DrawPoly(sp, 4, 7.0f * sc, 0.0f, c);
+    // --- One event at a time, the most pressing one: a line under the clock, and a mark towards the place
+    struct { char text[64] = ""; Color color = WHITE; Vector3 at{}; bool placed = false; } event;
+    const DmCar* prize = nullptr; // Rival with a price on their head: marked all the time, whatever the event
+    {
+        auto put = [&](Color c, const char* fmt, auto... args) { std::snprintf(event.text, sizeof(event.text), fmt, args...); event.color = c; };
+        auto place = [&](Color c, const char* label, Vector3 wp) { put(c, "%s  %.0f m", label, Vector3Distance(p.pos, wp)); event.at = wp; event.placed = true; };
+        const int mw = dm.GetMostWantedId();
+        const DmCar* hunted = (mw >= 0 && mw < static_cast<int>(dm.GetCars().size())) ? &dm.GetCars()[static_cast<size_t>(mw)] : nullptr;
+        if (hunted && mw != p.id && hunted->alive && hunted->ghostTimer <= 0.0f) prize = hunted;
+        const DmTrafficUnit* carrier = dm.GetCarrier();
+        if (dm.IsQuakeOn()) {
+            const Vector3 q = dm.GetQuakePos();
+            place(kDmOrange, dm.GetQuakeWarning() > 0.0f ? "SEISME IMMINENT" : "SEISME", { q.x, q.y + 14.0f, q.z });
         }
-        char ob[48];
-        std::snprintf(ob, sizeof(ob), "%s %.0fm", label, dist);
-        DrawCenteredCrisp(ob, sp.x, sp.y + 14.0f * sc, f12, c, 0.95f, 1);
+        else if (dm.IsOvertime())          put(kDmPink, "ZONE %.0f m", dm.GetOvertimeRadius());
+        else if (carrier && !(dm.IsOrbitalDropActive() && dm.GetOrbitalWeapon() == DmWeaponKind::OrbitalStrike)) place(kDmGold, carrier->isTanker ? "CITERNE EN OR" : "CONVOI", { carrier->pos.x, carrier->pos.y + 5.5f, carrier->pos.z });
+        else if (dm.IsOrbitalDropActive()) { const Vector3 o = dm.GetOrbitalDropPos(); place(kDmGold, dm.GetOrbitalWeapon() == DmWeaponKind::OrbitalStrike ? "FRAPPE ORBITALE" : "SUPER-ARME", { o.x, o.y + 6.0f, o.z }); }
+        else if (dm.IsTankerActive())      { const Vector3 o = dm.GetTankerPos(); place(kDmOrange, "CITERNE", { o.x, o.y + 5.5f, o.z }); }
+        else if (dm.GetOverdrive() > 0.0f) put(Color{ 96, 186, 255, 255 }, "NITRO ILLIMITEE  %.0f s", std::ceil(dm.GetOverdrive()));
+        else if (dm.IsBlackoutActive())    put(Color{ 178, 110, 255, 255 }, "BLACKOUT  %.0f s", std::ceil(dm.GetBlackoutRemaining()));
+        else if (hunted && mw == p.id)     put(kDmGold, "%s", "VOTRE TETE EST MISE A PRIX");
+        else if (prize)                    { place(kDmGold, ("PRIME : " + prize->driverName).c_str(), prize->pos); event.placed = false; }
+    }
+    auto mark = [&](Vector3 wp, Color c) {
+        Vector2 sp{};
+        const float mg = 60.0f * sc;
+        if (ProjectToScreen(wp, camera, sp) && sp.x >= mg && sp.x <= m.sw - mg && sp.y >= mg * 1.6f && sp.y <= m.sh - mg * 2.4f) { DrawPoly(sp, 4, 7.0f * sc, 0.0f, c); return; }
+        // Off screen: arrow on an ellipse around the center, pointing to the target
+        const Vector3 d = Vector3Subtract(wp, camera.position), cf = Vector3Normalize(Vector3Subtract(camera.target, camera.position)), cr = Vector3Normalize(Vector3CrossProduct(cf, Vector3{ 0, 1, 0 }));
+        const float   ang = std::atan2(Vector3DotProduct(d, cr), Vector3DotProduct(d, cf));
+        const Vector2 dir{ std::sin(ang), -std::cos(ang) };
+        sp = { m.sw * 0.5f + dir.x * m.sw * 0.36f, m.sh * 0.5f + dir.y * m.sh * 0.30f };
+        const Vector2 tip{ sp.x + dir.x * 14.0f * sc, sp.y + dir.y * 14.0f * sc }, n{ -dir.y * 8.0f * sc, dir.x * 8.0f * sc };
+        DrawTriangle(tip, { sp.x - n.x, sp.y - n.y }, { sp.x + n.x, sp.y + n.y }, c);
+        DrawTriangle(tip, { sp.x + n.x, sp.y + n.y }, { sp.x - n.x, sp.y - n.y }, c);
     };
 
-    if (p.alive) {
+    // --- World-anchored markers: names, aim lock, missile lock
+    if (p.alive && !dm.IsMatchOver()) {
         for (const auto& c : dm.GetCars()) {
-            if (c.id == p.id || !c.alive) continue;
+            if (c.id == p.id || !c.alive || c.ghostTimer > 0.0f) continue;
             float d = Vector3Distance(p.pos, c.pos);
             const bool locked = (p.aimbotHasTarget && p.aimbotTargetId == c.id) || p.missileLockId == c.id;
             if (!locked && (d > kDM.nameplateRange || !settings.showDriverNames)) continue;
@@ -546,36 +601,31 @@ void HudAndMenus::DrawDeathmatchHUD(const DeathmatchWorld& dm, const CityArena& 
             if (sp.x < -40.0f || sp.x > m.sw + 40.0f || sp.y < -20.0f || sp.y > m.sh) continue;
             float hitDist = 0.0f; int hitIdx = -1;
             if (!locked && arena.RaycastLOS({ p.pos.x, p.pos.y + 1.4f, p.pos.z }, { c.pos.x, c.pos.y + 1.4f, c.pos.z }, hitDist, hitIdx)) continue;
-            // Name tag: always shown in Deathmatch, larger when the car is close
-            const float a    = locked ? 1.0f : std::clamp((kDM.nameplateRange + 25.0f - d) / 90.0f, 0.35f, 0.95f);
-            const float zoom = std::clamp(1.25f - d / 190.0f, 0.66f, 1.15f) * sc;
-            const int   fs   = std::clamp(static_cast<int>(std::round(18.0f * zoom)), 11, 26);
-            const Color nc   = c.mostWanted ? kDmGold : (locked ? kDmPink : (c.isRemoteHuman ? kDmCyan : WHITE));
-            const float nw   = static_cast<float>(UiMeasureText(c.driverName.c_str(), fs));
-            const float bw   = std::round(std::max(78.0f * zoom, nw));
-            const float bh   = std::max(4.0f, std::round(6.0f * zoom));
-            const float th   = static_cast<float>(SnapPixelFont(fs));
-            const Rectangle plate{ std::round(sp.x - bw * 0.5f - 6.0f), std::round(sp.y - th - bh - 10.0f), bw + 12.0f, th + bh + 9.0f };
-            DrawRectangleRounded(plate, 0.22f, 4, Color{ 6, 9, 18, static_cast<unsigned char>(168.0f * a) });
-            DrawRectangle(static_cast<int>(plate.x), static_cast<int>(plate.y + 3.0f), 2, static_cast<int>(plate.height - 6.0f), WithAlpha(nc, a));
-            DrawCenteredCrisp(c.driverName.c_str(), sp.x, plate.y + 3.0f, fs, nc, a, 1);
-            const float hy = plate.y + th + 5.0f;
-            DrawRectangle(static_cast<int>(sp.x - bw * 0.5f), static_cast<int>(hy), static_cast<int>(bw), static_cast<int>(bh), Color{ 40, 46, 62, static_cast<unsigned char>(210.0f * a) });
+            // Name and health, only for the target and the cars close by: the outline says where the others are
+            const float a    = locked ? 1.0f : std::clamp((kDM.nameplateRange - d) / 15.0f, 0.0f, 0.95f);
+            const float zoom = std::clamp(1.1f - d / 220.0f, 0.70f, 1.0f) * sc;
+            const int   fs   = std::clamp(static_cast<int>(std::round(15.0f * zoom)), 10, 22);
+            const Color nc   = c.mostWanted ? kDmGold : (c.isRemoteHuman ? kDmCyan : WHITE);
+            const float bw   = std::round(74.0f * zoom), bh = std::max(3.0f, std::round(4.0f * zoom)), hy = std::round(sp.y - bh - 4.0f);
+            DrawCenteredCrisp(c.driverName.c_str(), sp.x, hy - static_cast<float>(SnapPixelFont(fs)) - 3.0f, fs, nc, a, 1);
+            DrawRectangle(static_cast<int>(sp.x - bw * 0.5f) - 1, static_cast<int>(hy) - 1, static_cast<int>(bw) + 2, static_cast<int>(bh) + 2, Color{ 6, 9, 18, static_cast<unsigned char>(190.0f * a) });
             DrawRectangle(static_cast<int>(sp.x - bw * 0.5f), static_cast<int>(hy), static_cast<int>(bw * c.GetHpFrac()), static_cast<int>(bh), WithAlpha(DmHpColor(c.GetHpFrac()), a));
         }
-
-        const int mw = dm.GetMostWantedId();
-        if (mw >= 0 && mw != p.id && mw < static_cast<int>(dm.GetCars().size()) && dm.GetCars()[static_cast<size_t>(mw)].alive) {
-            Vector3 w = dm.GetCars()[static_cast<size_t>(mw)].pos;
-            objective({ w.x, w.y + 5.0f, w.z }, "PRIME", kDmGold);
-        }
-        if (dm.IsOrbitalDropActive()) {
-            Vector3 op = dm.GetOrbitalDropPos();
-            objective({ op.x, op.y + 6.0f, op.z }, "LARGAGE", kDmGold);
-        }
-        if (dm.IsTankerActive()) {
-            const Vector3 tp = dm.GetTankerPos();
-            objective({ tp.x, tp.y + 5.5f, tp.z }, "CITERNE", kDmOrange);
+        if (event.placed) mark(event.at, event.color);
+        if (prize) mark({ prize->pos.x, prize->pos.y + 5.0f, prize->pos.z }, kDmGold);
+        // Name of the closest weapon
+        {
+            Vector3 best{}; DmWeaponKind bw = DmWeaponKind::None; float bd = 45.0f;
+            auto offer = [&](Vector3 at, DmWeaponKind w) {
+                const float d = Vector3Distance(p.pos, at);
+                if (d < bd && d > 5.0f && std::fabs(at.y - p.pos.y) < 4.0f) { bd = d; best = at; bw = w; }
+            };
+            for (const auto& pd : arena.GetPads()) if (pd.kind == CityPadKind::Weapon && pd.cooldown <= 0.0f) offer(pd.pos, pd.weapon);
+            for (const auto& orb : dm.GetWreckOrbs()) if (orb.weapon != DmWeaponKind::None) offer(orb.pos, orb.weapon);
+            Vector2 sp{};
+            float hd = 0.0f; int hb = -1;
+            if (bw != DmWeaponKind::None && ProjectToScreen({ best.x, best.y + 3.3f, best.z }, camera, sp) && !arena.RaycastLOS({ p.pos.x, p.pos.y + 1.4f, p.pos.z }, { best.x, best.y + 1.6f, best.z }, hd, hb))
+                DrawCenteredCrisp(DmWeaponShort(bw), sp.x, sp.y, f12, DmWeaponColor(bw), std::clamp((48.0f - bd) / 10.0f, 0.0f, 1.0f), 1);
         }
 
         // Reticle: where the turret points, or bracket on the semi-aimbot target
@@ -623,7 +673,6 @@ void HudAndMenus::DrawDeathmatchHUD(const DeathmatchWorld& dm, const CityArena& 
                 const bool full = (p.missileLockProg >= 1.0f);
                 float r = (full ? 26.0f : 26.0f + 34.0f * (1.0f - p.missileLockProg)) * sc;
                 DrawPolyLinesEx(tp, 4, r, full ? 45.0f : t * 160.0f, 2.4f, full ? kUi.danger : kUi.warning);
-                DrawCenteredCrisp(full ? "VERROUILLE" : "ACQUISITION", tp.x, tp.y + r + 4.0f, f12, full ? kUi.danger : kUi.warning, 1.0f, 1);
             }
         }
         // Red arcs around the center: where the incoming fire comes from
@@ -657,87 +706,76 @@ void HudAndMenus::DrawDeathmatchHUD(const DeathmatchWorld& dm, const CityArena& 
         }
     }
 
-    // --- Top center: clock, format, city event
+    // --- Top center: clock, and the event of the moment
     {
         const bool ot = dm.IsOvertime();
         const bool noClock = (dm.GetFormat() == DmWinFormat::KillsOnly && !ot);
         const float rem = std::max(0.0f, dm.GetTimeRemaining());
-        const float w = std::round(176.0f * sc), h = std::round(56.0f * sc);
-        const float x = (m.sw - w) * 0.5f, y = (mirrorBottom > 0.0f) ? mirrorBottom + 6.0f : m.pad;
-        Color ac = ot ? kDmPink : ((!noClock && rem < 30.0f) ? kUi.danger : kDmCyan);
-        DrawGlassCard({ x, y, w, h }, 0.20f, kUi.bgPanel, Color{ ac.r, ac.g, ac.b, 180 }, ac, true, 1.0f, true);
-        if (ot)           std::snprintf(buf, sizeof(buf), "MORT SUBITE");
-        else if (noClock) std::snprintf(buf, sizeof(buf), "%d:%02d", static_cast<int>(t) / 60, static_cast<int>(t) % 60);
-        else {
-            const int s = static_cast<int>(std::ceil(rem));
-            std::snprintf(buf, sizeof(buf), "%d:%02d", s / 60, s % 60);
-        }
+        const int   s   = noClock ? static_cast<int>(t) : static_cast<int>(std::ceil(rem));
+        if (ot) std::snprintf(buf, sizeof(buf), "MORT SUBITE");
+        else    std::snprintf(buf, sizeof(buf), "%d:%02d", s / 60, s % 60);
+        const int   fs = std::clamp(static_cast<int>(std::round(24.0f * sc)), 18, 36);
+        const float w = std::max(104.0f * sc, static_cast<float>(UiMeasureText(buf, fs)) + 26.0f * sc), h = std::round(36.0f * sc);
+        const float y = (mirrorBottom > 0.0f) ? mirrorBottom + 6.0f : m.pad;
+        const bool  late = !noClock && !ot && rem < 30.0f;
         const float beat = (!noClock && !ot && rem < 10.0f) ? (0.6f + 0.4f * std::fabs(std::sin(t * PI))) : 1.0f;
-        DrawCenteredCrisp(buf, m.sw * 0.5f, y + 7.0f * sc, ot ? 20 : std::clamp(static_cast<int>(std::round(28.0f * sc)), 20, 40), WithAlpha(WHITE, beat), 1.0f, 2);
-        if (dm.GetFormat() == DmWinFormat::TimeOnly) std::snprintf(buf, sizeof(buf), "MEILLEUR SCORE GAGNE");
-        else                                          std::snprintf(buf, sizeof(buf), "%d / %d KILLS", p.kills, dm.GetKillLimit());
-        if (ot) std::snprintf(buf, sizeof(buf), "ZONE %.0f m", dm.GetOvertimeRadius());
-        DrawCenteredCrisp(buf, m.sw * 0.5f, y + h - 17.0f * sc, 10, ac, 1.0f, 1);
-
-        float by = y + h + 6.0f;
-        auto pill = [&](const char* txt, Color c) {
-            float pw = static_cast<float>(UiMeasureText(txt, f12)) + 26.0f;
-            float ph = std::round(22.0f * sc);
-            DrawPillBadge({ (m.sw - pw) * 0.5f, by, pw, ph }, txt, f12, Color{ static_cast<unsigned char>(c.r / 5), static_cast<unsigned char>(c.g / 5), static_cast<unsigned char>(c.b / 5), 226 }, c, c);
-            by += ph + 4.0f;
-        };
-        if (dm.IsBlackoutActive()) {
-            std::snprintf(buf, sizeof(buf), "BLACKOUT NEON  %.0fs", std::ceil(dm.GetBlackoutRemaining()));
-            pill(buf, Color{ 178, 110, 255, 255 });
-        }
-        if (dm.IsOrbitalDropActive()) pill("LARGAGE ORBITAL EN VILLE", kDmGold);
-        if (dm.IsTankerActive()) pill("CITERNE FOLLE EN VILLE", kDmOrange);
-        const int mw = dm.GetMostWantedId();
-        if (mw >= 0 && mw < static_cast<int>(dm.GetCars().size())) {
-            if (mw == p.id) std::snprintf(buf, sizeof(buf), "MOST WANTED : VOUS");
-            else            std::snprintf(buf, sizeof(buf), "MOST WANTED : %s (+%d)", dm.GetCars()[static_cast<size_t>(mw)].driverName.c_str(), kDM.ptsMostWanted);
-            pill(buf, kDmGold);
+        DrawRectangleRounded({ (m.sw - w) * 0.5f, y, w, h }, 0.25f, 5, kHudPlate);
+        DrawCenteredCrisp(buf, m.sw * 0.5f, y + (h - static_cast<float>(SnapPixelFont(fs))) * 0.5f, fs, WithAlpha(ot ? kDmPink : (late ? kUi.danger : WHITE), beat), 1.0f, 1);
+        float by = y + h + 5.0f * sc;
+        if (event.text[0]) {
+            DrawCenteredCrisp(event.text, m.sw * 0.5f, by, f14, event.color, 1.0f, 1);
+            by += static_cast<float>(SnapPixelFont(f14)) + 5.0f * sc;
         }
         announceY = std::max(announceY, by + 8.0f * sc);
     }
 
-    // --- Top left: standings
+    // --- Top left: rank and kills. The whole table while the key is held
     {
-        const auto st = DmStandings(dm);
-        const int shown = std::min<int>(5, static_cast<int>(st.size()));
-        const bool extra = (p.rank > shown);
-        const float w = std::round(236.0f * sc), rh = std::round(21.0f * sc);
-        const float h = rh * static_cast<float>(shown + (extra ? 2 : 1)) + 10.0f;
-        const float x = m.pad, y = m.pad;
-        DrawGlassCard({ x, y, w, h }, 0.08f, kUi.bgPanel, kUi.borderSubtle, kDmPink, true, 1.0f, true);
-        UiDrawText("CLASSEMENT", static_cast<int>(x + 10.0f), static_cast<int>(y + 7.0f), 10, kDmPink);
-        DrawTextRightFitted("K", static_cast<int>(x + w - 74.0f * sc), static_cast<int>(y + 7.0f), 30, 10, 10, kUi.textMuted);
-        DrawTextRightFitted("PTS", static_cast<int>(x + w - 10.0f), static_cast<int>(y + 7.0f), 40, 10, 10, kUi.textMuted);
-        auto row = [&](const DmCar& c, int line) {
-            float ry = y + 4.0f + rh * static_cast<float>(line + 1);
-            const bool me = (c.id == p.id);
-            if (me) DrawRectangleRounded({ x + 4.0f, ry, w - 8.0f, rh - 2.0f }, 0.3f, 4, Color{ kDmPink.r, kDmPink.g, kDmPink.b, 66 });
-            Color tc = me ? WHITE : (c.alive ? kUi.textPrimary : kUi.textMuted);
-            char l[48];
-            std::snprintf(l, sizeof(l), "%d", c.rank);
-            UiDrawText(l, static_cast<int>(x + 10.0f), static_cast<int>(ry + 4.0f), f12, c.rank == 1 ? kDmGold : tc);
-            DrawTextFitted(c.driverName.c_str(), static_cast<int>(x + 30.0f * sc), static_cast<int>(ry + 4.0f), static_cast<int>(w - 142.0f * sc), f12, 9, c.mostWanted ? kDmGold : tc);
-            std::snprintf(l, sizeof(l), "%d", c.kills);
-            DrawTextRightFitted(l, static_cast<int>(x + w - 74.0f * sc), static_cast<int>(ry + 4.0f), 30, f12, 9, tc);
-            std::snprintf(l, sizeof(l), "%d", c.score);
-            DrawTextRightFitted(l, static_cast<int>(x + w - 10.0f), static_cast<int>(ry + 4.0f), 60, f12, 9, tc);
-        };
-        for (int i = 0; i < shown; ++i) row(*st[static_cast<size_t>(i)], i);
-        if (extra) row(p, shown);
+        const float x = m.pad, y = m.pad, h = std::round(36.0f * sc);
+        const int   total = static_cast<int>(dm.GetCars().size()), fb = std::clamp(static_cast<int>(std::round(18.0f * sc)), 14, 28);
+        char place[24];
+        std::snprintf(place, sizeof(place), "%d%s / %d", p.rank, p.rank == 1 ? "er" : "e", total);
+        if (dm.GetFormat() == DmWinFormat::TimeOnly) std::snprintf(buf, sizeof(buf), "%d PTS", p.score);
+        else                                         std::snprintf(buf, sizeof(buf), "%d / %d K", p.kills, dm.GetKillLimit());
+        if (!showScores) {
+            const float w0 = static_cast<float>(UiMeasureText(place, fb)), w1 = static_cast<float>(UiMeasureText(buf, f14));
+            DrawRectangleRounded({ x, y, w0 + w1 + 42.0f * sc, h }, 0.25f, 5, kHudPlate);
+            DrawCrispText(place, static_cast<int>(x + 12.0f * sc), static_cast<int>(y + (h - static_cast<float>(SnapPixelFont(fb))) * 0.5f), fb, p.rank == 1 ? kDmGold : WHITE, BLACK, 1);
+            DrawCrispText(buf, static_cast<int>(x + w0 + 30.0f * sc), static_cast<int>(y + (h - static_cast<float>(SnapPixelFont(f14))) * 0.5f), f14, kUi.textSecondary, BLACK, 1);
+        } else {
+            const auto  st = DmStandings(dm);
+            const float w = std::round(330.0f * sc), rh = std::round(21.0f * sc), th = rh * static_cast<float>(st.size() + 1) + 12.0f;
+            const char* heads[4] = { "K", "M", "A", "PTS" };
+            const float cols[4]  = { w - 150.0f * sc, w - 114.0f * sc, w - 78.0f * sc, w - 12.0f };
+            DrawRectangleRounded({ x, y, w, th }, 0.05f, 5, Color{ 8, 11, 22, 226 });
+            UiDrawText("CLASSEMENT", static_cast<int>(x + 10.0f), static_cast<int>(y + 7.0f), 10, kUi.textMuted);
+            for (int k = 0; k < 4; ++k) DrawTextRightFitted(heads[k], static_cast<int>(x + cols[k]), static_cast<int>(y + 7.0f), 40, 10, 10, kUi.textMuted);
+            for (size_t i = 0; i < st.size(); ++i) {
+                const DmCar& c = *st[i];
+                const float  ry = y + 5.0f + rh * static_cast<float>(i + 1);
+                const bool   me = c.id == p.id;
+                if (me) DrawRectangleRounded({ x + 4.0f, ry, w - 8.0f, rh - 2.0f }, 0.3f, 4, Color{ kDmPink.r, kDmPink.g, kDmPink.b, 66 });
+                const Color tc = me ? WHITE : (c.alive ? kUi.textPrimary : kUi.textMuted);
+                char l[24];
+                std::snprintf(l, sizeof(l), "%d", c.rank);
+                UiDrawText(l, static_cast<int>(x + 10.0f), static_cast<int>(ry + 4.0f), f12, c.rank == 1 ? kDmGold : tc);
+                DrawTextFitted(c.driverName.c_str(), static_cast<int>(x + 32.0f * sc), static_cast<int>(ry + 4.0f), static_cast<int>(w - 212.0f * sc), f12, 9, c.mostWanted ? kDmGold : tc);
+                const int v[4] = { c.kills, c.deaths, c.assists, c.score };
+                for (int k = 0; k < 4; ++k) {
+                    std::snprintf(l, sizeof(l), "%d", v[k]);
+                    DrawTextRightFitted(l, static_cast<int>(x + cols[k]), static_cast<int>(ry + 4.0f), 60, f12, 9, tc);
+                }
+            }
+        }
         hudDrawnThisFrame_ = true;
     }
 
-    // --- Top right: killfeed
+    // --- Top right: the last kill. The others come back with the table
     {
         float y = m.pad;
         const auto& kf = dm.GetKillfeed();
         const int n = static_cast<int>(kf.size());
-        const int first = std::max(0, n - 5);
+        const int first = std::max(0, n - (showScores ? 5 : 1));
         for (int i = n - 1; i >= first; --i) {
             const auto& e = kf[static_cast<size_t>(i)];
             const float a = std::clamp(e.timer / 0.8f, 0.0f, 1.0f);
@@ -785,6 +823,19 @@ void HudAndMenus::DrawDeathmatchHUD(const DeathmatchWorld& dm, const CityArena& 
             DrawCircleLinesV(c, dm.GetOvertimeRadius() * k, kDmPink);
             DrawCircleLinesV(c, dm.GetOvertimeRadius() * k + 1.0f, kDmPink);
         }
+        if (dm.IsQuakeOn()) {
+            const Vector2 q = toMap(dm.GetQuakePos().x, dm.GetQuakePos().z);
+            DrawCircleV(q, kDM.quakeRadius * k, Color{ 255, 120, 40, static_cast<unsigned char>(46 + 30 * std::sin(t * 9.0f)) });
+            DrawCircleLinesV(q, kDM.quakeRadius * k, kDmOrange);
+        }
+        for (const auto& z : dm.GetStrike()) { // Circles of the orbital strike
+            const float left = z.at - dm.GetStrikeTime();
+            if (left < -0.6f) continue;
+            const Vector2 q = toMap(z.pos.x, z.pos.z);
+            const float   zr = std::max(3.0f, kDM.strikeRadius * k);
+            DrawCircleV(q, zr, z.done ? Color{ 255, 220, 160, 230 } : Color{ 255, 46, 24, static_cast<unsigned char>(110 + 60 * std::sin(t * 14.0f)) });
+            DrawCircleLinesV(q, zr, Color{ 255, 90, 50, 255 });
+        }
         // Level relative to the player: triangle up (above) / down (below), another shape on the same level
         auto levelMark = [&](Vector2 q, float dy, Color c, float s) {
             if (dy > kDM.mapLevelGap)       DrawTriangle({ q.x, q.y - 5.0f * s }, { q.x - 4.0f * s, q.y + 3.0f * s }, { q.x + 4.0f * s, q.y + 3.0f * s }, c);
@@ -795,16 +846,16 @@ void HudAndMenus::DrawDeathmatchHUD(const DeathmatchWorld& dm, const CityArena& 
         for (const auto& pd : arena.GetPads()) {
             if (pd.cooldown > 0.0f) continue;
             const Vector2 q = toMap(pd.pos.x, pd.pos.z);
-            const Color c = (pd.kind == CityPadKind::Weapon) ? kDmOrange : kUi.success;
+            const Color c = (pd.kind == CityPadKind::Weapon) ? DmWeaponColor(pd.weapon) : kUi.success;
             if (!levelMark(q, pd.pos.y - p.pos.y, c, 1.1f)) DrawRectangle(static_cast<int>(q.x - 3.0f), static_cast<int>(q.y - 3.0f), 6, 6, c);
         }
         for (const auto& mi : dm.GetMines()) {
             if (mi.ownerId == p.id) DrawCircleV(toMap(mi.pos.x, mi.pos.z), 2.2f, kUi.warning);
         }
         for (const auto& c : dm.GetCars()) {
-            if (c.id == p.id || !c.alive) continue;
+            if (c.id == p.id || !c.alive || c.ghostTimer > 0.0f) continue;
             Vector2 q = toMap(c.pos.x, c.pos.z);
-            Color cc = c.mostWanted ? kDmGold : kUi.danger;
+            Color cc = c.potatoTimer > 0.0f && std::fmod(t, 0.3f) < 0.15f ? WHITE : c.mostWanted ? kDmGold : kUi.danger;
             if (!levelMark(q, c.pos.y - p.pos.y, cc, 1.0f)) DrawCircleV(q, 3.6f, cc);
         }
         auto edgeBlip = [&](Vector3 wp, Color c) {
@@ -813,10 +864,13 @@ void HudAndMenus::DrawDeathmatchHUD(const DeathmatchWorld& dm, const CityArena& 
             q.y = std::clamp(q.y, y + 7.0f, y + size - 7.0f);
             DrawPoly(q, 4, 6.0f, 0.0f, c);
         };
+        for (const auto& pr : dm.GetProjectiles()) if (pr.active && pr.kind == DmWeaponKind::HomingMissiles && pr.targetCarId == p.id && pr.decoyFlareId < 0) edgeBlip(pr.pos, std::sin(static_cast<float>(GetTime()) * 26.0f) > 0.0f ? WHITE : Color{ 255, 38, 34, 255 });
         if (dm.IsOrbitalDropActive()) edgeBlip(dm.GetOrbitalDropPos(), WHITE);
+        for (const auto& orb : dm.GetWreckOrbs()) if (orb.weapon != DmWeaponKind::None) DrawCircleV(toMap(orb.pos.x, orb.pos.z), 2.6f, DmWeaponColor(orb.weapon));
+        if (const DmTrafficUnit* carrier = dm.GetCarrier()) edgeBlip(carrier->pos, kDmGold);
         if (dm.IsTankerActive()) edgeBlip(dm.GetTankerPos(), kDmOrange);
         const int mw = dm.GetMostWantedId();
-        if (mw >= 0 && mw != p.id && mw < static_cast<int>(dm.GetCars().size())) edgeBlip(dm.GetCars()[static_cast<size_t>(mw)].pos, kDmGold);
+        if (mw >= 0 && mw != p.id && mw < static_cast<int>(dm.GetCars().size()) && dm.GetCars()[static_cast<size_t>(mw)].ghostTimer <= 0.0f) edgeBlip(dm.GetCars()[static_cast<size_t>(mw)].pos, kDmGold);
         DrawTriangle({ cx, cy - 7.0f }, { cx - 5.0f, cy + 5.0f }, { cx + 5.0f, cy + 5.0f }, WHITE);
         EndScissorMode();
         const char* lvl = (arena.LevelAt(p.pos) < 0) ? "TUNNEL" : (arena.LevelAt(p.pos) > 0 ? "PERIPH." : "RUE");
@@ -826,44 +880,54 @@ void HudAndMenus::DrawDeathmatchHUD(const DeathmatchWorld& dm, const CityArena& 
 
     // --- Bottom center: health
     if (p.alive) {
-        const float w = std::clamp(m.sw * 0.30f, 260.0f, 460.0f), h = std::round(50.0f * sc);
-        const float x = (m.sw - w) * 0.5f, y = m.sh - h - m.pad;
+        const float w = std::clamp(m.sw * 0.225f, 220.0f, 460.0f), h = std::max(7.0f, std::round(12.0f * sc));
+        const float x = (m.sw - w) * 0.5f, y = m.sh - h - m.pad - 4.0f * sc;
         const float hf = p.GetHpFrac();
         Color hc = DmHpColor(hf);
         if (hf < 0.28f) hc = WithAlpha(hc, 0.65f + 0.35f * std::sin(t * 9.0f));
-        DrawGlassCard({ x, y, w, h }, 0.16f, kUi.bgPanel, Color{ hc.r, hc.g, hc.b, 170 }, Color{ 0, 0, 0, 0 }, false, 1.0f, true);
+        DrawRectangleRounded({ x - 2.0f, y - 2.0f, w + 4.0f, h + 4.0f }, 0.8f, 6, Color{ 8, 11, 22, 200 });
+        if (hf > 0.0f) DrawRectangleRounded({ x, y, std::max(h, w * hf), h }, 0.8f, 6, hc);
+        const int fh = std::clamp(static_cast<int>(std::round(20.0f * sc)), 16, 32);
         std::snprintf(buf, sizeof(buf), "%d", static_cast<int>(std::ceil(p.hp)));
-        DrawCrispText(buf, static_cast<int>(x + 12.0f), static_cast<int>(y + 8.0f * sc), 20, hc, BLACK, 1);
-        DrawTextFitted(DmArchetypeLabel(p.archetype), static_cast<int>(x + 60.0f * sc), static_cast<int>(y + 10.0f * sc), static_cast<int>(w * 0.45f), f12, 9, kUi.textSecondary);
-        DrawSegmentedStatBar({ x + 12.0f, y + h - 18.0f * sc, w - 24.0f, 9.0f * sc }, hf, 20, hc);
-        // Active states & functional damage
-        float bx = x + w - 10.0f;
+        DrawCrispText(buf, static_cast<int>(x - 12.0f * sc) - UiMeasureText(buf, fh), static_cast<int>(y + (h - static_cast<float>(SnapPixelFont(fh))) * 0.5f), fh, hc, BLACK, 1);
+        // Active states & functional damage, in small letters above the bar
+        struct Tag { char text[32]; Color color; } tags[6];
+        int n = 0; float tw = 0.0f;
         auto tag = [&](const char* txt, Color c) {
-            float tw = static_cast<float>(UiMeasureText(txt, 10)) + 14.0f;
-            bx -= tw + 4.0f;
-            DrawPillBadge({ bx, y + 7.0f * sc, tw + 2.0f, 17.0f }, txt, 10, Color{ c.r, c.g, c.b, 46 }, c, c);
+            if (n >= 6) return;
+            std::snprintf(tags[n].text, sizeof(tags[n].text), "%s", txt); tags[n].color = c;
+            tw += static_cast<float>(UiMeasureText(txt, f12)) + (n ? 14.0f * sc : 0.0f); ++n;
         };
         if (p.empTimer > 0.0f)       tag("EMP", kDmCyan);
         if (p.nitroRamTimer > 0.0f)  tag("BELIER", Color{ 72, 150, 255, 255 });
         if (p.invulnTimer > 0.0f)    tag("PROTEGE", kDmCyan);
+        if (p.ghostTimer > 0.0f) {
+            std::snprintf(buf, sizeof(buf), "FANTOME  %.0f s", std::ceil(p.ghostTimer));
+            tag(buf, DmWeaponTint(DmWeaponKind::Ghost));
+        }
         if (p.skewered > 0) {
             std::snprintf(buf, sizeof(buf), "BROCHETTE %d  x%.2f", p.skewered, p.GetPointsMult());
             tag(buf, kDmGold);
         }
         if (settings.dmFunctionalDamage && p.visDmgEngine >= kDM.funcEngineThresh) tag("MOTEUR", kUi.danger);
         if (settings.dmFunctionalDamage && p.visDmgRear >= kDM.funcRearThresh)     tag("ESSIEU", kUi.danger);
+        float tx = (m.sw - tw) * 0.5f;
+        for (int k = 0; k < n; ++k) {
+            DrawCrispText(tags[k].text, static_cast<int>(tx), static_cast<int>(y - 6.0f * sc) - SnapPixelFont(f12), f12, tags[k].color, BLACK, 1);
+            tx += static_cast<float>(UiMeasureText(tags[k].text, f12)) + 14.0f * sc;
+        }
     }
 
     // --- Blind-spot radar, left of the health bar: only there when somebody is close
     if (p.alive && settings.proximityRadar) {
         const float R  = kRadar.radiusPx * sc;
-        const float hw = std::clamp(m.sw * 0.30f, 260.0f, 460.0f) * 0.5f;
+        const float hw = std::clamp(m.sw * 0.225f, 220.0f, 460.0f) * 0.5f + 40.0f * sc; // Room for the health figure
         const Vector2 c{ m.sw * 0.5f - hw - R - 18.0f * sc, m.sh - m.pad - R };
         const Vector3 f = p.GetForward(), r = p.GetRight();
         bool shown = false;
         for (const auto& o : dm.GetCars()) {
             const float d = Vector3Distance(o.pos, p.pos);
-            if (o.id == p.id || !o.alive || d > kRadar.detectRangeM) continue;
+            if (o.id == p.id || !o.alive || o.ghostTimer > 0.0f || d > kRadar.detectRangeM) continue;
             if (!shown) {
                 DrawCircleV(c, R, Color{ 6, 9, 18, 170 });
                 DrawCircleLinesV(c, R, Color{ kDmCyan.r, kDmCyan.g, kDmCyan.b, 120 });
@@ -877,62 +941,43 @@ void HudAndMenus::DrawDeathmatchHUD(const DeathmatchWorld& dm, const CityArena& 
         }
     }
 
-    // --- Bottom right: speed & arsenal
+    // --- Bottom right: weapon, speed, nitro. Flares and ability in small letters. The heat of the Gatling is around the reticle
+    const float panelW = std::round(236.0f * sc), panelH = std::round(98.0f * sc);
     {
-        const float w = std::round(236.0f * sc), h = std::round(179.0f * sc);
-        const float x = m.sw - w - m.pad, y = m.sh - h - m.pad;
-        DrawGlassCard({ x, y, w, h }, 0.08f, kUi.bgPanel, kUi.borderSubtle, kDmPink, true, 1.0f, true);
+        const float w = panelW, h = panelH, x = m.sw - w - m.pad, y = m.sh - h - m.pad, gx = x + 12.0f * sc, gw = w - 24.0f * sc;
+        DrawRectangleRounded({ x, y, w, h }, 0.10f, 5, kHudPlate);
         std::snprintf(buf, sizeof(buf), "%d", static_cast<int>(std::fabs(SpeedToDisplay(p.forwardSpeed, settings.speedUnit))));
-        DrawTextRightFitted(buf, static_cast<int>(x + w - 50.0f * sc), static_cast<int>(y + 9.0f * sc), 110, std::clamp(static_cast<int>(std::round(30.0f * sc)), 20, 40), 20, WHITE, true, 1);
-        UiDrawText(settings.speedUnit == SpeedUnit::MPH ? "MPH" : "KM/H", static_cast<int>(x + w - 44.0f * sc), static_cast<int>(y + 18.0f * sc), f12, kUi.textMuted);
-        std::snprintf(buf, sizeof(buf), "%d K / %d M / %d A", p.kills, p.deaths, p.assists);
-        DrawTextFitted(buf, static_cast<int>(x + 10.0f), static_cast<int>(y + 12.0f * sc), static_cast<int>(w * 0.48f), f12, 9, kUi.textSecondary);
+        DrawTextRightFitted(buf, static_cast<int>(x + w - 12.0f * sc), static_cast<int>(y + 9.0f * sc), 110, std::clamp(static_cast<int>(std::round(32.0f * sc)), 20, 44), 20, WHITE, true, 1);
 
-        const float gx = x + 10.0f, gw = w - 20.0f;
-        float gy = y + 46.0f * sc;
-        const bool hot = (p.overheatTimer > 0.0f);
-        UiDrawText("GATLING", static_cast<int>(gx), static_cast<int>(gy), f12, hot ? kUi.danger : kUi.textPrimary);
-        DrawGauge({ gx + 78.0f * sc, gy + 2.0f, gw - 78.0f * sc, 9.0f * sc }, hot ? 1.0f : p.gatlingHeat / 100.0f,
-                  hot ? WithAlpha(kUi.danger, 0.6f + 0.4f * std::sin(t * 18.0f)) : (p.gatlingHeat > 70.0f ? kUi.warning : kDmCyan));
-
-        gy += 23.0f * sc;
         const Color wc = DmWeaponColor(p.secondaryWeapon);
-        const bool has = (p.secondaryWeapon != DmWeaponKind::None && p.secondaryAmmo > 0);
-        Rectangle wr{ gx, gy, gw, 32.0f * sc };
-        DrawRectangleRounded(wr, 0.18f, 4, has ? Color{ wc.r, wc.g, wc.b, 48 } : Color{ 18, 24, 38, 200 });
-        DrawRectangleRoundedLinesEx(wr, 0.18f, 4, 1.2f, has ? wc : kUi.borderSubtle);
-        DrawTextFitted(has ? DmWeaponShort(p.secondaryWeapon) : "CHERCHEZ UN PAD ORANGE", static_cast<int>(gx + 10.0f), static_cast<int>(gy + 9.0f * sc),
-                       static_cast<int>(gw * (has ? 0.62f : 0.92f)), f14, 9, has ? WHITE : kUi.textMuted, has, 1);
-        if (has) {
-            for (int i = 0; i < std::min(p.secondaryAmmo, 8); ++i) {
-                DrawRectangle(static_cast<int>(gx + gw - 14.0f - static_cast<float>(i) * 9.0f), static_cast<int>(gy + 9.0f * sc), 5, static_cast<int>(14.0f * sc), wc);
-            }
-        }
+        const bool  has = (p.secondaryWeapon != DmWeaponKind::None && p.secondaryAmmo > 0);
+        DrawTextFitted(has ? DmWeaponShort(p.secondaryWeapon) : "AUCUNE ARME", static_cast<int>(gx), static_cast<int>(y + 11.0f * sc), static_cast<int>(gw * 0.60f), f14, 9, has ? wc : kUi.textMuted, has, 1);
+        if (has) for (int i = 0; i < std::min(p.secondaryAmmo, 8); ++i) DrawRectangle(static_cast<int>(gx + static_cast<float>(i) * 10.0f * sc), static_cast<int>(y + 31.0f * sc), static_cast<int>(std::max(4.0f, 6.0f * sc)), static_cast<int>(13.0f * sc), wc);
 
-        gy += 38.0f * sc;
-        const bool ready = (p.flaresCooldown <= 0.0f);
-        UiDrawText("LEURRES", static_cast<int>(gx), static_cast<int>(gy), f12, ready ? kUi.success : kUi.textMuted);
-        DrawGauge({ gx + 78.0f * sc, gy + 2.0f, gw - 78.0f * sc, 9.0f * sc }, 1.0f - p.flaresCooldown / kDM.archetypes[static_cast<int>(p.archetype)].flaresCooldown, ready ? kUi.success : kUi.textMuted);
+        const Color nc = p.nitroOn || (dm.GetOverdrive() > 0.0f && std::sin(t * 12.0f) > 0.0f) ? WHITE : Color{ 72, 160, 255, 255 };
+        const float ny = y + 54.0f * sc;
+        DrawRectangleRounded({ gx, ny, gw, 9.0f * sc }, 0.8f, 5, Color{ 30, 38, 58, 230 });
+        if (p.nitro > 0.01f) DrawRectangleRounded({ gx, ny, std::max(9.0f * sc, gw * std::min(1.0f, p.nitro)), 9.0f * sc }, 0.8f, 5, p.nitro > kDM.nitroMinStart ? nc : kUi.textMuted);
+        // What has just filled it is written under the gauge, not in the middle of the road
+        const float ly = y + 72.0f * sc;
+        const bool  drift = p.driftHold > 0.0f && p.driftTime >= kDM.driftDelay, miss = p.nearMissFlash > 0.0f;
+        const char* gain = miss || drift ? "NITRO +" : "NITRO";
+        const int   fs = std::clamp(static_cast<int>(std::round(11.0f * sc)), 10, 16);
+        UiDrawText(gain, static_cast<int>(gx), static_cast<int>(ly), f12, miss || drift ? WHITE : kUi.textMuted);
 
-        gy += 21.0f * sc;
-        const Color nc = p.nitroOn ? WHITE : Color{ 72, 160, 255, 255 };
-        UiDrawText("NITRO", static_cast<int>(gx), static_cast<int>(gy), f12, p.nitro > kDM.nitroMinStart ? nc : kUi.textMuted);
-        DrawGauge({ gx + 78.0f * sc, gy + 2.0f, gw - 78.0f * sc, 9.0f * sc }, p.nitro, nc);
-
-        // Ability: starts with the nitro as soon as this gauge is full
-        gy += 21.0f * sc;
+        // Ability (starts with the nitro as soon as it is ready) and flares: a name when ready, the seconds left otherwise
         const auto& spec = kDM.archetypes[static_cast<int>(p.archetype)];
-        const bool able = p.abilityCd <= 0.0f && p.empTimer <= 0.0f, busy = p.bulldozeTimer > 0.0f || p.hookTarget >= 0;
-        const Color ac = busy ? WHITE : (able ? Color{ 255, 176, 64, 255 } : kUi.textMuted);
-        DrawTextFitted(spec.ability, static_cast<int>(gx), static_cast<int>(gy), static_cast<int>(74.0f * sc), f12, 9, ac, able || busy, 1);
-        DrawGauge({ gx + 78.0f * sc, gy + 2.0f, gw - 78.0f * sc, 9.0f * sc }, busy ? 1.0f : 1.0f - p.abilityCd / spec.abilityCooldown,
-                  able && !busy ? WithAlpha(ac, 0.75f + 0.25f * std::sin(t * 6.0f)) : ac);
-    }
-
-    // --- Near miss: right next to the nitro gauge it fills
-    if (p.alive && p.nearMissFlash > 0.0f) {
-        const float a = std::clamp(p.nearMissFlash * 2.0f, 0.0f, 1.0f);
-        DrawCenteredCrisp("FROLEMENT  + NITRO", m.sw * 0.5f, m.sh * 0.60f, f14, Color{ 96, 186, 255, 255 }, a, 1);
+        const bool  busy = p.bulldozeTimer > 0.0f || p.hookTarget >= 0, able = p.abilityCd <= 0.0f && p.empTimer <= 0.0f;
+        float rx = x + w - 12.0f * sc;
+        auto small = [&](const char* name, float left, Color ready) {
+            if (left > 0.0f) std::snprintf(buf, sizeof(buf), "%s %.0f", name, std::ceil(left));
+            else             std::snprintf(buf, sizeof(buf), "%s", name);
+            rx -= static_cast<float>(UiMeasureText(buf, fs));
+            UiDrawText(buf, static_cast<int>(rx), static_cast<int>(ly + 1.0f), fs, left > 0.0f ? kUi.textMuted : ready);
+            rx -= 10.0f * sc;
+        };
+        small("LEURRES", p.flaresCooldown, kUi.success);
+        small(spec.ability, busy ? 0.0f : p.abilityCd, busy ? WHITE : (able ? Color{ 255, 176, 64, 255 } : kUi.textMuted));
     }
 
     // --- What has just been picked up: right above the weapon panel, clear of the road
@@ -940,8 +985,8 @@ void HudAndMenus::DrawDeathmatchHUD(const DeathmatchWorld& dm, const CityArena& 
         const float age = kDM.pickupToastSec - pk.timer;
         const float in  = 1.0f - std::pow(1.0f - std::clamp(age / 0.22f, 0.0f, 1.0f), 3.0f);
         const float a   = in * std::clamp(pk.timer / 0.35f, 0.0f, 1.0f);
-        const float w = std::round(236.0f * sc), h = std::round(66.0f * sc);
-        const float x = m.sw - w - m.pad + (1.0f - in) * 60.0f * sc, y = m.sh - std::round(179.0f * sc) - m.pad - h - 10.0f * sc;
+        const float w = panelW, h = std::round(66.0f * sc);
+        const float x = m.sw - w - m.pad + (1.0f - in) * 60.0f * sc, y = m.sh - panelH - m.pad - h - 10.0f * sc;
         const bool  repair = pk.weapon == DmWeaponKind::None;
         const Color c = repair ? kUi.success : DmWeaponColor(pk.weapon);
         DrawRectangleRounded({ x, y, w, h }, 0.16f, 5, WithAlpha(Color{ 8, 10, 22, 236 }, a));
@@ -957,19 +1002,113 @@ void HudAndMenus::DrawDeathmatchHUD(const DeathmatchWorld& dm, const CityArena& 
         DrawTextFitted(buf, static_cast<int>(x + 64.0f * sc), static_cast<int>(y + 39.0f * sc), static_cast<int>(w - 74.0f * sc), f14, 9, c, false, 0, a);
     }
 
-    // --- Incoming missile warning
-    if (p.alive && p.missileWarning) {
-        const bool blink = (static_cast<int>(t * 9.0f) % 2) == 0;
-        if (p.flaresCooldown > 0.0f) std::snprintf(buf, sizeof(buf), "MISSILE EN APPROCHE   LEURRES DANS %.0f s", std::ceil(p.flaresCooldown));
-        else                         std::snprintf(buf, sizeof(buf), "MISSILE EN APPROCHE   LEURRES : %s", ActionLabel(settings, GameAction::Flares, gamepad).c_str());
-        DrawCenteredCrisp(buf, m.sw * 0.5f, m.sh * 0.66f, 20, blink ? kUi.danger : WHITE, 1.0f, 2);
+    // --- Homing missiles: amber while somebody aims at the player, red and faster and faster once one is on its way
+    if (const DeathmatchWorld::MissileThreat th = dm.GetMissileThreat(); th.chased || th.locking) {
+        const float near01 = th.chased ? 1.0f - std::clamp(th.eta / 2.6f, 0.0f, 1.0f) : 0.0f;
+        const Color c = th.chased ? Color{ 255, 38, 34, 255 } : Color{ 255, 176, 32, 255 };
+        // The rhythm accelerates without jumps: the phase is integrated
+        threatPhase_ += std::min(GetFrameTime(), 0.05f) * (th.chased ? 2.6f + 5.4f * near01 : 1.2f + 1.0f * th.lockProg);
+        threatPhase_ -= std::floor(threatPhase_);
+        const float beat = 0.5f + 0.5f * std::cos(threatPhase_ * 2.0f * PI);
+        // Where it comes from: a red edge on that side only, and arrows closing in on the centre
+        const Vector3 cf = Vector3Normalize(Vector3Subtract(camera.target, camera.position)), cr = Vector3Normalize(Vector3CrossProduct(cf, Vector3{ 0, 1, 0 }));
+        const Vector3 dv = Vector3Subtract(th.chased ? th.from : th.lockFrom, p.pos);
+        const float   ang = std::atan2(Vector3DotProduct(dv, cr), dv.x * cf.x + dv.z * cf.z);
+        const Vector2 mid{ m.sw * 0.5f, m.sh * 0.5f }, dir{ std::sin(ang), -std::cos(ang) }, n{ -dir.y, dir.x };
+        if (th.chased) {
+            const float depth = (0.10f + 0.07f * near01) * m.sh, al = 0.24f + 0.10f * near01 + 0.26f * beat;
+            const int   W = static_cast<int>(m.sw), H = static_cast<int>(m.sh), D = static_cast<int>(depth);
+            auto side = [&](float k) { return WithAlpha(c, al * std::clamp((k - 0.25f) / 0.6f, 0.0f, 1.0f)); };
+            const Color off = WithAlpha(c, 0.0f);
+            if (dir.y < -0.25f) DrawRectangleGradientV(0, 0, W, D, side(-dir.y), off);
+            if (dir.y >  0.25f) DrawRectangleGradientV(0, H - D, W, D, off, side(dir.y));
+            if (dir.x < -0.25f) DrawRectangleGradientH(0, 0, D, H, side(-dir.x), off);
+            if (dir.x >  0.25f) DrawRectangleGradientH(W - D, 0, D, H, off, side(dir.x));
+        }
+        for (int k = 0; k < (th.chased ? 3 : 1); ++k) {
+            const float R = m.sh * 0.34f - static_cast<float>(k) * 20.0f * sc, h = 15.0f * sc, w = (th.chased ? 25.0f - 4.0f * static_cast<float>(k) : 21.0f) * sc;
+            const Vector2 tip{ mid.x + dir.x * (R - h), mid.y + dir.y * (R - h) }, a0{ mid.x + dir.x * R - n.x * w, mid.y + dir.y * R - n.y * w }, a1{ mid.x + dir.x * R + n.x * w, mid.y + dir.y * R + n.y * w };
+            const float lit = th.chased ? 0.35f + 0.65f * std::max(0.0f, std::cos((threatPhase_ - static_cast<float>(k) * 0.22f) * 2.0f * PI)) : 0.45f + 0.5f * beat;
+            DrawLineEx(a0, tip, 9.0f * sc, WithAlpha(BLACK, 0.45f)); DrawLineEx(a1, tip, 9.0f * sc, WithAlpha(BLACK, 0.45f));
+            DrawLineEx(a0, tip, 5.5f * sc, WithAlpha(c, lit));       DrawLineEx(a1, tip, 5.5f * sc, WithAlpha(c, lit));
+        }
+        // The missile itself, when it is on the screen
+        Vector2 ms{};
+        if (th.chased && ProjectToScreen(th.from, camera, ms)) {
+            const float half = std::clamp(560.0f * sc / std::max(6.0f, Vector3Distance(camera.position, th.from)), 16.0f, 46.0f) * (1.0f + 0.15f * beat);
+            DrawBracket({ ms.x - half, ms.y - half, half * 2.0f, half * 2.0f }, half * 0.5f, 3.0f, c);
+        }
+        // Time left, right next to the arrows, and what to press
+        const int   fm = std::clamp(static_cast<int>(std::round((th.chased ? 24.0f : 16.0f) * sc)), 14, 40);
+        const bool  back = th.chased && p.flaresCooldown <= 0.0f && p.empTimer <= 0.0f && th.eta <= kDM.flaresReturnSec;
+        if (th.chased && th.count > 1) std::snprintf(buf, sizeof(buf), "%d MISSILES  %.1f s", th.count, th.eta);
+        else if (th.chased)            std::snprintf(buf, sizeof(buf), "MISSILE  %.1f s", th.eta);
+        else                           std::snprintf(buf, sizeof(buf), "%s", th.lockProg >= 0.99f ? "VERROUILLE" : "ON VOUS VISE");
+        const float R = m.sh * 0.34f - 24.0f * sc, tw = static_cast<float>(UiMeasureText(buf, fm)), away = dir.x > 0.35f ? -1.0f : 1.0f; // Always towards the middle of the screen
+        const float tx = mid.x + dir.x * R + away * (44.0f * sc + tw * 0.5f), ty = mid.y + dir.y * R - 10.0f * sc;
+        DrawCenteredCrisp(buf, tx, ty, fm, back ? Color{ 90, 255, 160, 255 } : c, 1.0f, 2);
+        if (th.chased && p.flaresCooldown <= 0.0f) {
+            std::snprintf(buf, sizeof(buf), "%s : %s", ActionLabel(settings, GameAction::Flares, gamepad).c_str(), back ? "RENVOYER !" : "LEURRES");
+            DrawCenteredCrisp(buf, tx, ty + 30.0f * sc, f14, back ? Color{ 90, 255, 160, 255 } : WHITE, 1.0f, 1);
+        }
+    } else threatPhase_ = 0.0f;
+
+    // --- A bomb on the roof, a red circle, or a falling building: only the most pressing one
+    const float warnBeat = 0.65f + 0.35f * std::sin(static_cast<float>(GetTime()) * 14.0f);
+    const int   warnFont = std::clamp(static_cast<int>(std::round(28.0f * sc)), 24, 42);
+    const bool  inStrike = p.alive && !dm.IsMatchOver() && dm.InStrikeZone(arena, p.pos, 1.0f);
+    if (inStrike) DrawCenteredCrisp("SORS DE LA ZONE !", m.sw * 0.5f, m.sh * 0.60f, warnFont, kUi.danger, warnBeat, 2);
+    else if (p.alive && !dm.IsMatchOver() && p.potatoTimer > 0.0f) {
+        std::snprintf(buf, sizeof(buf), "BOMBE  %.1f s", p.potatoTimer);
+        DrawCenteredCrisp(buf, m.sw * 0.5f, m.sh * 0.60f, warnFont, Color{ 255, 196, 72, 255 }, 0.55f + 0.45f * warnBeat, 2);
+        DrawCenteredCrisp("TOUCHE UNE AUTRE VOITURE", m.sw * 0.5f, m.sh * 0.60f + static_cast<float>(warnFont) + 8.0f * sc, f14, WHITE, 1.0f, 1);
+    }
+    else if (p.alive && !dm.IsMatchOver()) for (const auto& b : arena.GetBuildings()) {
+        if (b.FallWarning() <= 0.0f || !b.InFallZone(p.pos.x, p.pos.z, 1.5f) || std::fabs(arena.RelativeY(p.pos)) > 4.5f) continue;
+        DrawCenteredCrisp("SORS DE LA ZONE DE CHUTE !", m.sw * 0.5f, m.sh * 0.60f, warnFont, kUi.danger, warnBeat, 2);
+        break;
+    }
+
+    // --- First start: 3, 2, 1, GO
+    if (dm.GetCountdown() > 0.0f || dm.GetGoTimer() > 0.0f) {
+        const float cy = m.sh * 0.30f;
+        if (dm.IsWaitingForPilots()) DrawCenteredCrisp("EN ATTENTE DES AUTRES PILOTES", m.sw * 0.5f, cy, std::clamp(static_cast<int>(std::round(26.0f * sc)), 22, 40), WHITE, 1.0f, 2);
+        else {
+            const bool  go = dm.GetCountdown() <= 0.0f;
+            const float in = go ? 1.0f - dm.GetGoTimer() : 1.0f - (dm.GetCountdown() - std::floor(std::max(0.0f, dm.GetCountdown() - 0.0001f))); // 0..1 in the current second
+            const float pop = 1.0f + 0.55f * std::pow(1.0f - std::clamp(in * 4.0f, 0.0f, 1.0f), 2.0f);
+            if (go) std::snprintf(buf, sizeof(buf), "GO !");
+            else    std::snprintf(buf, sizeof(buf), "%d", static_cast<int>(std::ceil(dm.GetCountdown())));
+            const int fs = std::clamp(static_cast<int>(std::round(110.0f * sc * pop)), 60, 260);
+            DrawCenteredCrisp(buf, m.sw * 0.5f, cy - static_cast<float>(fs) * 0.5f, fs, go ? Color{ 90, 255, 140, 255 } : Color{ 255, 214, 52, 255 }, std::clamp((1.0f - in) * 3.0f, 0.0f, 1.0f), 4);
+        }
     }
 
     // --- Announcer
-    if (dm.GetAnnouncerTimer() > 0.0f && !dm.GetAnnouncerText().empty()) {
+    if (dm.GetAnnouncerTimer() > 0.0f && !dm.GetAnnouncerText().empty() && !dm.IsMatchOver()) {
         const float a = std::clamp(dm.GetAnnouncerTimer() / 0.35f, 0.0f, 1.0f);
-        DrawCenteredCrisp(dm.GetAnnouncerText().c_str(), m.sw * 0.5f, announceY, std::clamp(static_cast<int>(std::round(34.0f * sc)), 30, 50), dm.GetAnnouncerColor(), a, 2);
-        DrawCenteredCrisp(dm.GetAnnouncerSub().c_str(), m.sw * 0.5f, announceY + 42.0f * sc, f14, WHITE, a, 1);
+        DrawCenteredCrisp(dm.GetAnnouncerText().c_str(), m.sw * 0.5f, announceY, std::clamp(static_cast<int>(std::round(28.0f * sc)), 22, 44), dm.GetAnnouncerColor(), a, 2);
+        DrawCenteredCrisp(dm.GetAnnouncerSub().c_str(), m.sw * 0.5f, announceY + 35.0f * sc, f14, WHITE, a, 1);
+    }
+
+    // --- End of the match: said in full, with the reason and the result, before the scores
+    if (dm.IsMatchOver()) {
+        const float e = dm.GetEndTime(), in = 1.0f - std::pow(1.0f - std::clamp(e / 0.45f, 0.0f, 1.0f), 3.0f), late = std::clamp((e - 0.35f) / 0.35f, 0.0f, 1.0f);
+        const auto  st = DmStandings(dm);
+        const bool  won = p.rank == 1;
+        const Color ac = won ? kDmGold : kDmPink;
+        const float h = 190.0f * sc, y = m.sh * 0.40f - h * 0.5f;
+        DrawRectangle(0, static_cast<int>(y), static_cast<int>(m.sw), static_cast<int>(h), Color{ 5, 6, 14, static_cast<unsigned char>(190.0f * in) });
+        const float line = m.sw * in;
+        DrawRectangleRec({ (m.sw - line) * 0.5f, y, line, 3.0f * sc }, ac);
+        DrawRectangleRec({ (m.sw - line) * 0.5f, y + h - 3.0f * sc, line, 3.0f * sc }, ac);
+        DrawCenteredCrisp("PARTIE TERMINEE", m.sw * 0.5f, y + 22.0f * sc, std::clamp(static_cast<int>(std::round(62.0f * sc)), 36, 80), WHITE, in, 3);
+        const char* why = dm.IsOvertime() ? "Mort subite terminee" : (dm.GetFormat() != DmWinFormat::TimeOnly && !st.empty() && dm.GetTimeRemaining() > 0.0f ? "Limite de kills atteinte" : "Temps ecoule");
+        if (dm.GetFormat() == DmWinFormat::KillsOnly && !dm.IsOvertime()) why = "Limite de kills atteinte";
+        DrawCenteredCrisp(why, m.sw * 0.5f, y + 96.0f * sc, f14, kUi.textSecondary, late, 1);
+        if (won) std::snprintf(buf, sizeof(buf), "VICTOIRE !");
+        else     std::snprintf(buf, sizeof(buf), "%s GAGNE, VOUS FINISSEZ %de", st.empty() ? "" : st.front()->driverName.c_str(), p.rank);
+        DrawCenteredCrisp(buf, m.sw * 0.5f, y + 126.0f * sc, std::clamp(static_cast<int>(std::round(30.0f * sc)), 20, 44), ac, late, 2);
     }
 
     // --- Death: killcam banner and respawn countdown

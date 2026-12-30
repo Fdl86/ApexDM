@@ -131,6 +131,88 @@ void DeathmatchWorld::ReleaseHook(DmCar& car) {
     car.hookTimer  = 0.0f;
 }
 
+// ------------------------------------------------------------------ Switch
+
+// Random opponent to exchange places with, or -1. Neither inside a building nor protected after its return
+int DeathmatchWorld::PickSwap(const DmCar& car) {
+    if (car.bulldozeTimer > 0.0f) return -1;
+    int list[16], n = 0;
+    for (const auto& o : cars_) if (o.id != car.id && o.alive && o.invulnTimer <= 0.0f && o.bulldozeTimer <= 0.0f && n < 16) list[n++] = o.id;
+    return n > 0 ? list[std::min(n - 1, static_cast<int>(Rng01(rngState_) * static_cast<float>(n)))] : -1;
+}
+
+void DeathmatchWorld::UpdateSwaps() {
+    if (!IsAuthority()) return;
+    for (auto& c : cars_) {
+        if (!c.swapArm) continue;
+        c.swapArm = false;
+        const int o = c.alive ? PickSwap(c) : -1;
+        if (o >= 0) SwapCars(c, cars_[static_cast<size_t>(o)]);
+    }
+}
+
+// Each one keeps its car, its health and its weapon: only the places change, with their heading and speed
+void DeathmatchWorld::SwapCars(DmCar& car, DmCar& other) {
+    const DmCar a = car, b = other;
+    PresentSwap(car, other);
+    PlaceSwapped(car, b.pos, b.yaw, b.forwardSpeed);
+    PlaceSwapped(other, a.pos, a.yaw, a.forwardSpeed);
+    if (!isMultiplayer_) return;
+    for (int k = 0; k < 2; ++k) {
+        const DmCar& to = k ? a : b;
+        NetDmEventPacket ev{};
+        ev.kind     = static_cast<uint8_t>(DmNetEventKind::CarsSwapped);
+        ev.actorId  = static_cast<uint8_t>(a.id);
+        ev.victimId = static_cast<uint8_t>(b.id);
+        ev.flags    = static_cast<uint8_t>(k);
+        ev.targetId = static_cast<int32_t>(std::lround(to.yaw * 1000.0f));
+        ev.points   = static_cast<int16_t>(std::lround(std::clamp(to.forwardSpeed, -300.0f, 300.0f) * 100.0f));
+        ev.px = to.pos.x; ev.py = to.pos.y; ev.pz = to.pos.z;
+        outgoingEvents_.push_back(ev);
+    }
+}
+
+void DeathmatchWorld::PlaceSwapped(DmCar& car, Vector3 pos, float yaw, float speed) {
+    if (!std::isfinite(yaw) || !std::isfinite(speed)) return;
+    ResetCarAt(car, pos, yaw);
+    car.groundY        = FloorUnder(pos);
+    car.airborne       = pos.y > car.groundY + 0.6f;
+    car.forwardSpeed   = std::clamp(speed, -20.0f, 90.0f);
+    car.vel            = Vector3Scale(car.GetForward(), car.forwardSpeed);
+    car.flipTimer      = 0.0f;
+    car.slamBy         = -1;
+    car.netIgnoreTimer = 1.0f; // Drop the packets still describing the former place
+    car.netHasTarget   = false;
+    AddEmpFx(pos, 7.0f, DmWeaponTint(DmWeaponKind::Switch));
+    EmitSparks({ pos.x, pos.y + 1.0f, pos.z }, 26, Color{ 206, 150, 255, 255 });
+}
+
+// Everything but the places, on every machine
+void DeathmatchWorld::PresentSwap(DmCar& car, DmCar& other) {
+    for (auto& c : cars_) {
+        if (c.hookTarget >= 0 && (c.id == car.id || c.id == other.id || c.hookTarget == car.id || c.hookTarget == other.id)) ReleaseHook(c);
+    }
+    // The missiles on their way to the first car now have the second one in front of them. Those that chased the second one have lost it
+    for (auto& pr : projectiles_) {
+        if (!pr.active || pr.kind != DmWeaponKind::HomingMissiles) continue;
+        if (pr.targetCarId == car.id) {
+            pr.targetCarId = other.id;
+            if (pr.ownerId == other.id) pr.ownerId = car.id;
+        } else if (pr.targetCarId == other.id) pr.targetCarId = -1;
+    }
+    car.missileWarning = other.missileWarning = false;
+    car.missileEta     = other.missileEta     = 99.0f;
+    car.missileLockId  = other.missileLockId  = -1;
+    car.missileLockProg = other.missileLockProg = 0.0f;
+    other.swapBy    = car.id;
+    other.swapTimer = kDM.switchKillSec;
+    const DmCar& me = GetPlayer();
+    if (car.isPlayer || other.isPlayer || Vector3Distance(me.pos, car.pos) < 130.0f || Vector3Distance(me.pos, other.pos) < 130.0f) audioEvents_.swap = true;
+    if (attractMode_) return;
+    if (car.id == localPlayerIdx_)        PushAnnouncer("SWITCH !", "VOUS ETES A LA PLACE DE " + other.driverName, DmWeaponTint(DmWeaponKind::Switch), 1.6f);
+    else if (other.id == localPlayerIdx_) PushAnnouncer("SWITCH !", car.driverName + " A PRIS VOTRE PLACE", Color{ 255, 92, 72, 255 }, 1.8f);
+}
+
 void DeathmatchWorld::UpdateHooks(CityArena& arena, float dt) {
     for (auto& c : cars_) {
         if (c.hookTarget < 0) continue;
@@ -225,6 +307,54 @@ void DeathmatchWorld::BreachBuilding(DmCar& car, int buildingIdx, CityArena& are
 
 // The player on a straight street, a target or a building in front
 void DeathmatchWorld::StageForTest(int demo, const CityArena& arena) {
+    if (demo >= 18) { // What the player is warned of, or shown
+        if (demo < 20) attractMode_ = false;
+        DmCar& me = GetPlayerMutable();
+        me.invulnTimer = 0.0f;
+        const Vector3 f = me.GetForward();
+        const Vector3 behind{ me.pos.x - f.x * 60.0f + f.z * 22.0f, me.pos.y + 1.6f, me.pos.z - f.z * 60.0f - f.x * 22.0f };
+        if (demo == 18) {
+            DmProjectile p{};
+            p.active = true; p.kind = DmWeaponKind::HomingMissiles; p.ownerId = me.id == 0 ? 1 : 0; p.targetCarId = me.id;
+            p.pos = behind;
+            const Vector3 d = Vector3Normalize(Vector3Subtract(me.pos, behind));
+            p.vel = Vector3Scale(d, kDM.missileSpeed);
+            p.life = 5.0f;
+            projectiles_.push_back(p);
+        } else if (demo == 19) {
+            DmCar& o = cars_[me.id == 0 ? 1 : 0];
+            o.alive = true; o.pos = { behind.x, me.pos.y, behind.z };
+            o.secondaryWeapon = DmWeaponKind::HomingMissiles; o.secondaryAmmo = 4; o.missileLockId = me.id;
+            o.missileLockProg = matchTime_ > 0.0f && std::fmod(matchTime_, 2.0f) < 1.0f ? 0.6f : 1.0f;
+        } else if (demo == 20) { ++playerPedHits_; playerPedHitPower_ = 0.8f; }
+        else if (demo == 21) FinishMatch();
+        else if (demo == 27) { attractMode_ = false; GiveWeaponForTest(DmWeaponKind::Switch, 1); for (auto& c : cars_) c.invulnTimer = 0.0f; me.swapArm = true; }
+        else if (demo >= 28) { // 28 = orbital strike, 29 = hot potato, 30 = black hole, 31 = ghost
+            attractMode_ = false;
+            for (auto& c : cars_) c.invulnTimer = 0.0f;
+            if (demo == 28) StartStrike(1, arena);
+            else if (demo == 29) GivePotato(me, 1, -1, 5.3f);
+            else if (demo == 30) {
+                const Vector3 at{ me.pos.x + f.x * 40.0f, me.pos.y, me.pos.z + f.z * 40.0f };
+                int k = 0;
+                for (auto& c : cars_) if (!c.isPlayer && k < 4) { const float a = 1.6f * static_cast<float>(k++); ResetCarAt(c, { at.x + std::cos(a) * 15.0f, me.pos.y, at.z + std::sin(a) * 6.0f }, a); c.alive = true; }
+                OpenVortex(me.id, { at.x, arena.TerrainY(at.x, at.z), at.z });
+            }
+            else StartGhost(me);
+        }
+        else if (demo == 26) { // Opponents down the street, from close to far, the second one most wanted
+            static const float at[6][2] = { { 9.0f, -4.5f }, { 16.0f, 4.0f }, { 45.0f, -2.0f }, { 75.0f, 5.0f }, { 120.0f, -4.0f }, { 180.0f, 2.0f } };
+            int k = 0;
+            for (auto& c : cars_) {
+                if (c.isPlayer || k >= 6) continue;
+                ResetCarAt(c, { me.pos.x + f.x * at[k][0] + f.z * at[k][1], me.pos.y, me.pos.z + f.z * at[k][0] - f.x * at[k][1] }, me.yaw + 0.5f * static_cast<float>(k));
+                c.alive = true; c.hp = c.maxHp * (1.0f - 0.12f * static_cast<float>(k)); c.mostWanted = k == 1;
+                if (k == 1) { mostWantedId_ = c.id; c.killStreak = kDM.mostWantedMinStreak; }
+                ++k;
+            }
+        }
+        return;
+    }
     attractMode_ = false; // The imposed controls drive the car
     GetPlayerMutable().aiWall = -1;
     if (demo >= 10) for (auto& c : cars_) if (!c.isPlayer) { c.alive = false; c.respawnTimer = 60.0f; }

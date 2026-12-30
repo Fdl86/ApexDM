@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gfx.h"
 #include "raylib.h"
 #include "raymath.h"
 
@@ -373,23 +374,7 @@ struct LowPolyBuilder {
         }
     }
 
-    Model BuildModel() const {
-        if (verts.empty()) return Model{};
-        Mesh m{};
-        int vCount = static_cast<int>(verts.size() / 3);
-        m.vertexCount   = vCount;
-        m.triangleCount = vCount / 3;
-        m.vertices  = static_cast<float*>(MemAlloc(sizeof(float) * verts.size()));
-        m.normals   = static_cast<float*>(MemAlloc(sizeof(float) * norms.size()));
-        m.texcoords = static_cast<float*>(MemAlloc(sizeof(float) * uvs.size()));
-        m.colors    = static_cast<unsigned char*>(MemAlloc(sizeof(unsigned char) * cols.size()));
-        std::memcpy(m.vertices,  verts.data(), sizeof(float) * verts.size());
-        std::memcpy(m.normals,   norms.data(), sizeof(float) * norms.size());
-        std::memcpy(m.texcoords, uvs.data(),   sizeof(float) * uvs.size());
-        std::memcpy(m.colors,    cols.data(),  sizeof(unsigned char) * cols.size());
-        UploadMesh(&m, false);
-        return LoadModelFromMesh(m);
-    }
+    Model BuildModel() const { return gfx::BuildModel(verts, norms, uvs, cols, false); }
 };
 
 } // namespace game

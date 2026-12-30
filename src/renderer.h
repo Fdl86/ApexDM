@@ -3,6 +3,7 @@
 #include "city_arena.h"
 #include "config.h"
 #include "deathmatch.h"
+#include "gfx.h"
 #include "vehicles.h"
 #include "car_look.h"
 #include "realism.h"
@@ -12,13 +13,19 @@ namespace game {
 
 class Renderer {
 public:
-    void Init(VehicleAssets& vehicles);
-    void BuildCityModels(CityArena& city) const; // GPU models of the city, lit by the main shader
+    void Init(VehicleAssets& vehicles, bool photosNow = true); // photosNow: the realistic rendering is used at once
+    // One shader per material: compiled during the loading screens, not in the first frame
+    void PrepareShaders(const Settings& settings) const;
+    void FinishShaders() const;
+    bool UsesFineShaders(const Settings& settings) const;
+    bool BuildCityModels(CityArena& city) const; // GPU models of the city, lit by the main shader
     void Shutdown();
     // Camera & world render (shaders, post-FX & AA)
     void UpdateDeathmatchCamera(float dt, const DeathmatchWorld& dm, const CityArena& arena,
                                 const VehicleAssets& vehicles, CameraMode camMode,
                                 bool attractMode, bool lookBack = false);
+    void SetGrey(float amount) { grey_ = amount; } // 0..1: colours leave the picture (start line, end of the match)
+    bool PhotosReady(const Settings& settings) const; // false: still being read, the standard rendering stands in
     void SetAutoScale(int percent) { autoScale_ = percent; } // Upper limit of the definition, set by the automatic adjustment
     void ResetCamera() { camInitialized_ = false; }
     void OverrideCamera(Vector3 pos, Vector3 target) { camera_.position = pos; camera_.target = target; } // Screenshots
@@ -74,7 +81,13 @@ private:
     Realism  real_;
     Realism::GatherParams gather_{};
     int     autoScale_ = 100;
+    float   grey_ = 0.0f;
     int     farShadowKey_ = -1, farShadowWait_ = 0;
+    // Buildings hidden behind others: in the view, in the wet street and in the rear-view mirror
+    gfx::Occlusion hidden_, hiddenRefl_, hiddenMirror_;
+    SeenSurface waterSeen_;
+    int         shadowStep_ = 0;
+    int     hiddenKey_ = -1;
     Vector3 farShadowEye_{}, farShadowFwd_{ 0, 0, 1 };
     bool     depthCopyOn_ = false;    // Ambient occlusion, volumetric light and soft particles this frame
     bool     shaderLoaded_ = false;
@@ -166,6 +179,9 @@ private:
     void RenderDeathmatchMirror(const DeathmatchWorld& dm, const CityArena& arena,
                                 const VehicleAssets& vehicles, const Settings& settings);
     void DrawInkPass(const DeathmatchWorld& dm, const VehicleAssets& vehicles, CameraMode camMode, bool attractMode);
+    void DrawRivalOutline(const DmCar& c, const CarDrawState& st, const VehicleAssets& vehicles);
+    void BeginOutline(const float* color, Vector4 width, Vector4 fade);
+    void EndOutline();
     static Color DeathmatchClearColor(const DeathmatchWorld& dm);
     // Shadow cache for frequent per-draw lightingShader_ uniforms (eliminates redundant glUniform4fv calls!)
     mutable float lastRenderFlags_[4] = { -1.0f, -1.0f, -1.0f, -1.0f };

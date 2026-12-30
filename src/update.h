@@ -8,6 +8,8 @@
 
 namespace game {
 
+inline constexpr int kTexturePack = 1; // Number in textures\pack.txt. Raised when the files change: every PC downloads them again
+
 struct GameVersion {
     int n[4] = { 0, 0, 0, 0 }; // Major, minor, patch, build number given by GitHub (0 = compiled on this PC)
 };
@@ -37,6 +39,22 @@ public:
 private:
     struct Shared;
     std::shared_ptr<Shared> s_;        // Also held by the background thread: the game can close at any time
+};
+
+// Photographed surfaces, too heavy for the update package: downloaded apart from the same release, once, into textures\ next to the game.
+// Without them the game computes its own surfaces, as before 3.9.0
+class TexturePack {
+public:
+    enum class State : int { Idle, Working, Done, Failed };
+    static bool Installed();
+    void  Start(const std::string& testUrl); // In the background. Goes on whatever the screen shown
+    State GetState() const;
+    float GetProgress() const;
+    std::string GetError() const;
+
+private:
+    struct Shared;
+    std::shared_ptr<Shared> s_;
 };
 
 } // namespace game

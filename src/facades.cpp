@@ -49,11 +49,12 @@ static bool AddHole(CityBuilding& b, Vector3 w, float r) {
 // ============================================================================
 
 // Clients follow the state of the walls by themselves, but only the host brings a building down
-void DeathmatchWorld::DamageBuilding(CityArena& arena, int idx, float dmg, int attackerId) {
+void DeathmatchWorld::DamageBuilding(CityArena& arena, int idx, float dmg, int attackerId, Vector2 blownTo) {
     if (idx < 0 || idx >= static_cast<int>(arena.GetBuildings().size())) return;
     CityBuilding& b = arena.GetBuildings()[static_cast<size_t>(idx)];
     if (b.state != CityBuildingState::Intact) return;
     if (!IsAuthority()) dmg = std::min(dmg, b.hp - 1.0f);
+    b.fallHint = blownTo; // The last hit decides on which side it falls
     arena.ApplyBuildingDamage(idx, dmg, attackerId);
 }
 
@@ -132,18 +133,37 @@ void DeathmatchWorld::PickBotWall(DmCar& car, const CityArena& arena, float dt) 
         return b.state == CityBuildingState::Intact && l < kDM.gatlingRange && (dx * f.x + dz * f.z) / l > minDot;
     };
     const auto& all = arena.GetBuildings();
-    if (car.aimbotHasTarget || arena.RelativeY(car.pos) < -2.0f) { car.aiWall = -1; return; }
+    // Somebody right behind this wall: shooting at it would look like seeing through it
+    auto hides = [&](const CityBuilding& b) {
+        const Vector2 p = b.ToLocal(car.pos.x, car.pos.z);
+        for (const auto& o : cars_) {
+            if (o.id == car.id || !o.alive || o.ghostTimer > 0.0f || b.DistanceTo(o.pos.x, o.pos.z) > kDM.aiWallClear) continue;
+            const Vector2 q = b.ToLocal(o.pos.x, o.pos.z);
+            float t0 = 0.0f, t1 = 1.0f;
+            for (int k = 0; k < 2; ++k) {
+                const float a = k ? p.y : p.x, d = (k ? q.y : q.x) - a, h = (k ? b.halfD : b.halfW) + 1.5f;
+                if (std::fabs(d) < 0.001f) { if (std::fabs(a) > h) t1 = -1.0f; continue; }
+                const float u = (-h - a) / d, v = (h - a) / d;
+                t0 = std::max(t0, std::min(u, v)); t1 = std::min(t1, std::max(u, v));
+            }
+            if (t0 <= t1) return true;
+        }
+        return false;
+    };
+    const bool wrecker = car.temper == DmTemper::Demolisher; // Would rather bring the city down on people than shoot at them
+    if ((car.aimbotHasTarget && !(wrecker && car.aiWall >= 0)) || car.aiToCarrier || arena.RelativeY(car.pos) < -2.0f) { car.aiWall = -1; return; }
     if (car.aiWall >= 0) {
-        if (car.aiWallTimer > 0.0f && ahead(all[static_cast<size_t>(car.aiWall)], 0.1f)) return;
+        if (car.aiWallTimer > 0.0f && ahead(all[static_cast<size_t>(car.aiWall)], 0.1f) && !hides(all[static_cast<size_t>(car.aiWall)])) return;
         car.aiWall = -1;
-        car.aiWallTimer = kDM.aiWallRest * RngRange(rngState_, 0.5f, 1.5f);
+        car.aiWallTimer = kDM.aiWallRest * RngRange(rngState_, 0.5f, 1.5f) * (wrecker ? 0.4f : 1.0f);
         return;
     }
     if (car.aiWallTimer > 0.0f) return;
     float best = 1e9f;
     for (const auto& b : all) {
-        if (!ahead(b, 0.80f)) continue;
-        const float d = b.DistanceTo(car.pos.x, car.pos.z) + 40.0f * std::max(0.0f, b.hp) / b.maxHp; // A wounded one first
+        if (!ahead(b, 0.80f) || hides(b)) continue;
+        float d = b.DistanceTo(car.pos.x, car.pos.z) + 40.0f * std::max(0.0f, b.hp) / b.maxHp; // A wounded one first
+        if (wrecker) for (const auto& o : cars_) if (o.id != car.id && o.alive && b.DistanceTo(o.pos.x, o.pos.z) < b.FallLength()) d -= 35.0f; // Somebody within reach of the fall
         if (d < best) { best = d; car.aiWall = b.id; }
     }
     car.aiWallTimer = car.aiWall >= 0 ? kDM.aiWallHold : 0.5f;

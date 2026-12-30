@@ -13,7 +13,7 @@ set "RL_OBJ_DIR=%BUILD_DIR%\raylib_obj"
 set "APP_OBJ_DIR=%BUILD_DIR%\obj"
 set "DIST_DIR=%ROOT%dist"
 set "TEMP_DIR=%ROOT%.temp"
-set "MODULES=persistence input city_arena city_ground city_buildings city_life abilities launchers facades car_look vehicle_build vehicles deathmatch deathmatch_tests music audio realism renderer net profile update hud main"
+set "MODULES=persistence input city_arena city_ground city_buildings city_life city_events abilities rare_weapons launchers facades car_look vehicle_build vehicles prop_models deathmatch deathmatch_tests music audio loading gfx bc7decomp realism renderer screen_blood benchmark net profile update prepare hud main"
 
 :: Verification des prerequis locaux
 if not exist "%W64_BIN%\g++.exe" (
@@ -133,6 +133,7 @@ if exist "%EOS_DLL%" (
     echo [OK] EOSSDK-Win64-Shipping.dll copie dans dist\
 )
 copy /Y "%ROOT%README.txt" "%DIST_DIR%\README.txt" >nul
+if exist "%ROOT%textures\pack.txt" xcopy "%ROOT%textures" "%DIST_DIR%\textures" /E /I /Y /D /Q >nul
 
 echo.
 echo ========================================================================

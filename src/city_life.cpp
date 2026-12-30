@@ -74,6 +74,7 @@ DmSky DeathmatchWorld::GetSky() const {
         s.rain = ease(std::min(r, kDM.rainDurationSec - r) / kDM.rainFadeSec);
         s.wet  = std::max(s.rain, r > 0.0f ? ease(r / kDM.rainFadeSec) * ease((kDM.rainDurationSec + kDM.rainDrySec - r) / kDM.rainDrySec) : 0.0f);
     }
+    if (const float k = 0.78f * GetStrikeDark(); k > 0.0f) { s.day *= 1.0f - k; s.dusk *= 1.0f - k; } // The sky goes dark under an orbital strike
     s.night = std::max(0.0f, 1.0f - s.day - s.dusk);
     if (blackoutTimer_ > 0.0f) {
         s.black = std::min(ease((kDM.blackoutDuration - blackoutTimer_) / kDM.blackoutFadeIn), ease(blackoutTimer_ / kDM.blackoutFadeOut));
@@ -137,7 +138,7 @@ void DeathmatchWorld::FrightenPeds(Vector3 from, float radius) {
     if (!IsAuthority()) return;
     for (auto& p : peds_) {
         if (p.state > PedState::Panic || Vector3DistanceSqr(p.pos, from) > radius * radius) continue;
-        if (p.state == PedState::Walk && Vector3Distance(GetPlayer().pos, p.pos) < 45.0f) audioEvents_.pedScream = true;
+        if (const float far = Vector3Distance(GetPlayer().pos, p.pos); p.state == PedState::Walk && far < 45.0f) audioEvents_.PedCry(false, static_cast<int>(&p - peds_.data()), p.pos, far);
         p.dir   = Dir2D(p.pos.x - from.x + RngRange(rngState_, -3.0f, 3.0f), p.pos.z - from.z + RngRange(rngState_, -3.0f, 3.0f), p.dir);
         p.state = PedState::Panic;
         p.timer = RngRange(rngState_, 3.0f, 5.5f);
@@ -183,7 +184,8 @@ void DeathmatchWorld::HitPeds(CityArena& arena) {
             if (std::fabs(lx) > 1.35f || lz > 2.9f || lz < -2.5f) continue;
 
             p.predict = IsAuthority() ? 0.0f : 1.0f;
-            if (Vector3Distance(GetPlayer().pos, p.pos) < 70.0f) audioEvents_.pedHit = true;
+            if (const float far = Vector3Distance(GetPlayer().pos, p.pos); far < 70.0f) audioEvents_.PedCry(true, static_cast<int>(&p - peds_.data()), p.pos, far);
+            if (c.id == localPlayerIdx_ && !attractMode_) { ++playerPedHits_; playerPedHitPower_ = std::clamp((speed - kDM.pedHitMinSpeed) / 34.0f, 0.0f, 1.0f); }
             for (int k = 0; k < (blood_ ? 14 : 5); ++k) {
                 AddParticle(blood_ ? ParticleKind::Casing : ParticleKind::Smoke, { p.pos.x, p.pos.y + 1.0f, p.pos.z },
                             { c.vel.x * 0.4f + RngRange(rngState_, -3.5f, 3.5f), RngRange(rngState_, 1.0f, 5.0f), c.vel.z * 0.4f + RngRange(rngState_, -3.5f, 3.5f) },
@@ -284,7 +286,7 @@ void DeathmatchWorld::UpdatePedestrians(CityArena& arena, float dt) {
                 if (!c.alive || sp < 7.0f || d > std::min(kDM.pedFearRadius, 4.0f + 0.75f * sp) || std::fabs(p.pos.y - c.pos.y) > 3.0f) continue;
                 const float ahead = (dx * c.vel.x + dz * c.vel.z) / sp, across = (dx * c.vel.z - dz * c.vel.x) / sp;
                 if (ahead < -2.0f || std::fabs(across) > 6.0f) continue;
-                if (p.state == PedState::Walk && d < 20.0f && Vector3Distance(GetPlayer().pos, p.pos) < 45.0f) audioEvents_.pedScream = true;
+                if (const float far = Vector3Distance(GetPlayer().pos, p.pos); p.state == PedState::Walk && d < 20.0f && far < 45.0f) audioEvents_.PedCry(false, static_cast<int>(i), p.pos, far);
                 if (i % 5u < 3u) { // Most of them lose their head: they run straight ahead of the car, or freeze
                     if (p.state == PedState::Walk) p.dir = (i % 5u == 0u) ? Vector3{ 0, 0, 0 } : Dir2D(c.vel.x + RngRange(rngState_, -0.25f, 0.25f) * sp, c.vel.z + RngRange(rngState_, -0.25f, 0.25f) * sp, p.dir);
                     p.state = PedState::Panic;
@@ -394,12 +396,28 @@ void DeathmatchWorld::UpdateNitro(DmCar& car, bool wanted, float dt) {
         car.hookArm = (wanted && AbilityReady(car)) ? kDM.hookArmSec : std::max(0.0f, car.hookArm - dt);
         if (car.hookArm > 0.0f && AbilityReady(car)) ShootHook(car, *city_);
     }
+    if (overdriveTimer_ > 0.0f) car.nitro = 1.0f;
     if (!wanted || car.empTimer > 0.0f || car.nitro <= 0.0f) car.nitroOn = false;
     else if (!car.nitroOn && car.nitro >= kDM.nitroMinStart) {
         car.nitroOn = true;
         if (car.isPlayer) audioEvents_.nitroStart = true;
     }
     car.nitro = std::clamp(car.nitro + (car.nitroOn ? -kDM.nitroDrainPerSec : kDM.nitroRegenPerSec * kDM.archetypes[static_cast<int>(car.archetype)].nitroGain) * dt, 0.0f, 1.0f);
+}
+
+// The longer the drift, the faster the gauge fills
+void DeathmatchWorld::UpdateDrift(DmCar& car, float dt) {
+    const bool sliding = car.driftAmount > kDM.driftMinAmount && std::hypot(car.vel.x, car.vel.z) > kDM.driftMinSpeed && !car.airborne &&
+                         car.wallTimer <= 0.0f && car.hitCooldown <= 0.0f && car.empTimer <= 0.0f && car.flipTimer <= 0.0f;
+    car.driftHold = sliding ? 0.35f : std::max(0.0f, car.driftHold - dt);
+    if (car.driftHold <= 0.0f || car.wallTimer > 0.0f) { car.driftTime = car.driftHold = 0.0f; return; }
+    if (!sliding) return;
+    const float was = car.driftTime;
+    car.driftTime += dt;
+    if (car.driftTime < kDM.driftDelay) return;
+    const float gain = std::min(kDM.driftNitroMax, kDM.driftNitroPerSec + 0.08f * (car.driftTime - kDM.driftDelay));
+    car.nitro = std::min(1.0f, car.nitro + gain * kDM.archetypes[static_cast<int>(car.archetype)].nitroGain * dt);
+    if (car.isPlayer && !attractMode_ && was < kDM.driftDelay) audioEvents_.nearMiss = true;
 }
 
 void DeathmatchWorld::UpdateNearMiss(DmCar& car, const CityArena& arena, float dt) {
@@ -480,37 +498,56 @@ void DeathmatchWorld::DamageBall(int craneId, float dmg, int carId, CityArena& a
     if (b.state != DmWreckingBall::State::Hanging) return;
     b.hp -= dmg;
     if (b.hp > 0.0f) return;
-    // It rolls along the avenue, away from the shooter
-    const CityCrane& cr = arena.GetCranes()[static_cast<size_t>(craneId)];
-    const Vector3 ahead = arena.ToWorld(cr.plan.x + (cr.alongU ? 4.0f : 0.0f), cr.plan.y + (cr.alongU ? 0.0f : 4.0f));
-    float way = 1.0f;
-    if (carId >= 0 && carId < static_cast<int>(cars_.size())) {
-        const Vector3 from = cars_[static_cast<size_t>(carId)].pos;
-        way = ((ahead.x - b.pos.x) * (b.pos.x - from.x) + (ahead.z - b.pos.z) * (b.pos.z - from.z) >= 0.0f) ? 1.0f : -1.0f;
-    }
-    DropCrane(craneId, carId, way, arena);
+    DropCrane(craneId, carId, PickBallHeading(craneId, arena), arena);
 }
 
-void DeathmatchWorld::DropCrane(int craneId, int carId, float way, CityArena& arena) {
+// Free road ahead of a ball, in metres: buildings, walls and steps stop it
+static float BallClearance(const CityArena& arena, Vector3 from, float heading, float maxDist) {
+    const float R = kDM.craneBallRadius, dx = std::sin(heading), dz = std::cos(heading);
+    float y = arena.TerrainY(from.x, from.z);
+    for (float d = 2.0f; d <= maxDist; d += 2.0f) {
+        const Vector3 p{ from.x + dx * d, y, from.z + dz * d };
+        const CityArenaSample s = arena.SampleGroundAndWalls(p, R + 0.8f, y);
+        if (s.hitWall || s.inWater || std::fabs(s.groundY - y) > 1.3f) return d - 2.0f;
+        y = s.groundY;
+    }
+    return maxDist;
+}
+
+// Any clear way out: avenue, crossroads, square. Never towards a building
+float DeathmatchWorld::PickBallHeading(int craneId, const CityArena& arena) {
+    const Vector3 from = arena.GetCranes()[static_cast<size_t>(craneId)].ball;
+    const float   turn = RngRange(rngState_, 0.0f, 2.0f * PI);
+    float best = turn, bestD = -1.0f, open[36];
+    int   n = 0;
+    for (int k = 0; k < 36; ++k) {
+        const float h = turn + 2.0f * PI * static_cast<float>(k) / 36.0f, d = BallClearance(arena, from, h, 60.0f);
+        if (d > bestD) { bestD = d; best = h; }
+        if (d >= 46.0f) open[n++] = h;
+    }
+    const float h = n > 0 ? open[RngNext(rngState_) % static_cast<uint32_t>(n)] : best;
+    return std::remainder(h, 2.0f * PI);
+}
+
+void DeathmatchWorld::DropCrane(int craneId, int carId, float heading, CityArena& arena) {
     if (craneId < 0 || craneId >= static_cast<int>(std::min(balls_.size(), arena.GetCranes().size()))) return;
     DmWreckingBall& b = balls_[static_cast<size_t>(craneId)];
     if (b.state != DmWreckingBall::State::Hanging) return;
     b.state   = DmWreckingBall::State::Falling;
     b.ownerId = carId;
-    b.way     = way;
+    b.heading = heading;
     b.vel     = { 0, 0, 0 };
     b.speed   = 26.0f;
     b.hitMask = 0u;
-    b.lastBuilding = -1;
     EmitSparks({ b.pos.x, b.pos.y + 2.4f, b.pos.z }, 16, Color{ 255, 214, 120, 255 });
     if (Vector3Distance(GetPlayer().pos, b.pos) < 140.0f) audioEvents_.ballDrop = true;
-    if (carId == localPlayerIdx_ && !attractMode_ && announcerTimer_ <= 0.0f) PushAnnouncer("BOULE LACHEE !", "ELLE ROULE DANS L'AVENUE", Color{ 255, 186, 42, 255 }, 1.6f);
+    if (carId == localPlayerIdx_ && !attractMode_ && announcerTimer_ <= 0.0f) PushAnnouncer("BOULE LACHEE !", "ATTENTION, ELLE ROULE", Color{ 255, 186, 42, 255 }, 1.6f);
     if (isMultiplayer_ && isHost_) {
         NetDmEventPacket ev{};
         ev.kind     = static_cast<uint8_t>(DmNetEventKind::CraneDrop);
         ev.actorId  = (carId >= 0) ? static_cast<uint8_t>(carId) : 255;
         ev.targetId = craneId;
-        ev.px       = way;
+        ev.px       = heading;
         outgoingEvents_.push_back(ev);
     }
 }
@@ -523,7 +560,7 @@ void DeathmatchWorld::UpdateCranes(CityArena& arena, float dt) {
         const CityCrane& cr = cranes[i];
         const CityBuilding& home = arena.GetBuildings()[static_cast<size_t>(cr.buildingIdx)];
         if (b.state == DmWreckingBall::State::Hanging) {
-            if (home.state != CityBuildingState::Intact && IsAuthority()) DropCrane(static_cast<int>(i), home.lastAttackerId, (home.seed & 1u) ? 1.0f : -1.0f, arena);
+            if (home.state != CityBuildingState::Intact && IsAuthority()) DropCrane(static_cast<int>(i), home.lastAttackerId, PickBallHeading(static_cast<int>(i), arena), arena);
             continue;
         }
         if (b.state == DmWreckingBall::State::Gone) {
@@ -550,22 +587,31 @@ void DeathmatchWorld::UpdateCranes(CityArena& arena, float dt) {
                 }
             }
         } else {
-            // Rolls along the avenue
+            // Rolls straight on, and bends its way before a building
             b.timer -= dt;
             b.speed = std::max(0.0f, b.speed - 3.2f * dt);
-            Vector2 q = arena.ToPlan(b.pos.x, b.pos.z);
-            (cr.alongU ? q.x : q.y) += b.way * b.speed * dt;
-            Vector3 next = arena.ToWorld(q.x, q.y, 0.0f);
-            const CityArenaSample s = arena.SampleGroundAndWalls(next, R, b.pos.y - R);
-            if (s.hitWall && b.speed > 3.0f) {
-                if (s.hitBuildingIdx >= 0 && s.hitBuildingIdx != b.lastBuilding) {
-                    b.lastBuilding = s.hitBuildingIdx;
-                    HitFacade(arena, s.hitBuildingIdx, b.pos, 2.8f, 8);
-            DamageBuilding(arena, s.hitBuildingIdx, kDM.craneBallBldgDmg, b.ownerId);
+            const float look = 5.0f + 0.5f * b.speed;
+            if (BallClearance(arena, b.pos, b.heading, look) < look) {
+                float turn = 0.0f, bestD = -1.0f;
+                for (int k = 1; k <= 17; ++k) for (float sd : { 1.0f, -1.0f }) {
+                    if (bestD >= look) break;
+                    const float d = BallClearance(arena, b.pos, b.heading + sd * 0.175f * static_cast<float>(k), look);
+                    if (d > bestD + 0.5f) { bestD = d; turn = sd * 0.175f * static_cast<float>(k); }
                 }
-                b.way = -b.way; b.speed *= 0.45f; // Bounces back
-                next  = Vector3{ b.pos.x, b.pos.y - R, b.pos.z };
-                audioEvents_.ballHit = Vector3Distance(GetPlayer().pos, b.pos) < 120.0f;
+                const float step = 3.2f * dt;
+                b.heading += std::clamp(turn, -step, step);
+                b.speed    = std::max(0.0f, b.speed - 6.0f * dt); // Scrubs some speed in the bend
+            }
+            Vector3 next{ b.pos.x + std::sin(b.heading) * b.speed * dt, b.pos.y - R, b.pos.z + std::cos(b.heading) * b.speed * dt };
+            const CityArenaSample s = arena.SampleGroundAndWalls(next, R, b.pos.y - R);
+            if (s.hitWall && b.speed > 1.0f) { // Glances off, the building stays unharmed
+                const Vector3 n = Dir2D(s.wallPush.x, s.wallPush.z, { -std::sin(b.heading), 0.0f, -std::cos(b.heading) });
+                Vector3 v{ std::sin(b.heading), 0.0f, std::cos(b.heading) };
+                const float into = v.x * n.x + v.z * n.z;
+                if (into < 0.0f) { v.x -= 2.0f * into * n.x; v.z -= 2.0f * into * n.z; b.heading = std::atan2(v.x, v.z); b.speed *= 1.0f + 0.55f * into; }
+                next = Vector3{ b.pos.x, b.pos.y - R, b.pos.z };
+                EmitSparks({ b.pos.x - n.x * R, b.pos.y, b.pos.z - n.z * R }, 8, Color{ 255, 214, 120, 255 });
+                audioEvents_.ballHit = audioEvents_.ballHit || Vector3Distance(GetPlayer().pos, b.pos) < 120.0f;
             }
             const Vector3 at{ next.x, std::max(s.groundY, arena.TerrainY(next.x, next.z) - 8.0f) + R, next.z };
             b.vel  = Vector3Scale(Vector3Subtract(at, b.pos), 1.0f / dt);
@@ -611,12 +657,19 @@ void DeathmatchWorld::DamageTraffic(DmTrafficUnit& u, float dmg, int byCarId, Ci
     u.hp -= dmg;
     if (u.hp > 0.0f) return;
     if (u.isTanker) ExplodeTanker(u, byCarId, arena);
+    else if (u.convoy == 2) ExplodeConvoy(byCarId, arena);
     else            DestroyTrafficUnit(u, byCarId);
 }
 
 // Comes from time to time, honks, then drives away if nobody stops it
 void DeathmatchWorld::UpdateTanker(DmTrafficUnit& u, CityArena& arena, float dt) {
     if (!IsAuthority()) { if (!u.alive) u.respawnTimer = std::max(0.0f, u.respawnTimer - dt); return; }
+    if (u.carrier) { // Comes with its event only, leaves like the convoy: never under the eyes of a player
+        if (!u.alive || (u.life -= dt) > 0.0f) return;
+        for (const auto& c : cars_) if (c.human && c.alive && Vector3Distance(c.pos, u.pos) < 90.0f) return;
+        u.alive = false;
+        return;
+    }
     if (!u.alive) {
         u.respawnTimer -= dt;
         if (u.respawnTimer > 0.0f || overtimeActive_) return;
@@ -648,6 +701,7 @@ void DeathmatchWorld::ExplodeTanker(DmTrafficUnit& u, int byCarId, CityArena& ar
     if (isMultiplayer_) {
         NetDmEventPacket ev{};
         ev.kind    = static_cast<uint8_t>(DmNetEventKind::TankerExploded);
+        ev.targetId = u.id;
         ev.actorId = (byCarId >= 0) ? static_cast<uint8_t>(byCarId) : 255;
         ev.px = at.x; ev.py = at.y; ev.pz = at.z;
         outgoingEvents_.push_back(ev);
@@ -657,12 +711,16 @@ void DeathmatchWorld::ExplodeTanker(DmTrafficUnit& u, int byCarId, CityArena& ar
         const int pts = static_cast<int>(std::lround(static_cast<float>(kDM.ptsTanker) * c.GetPointsMult()));
         c.score += pts;
         ++c.trafficKills;
-        if (c.isPlayer && !attractMode_) PushAnnouncer("CITERNE PULVERISEE !", "+" + std::to_string(pts) + " PTS", Color{ 255, 138, 32, 255 }, 1.8f);
+        if (c.isPlayer && !attractMode_ && !u.carrier) PushAnnouncer("CITERNE PULVERISEE !", "+" + std::to_string(pts) + " PTS", Color{ 255, 138, 32, 255 }, 1.8f);
     }
     const uint8_t before = envCode_;
     envCode_ = kWeaponTanker;
     ApplySplashDamage(at, kDM.tankerBlastRadius, kDM.tankerBlastDmg, kDM.tankerBlastBldgDmg, byCarId, DmWeaponKind::Rockets, arena, true);
     envCode_ = before;
+    if (!u.carrier) return;
+    StartCityEvent(DmCityEvent::TankerLoot, at); // After the blast: the weapon lies where the tanker was
+    TellCityEvent(DmCityEvent::TankerLoot, at, byCarId);
+    if (byCarId == localPlayerIdx_ && !attractMode_) PushAnnouncer("CITERNE EN OR PILLEE !", "+" + std::to_string(static_cast<int>(std::lround(static_cast<float>(kDM.ptsTanker) * cars_[static_cast<size_t>(byCarId)].GetPointsMult()))) + " PTS, RAMASSEZ LA FRAPPE ORBITALE", Color{ 255, 214, 52, 255 }, 2.4f);
 }
 
 // ============================================================================
@@ -676,10 +734,11 @@ void DeathmatchWorld::UpdateCollapse(CityArena& arena, int idx, float dt) {
         b.collapseTold = true;
         if (b.collapseDelay < 0.0f) b.collapseDelay = RngRange(rngState_, kDM.trembleMinSec, kDM.trembleMaxSec);
         b.collapseTimer = -b.collapseDelay;
-        if (std::hypot(b.fallDir.x, b.fallDir.y) < 0.5f) { // Towards the side that was hit
+        if (std::hypot(b.fallDir.x, b.fallDir.y) < 0.5f) { // Eaten away at its foot: towards the side that was hit
             const float a = static_cast<float>(b.seed % 628u) * 0.01f;
             Vector3 d{ std::cos(a), 0.0f, std::sin(a) };
-            if (b.lastAttackerId >= 0 && b.lastAttackerId < static_cast<int>(cars_.size())) {
+            if (std::hypot(b.fallHint.x, b.fallHint.y) > 0.5f) d = Dir2D(b.fallHint.x, b.fallHint.y, d); // Rockets and blasts push it over: it falls on whoever hides behind
+            else if (b.lastAttackerId >= 0 && b.lastAttackerId < static_cast<int>(cars_.size())) {
                 const Vector3 p = cars_[static_cast<size_t>(b.lastAttackerId)].pos;
                 d = Dir2D(p.x - b.center.x, p.z - b.center.z, d);
             }
@@ -706,6 +765,22 @@ void DeathmatchWorld::UpdateCollapse(CityArena& arena, int idx, float dt) {
         if (!near) return;
         const float k = 1.0f + b.collapseTimer / std::max(0.1f, b.collapseDelay);
         if ((tick_ % 12u) == 0u) AddShakeFrom(b.center, 0.10f + 0.16f * k);
+        if ((tick_ % 7u) == 0u && RngRange(rngState_, 0.0f, 1.0f) < 0.35f + 0.6f * k && static_cast<int>(debris_.size()) < (fxHigh_ ? kDM.debrisMaxHigh : kDM.debrisMaxLow) - 40) {
+            float len = 0.0f, half = 0.0f; // Pieces of cornice come down where the rest is about to land
+            b.FallRect(len, half);
+            const float h = RngRange(rngState_, 0.45f, 0.95f) * b.height, drop = std::sqrt(2.0f * h / 22.0f), to = RngRange(rngState_, 0.35f, 0.95f) * len, si = RngRange(rngState_, -0.8f, 0.8f) * half;
+            const float edge = len - b.FallLength();
+            const Vector3 from{ b.center.x + b.fallDir.x * edge - b.fallDir.y * si, b.center.y + h, b.center.z + b.fallDir.y * edge + b.fallDir.x * si };
+            DmDebrisBlock db{};
+            db.pos     = from;
+            db.vel     = { b.fallDir.x * std::max(0.0f, to - edge) / drop, 0.0f, b.fallDir.y * std::max(0.0f, to - edge) / drop };
+            db.groundY = arena.TerrainY(from.x + db.vel.x * drop, from.z + db.vel.z * drop);
+            db.angVel  = { RngRange(rngState_, -6.0f, 6.0f), RngRange(rngState_, -6.0f, 6.0f), RngRange(rngState_, -6.0f, 6.0f) };
+            db.size    = RngRange(rngState_, 0.35f, 1.1f);
+            db.color   = Color{ 120, 114, 108, 255 };
+            db.life    = drop + 2.5f;
+            debris_.push_back(db);
+        }
         if (particles_.size() < 900 && RngNext(rngState_) % 100u < 22u + static_cast<uint32_t>(40.0f * k)) {
             const bool onW = (RngNext(rngState_) & 1u) != 0u, low = (RngNext(rngState_) & 1u) != 0u;
             const float s = (RngNext(rngState_) & 1u) ? 1.0f : -1.0f, h = low ? 0.8f : RngRange(rngState_, 0.2f, 1.0f) * b.height;
@@ -738,7 +813,7 @@ void DeathmatchWorld::UpdateCollapse(CityArena& arena, int idx, float dt) {
         AddShakeFrom(b.center, 0.5f + 0.08f * static_cast<float>(k));
         if ((k & 1) == 0) audioEvents_.chainExplosion = true;
     }
-    if (near && particles_.size() < 950) {
+    if (near && particles_.size() < (fxHigh_ ? 1450u : 950u)) {
         // 2. Glass rain while the facades bend
         if (now > 0.25f && now < 2.0f) {
             for (int k = 0; k < 2; ++k) {
@@ -750,11 +825,11 @@ void DeathmatchWorld::UpdateCollapse(CityArena& arena, int idx, float dt) {
             }
         }
         // 3. Dust boiling at the base and along the fall
-        if ((tick_ & 1u) == 0u) {
+        for (int more = (tick_ & 1u) == 0u ? 1 : (fxHigh_ ? 2 : 0); more > 0; --more) {
             const float along = rnd(0.0f, 1.0f) * std::clamp((now - 1.0f) / 1.4f, 0.0f, 1.0f) * b.FallLength();
             Vector3 p = b.PointToWorld(rnd(-b.halfW, b.halfW), 1.2f, rnd(-b.halfD, b.halfD));
             p.x += b.fallDir.x * along; p.z += b.fallDir.y * along;
-            AddParticle(ParticleKind::Smoke, p, { rnd(-6.0f, 6.0f), rnd(2.0f, 8.0f), rnd(-6.0f, 6.0f) }, Color{ 138, 136, 134, 190 }, rnd(2.4f, 4.6f), rnd(1.6f, 2.6f), 1.8f);
+            AddParticle(ParticleKind::Smoke, p, { rnd(-6.0f, 6.0f), rnd(2.0f, 8.0f), rnd(-6.0f, 6.0f) }, Color{ 138, 136, 134, 190 }, rnd(2.4f, 4.6f), rnd(1.6f, 2.6f) * (fxHigh_ ? 1.6f : 1.0f), 1.8f);
         }
     }
     // 4. The top reaches the street: dust wave rushing between the buildings, blocks thrown around
@@ -770,14 +845,28 @@ void DeathmatchWorld::UpdateCollapse(CityArena& arena, int idx, float dt) {
             DmDebrisBlock db{};
             const float a = rnd(0.0f, 2.0f * PI), sp = rnd(5.0f, 17.0f);
             db.pos     = { c.x + std::cos(a) * b.halfW * 0.6f, c.y + rnd(1.0f, 6.0f), c.z + std::sin(a) * b.halfW * 0.6f };
-            db.groundY = b.center.y;
             db.vel     = { std::cos(a) * sp + b.fallDir.x * 6.0f, rnd(3.0f, 12.0f), std::sin(a) * sp + b.fallDir.y * 6.0f };
+            db.groundY = arena.TerrainY(db.pos.x + db.vel.x * 0.9f, db.pos.z + db.vel.z * 0.9f); // Where it comes down
             db.angVel  = { rnd(-5.0f, 5.0f), rnd(-5.0f, 5.0f), rnd(-5.0f, 5.0f) };
             db.size    = rnd(0.9f, 2.6f);
             db.color   = Color{ 104, 102, 104, 255 };
             db.life    = rnd(2.5f, 4.5f);
             debris_.push_back(db);
         }
+        if (fxHigh_) { // The cloud hangs over the ruins, a few fires burn under it, the ground stays grey
+            for (int k = 0; k < 90; ++k) {
+                const float to = rnd(-0.4f, 1.0f) * b.FallLength(), si = rnd(-1.0f, 1.0f) * b.halfW;
+                const Vector3 p{ b.center.x + b.fallDir.x * to - b.fallDir.y * si, b.center.y + rnd(0.8f, 7.0f), b.center.z + b.fallDir.y * to + b.fallDir.x * si };
+                const unsigned char g = static_cast<unsigned char>(rnd(112.0f, 152.0f));
+                AddParticle(ParticleKind::Smoke, p, { rnd(-1.6f, 1.6f), rnd(0.5f, 2.6f), rnd(-1.6f, 1.6f) }, Color{ g, static_cast<unsigned char>(g - 4), static_cast<unsigned char>(g - 10), 150 }, rnd(3.0f, 6.0f), rnd(4.0f, 9.5f), 1.5f);
+            }
+            for (int k = 0; k < 5; ++k) {
+                const float to = rnd(0.0f, 0.9f) * b.FallLength(), si = rnd(-0.8f, 0.8f) * b.halfW;
+                const Vector3 p{ b.center.x + b.fallDir.x * to - b.fallDir.y * si, b.center.y + 0.8f, b.center.z + b.fallDir.y * to + b.fallDir.x * si };
+                scorches_.push_back({ { p.x, arena.TerrainY(p.x, p.z) + 0.05f + 0.002f * static_cast<float>(k), p.z }, rnd(9.0f, 14.0f), rnd(45.0f, 70.0f), std::floor(rnd(0.0f, 29.0f)) });
+            }
+        }
+        ThrowRuins(c, { b.fallDir.x, 0.0f, b.fallDir.y }, b.halfW + 4.0f, fxHigh_ ? 34 : 10);
         AddShakeFrom(c, 1.0f);
         arena.KnockLightProps(c, b.halfW + 8.0f, { b.fallDir.x * 8.0f, 0.0f, b.fallDir.y * 8.0f });
     }

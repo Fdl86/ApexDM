@@ -53,6 +53,11 @@ Vector3 DeathmatchWorld::LauncherMouth(const DmCar& car, DmWeaponKind weapon, in
         }
         case DmWeaponKind::SuperOrbital:   l = { sd * (s.side.x + 0.14f + (((round >> 1) & 1) ? 0.13f : -0.13f)), s.side.y + 0.2f + (((round >> 1) & 2) ? 0.13f : -0.13f), s.side.z + 0.35f }; break;
         case DmWeaponKind::Mines:          l = { 0.0f, s.rearY + 0.15f, s.rearZ - 0.45f }; break;
+        case DmWeaponKind::OrbitalStrike:
+        case DmWeaponKind::HotPotato:
+        case DmWeaponKind::BlackHole:
+        case DmWeaponKind::Ghost:
+        case DmWeaponKind::Switch:
         case DmWeaponKind::Emp:            l = { 0.0f, s.rearY + 0.70f, s.rearZ }; break;
         default:                           l = { sd * s.flank.x * 0.74f, s.rearY + 0.06f, s.rearZ - 0.25f }; break; // Flares
     }

@@ -1,4 +1,7 @@
+#include "bc7decomp.h"
 #include "realism.h"
+#include "gfx.h"
+#include "loading.h"
 
 #include "raymath.h"
 #include "rlgl.h"
@@ -6,7 +9,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <chrono>
 #include <cstdint>
+#include <future>
 #include <string>
 #include <thread>
 #include <vector>
@@ -169,6 +176,58 @@ void main() { finalColor = vec4(pow(vec3(texture(uSrc, vUv).a), vec3(1.0, 0.96, 
 )";
 
 // Blur that respects the edges of the scene
+// Steady picture: every pixel is blended with where it was on the previous frames, so thin lines stop crawling
+const char* kSteadyFS = R"(
+#version 330
+in vec2 vUv;
+out vec4 finalColor;
+uniform sampler2D uSrc;    // Scene of this frame
+uniform sampler2D uHist;   // Result of the previous one
+uniform sampler2D uDepth;
+uniform vec4 uClip;        // near, far, blend, unused
+uniform vec3 uCam, uFwd, uRight, uUp;       // Axes already scaled by the field of view
+uniform vec3 uCam0, uFwd0, uRight0, uUp0;   // Same, previous frame (right and up divided by their squared length)
+uniform mat4 uCarInv, uCar0;
+vec3 toY(vec3 c) { c = c / (1.0 + 0.3 * max(c.r, max(c.g, c.b))); return vec3(dot(c, vec3(0.25, 0.5, 0.25)), dot(c, vec3(0.5, 0.0, -0.5)), dot(c, vec3(-0.25, 0.5, -0.25))); }
+vec3 toC(vec3 y) { vec3 c = max(vec3(y.x + y.y - y.z, y.x + y.z, y.x - y.y - y.z), vec3(0.0)); return c / max(1.0 - 0.3 * max(c.r, max(c.g, c.b)), 0.002); }
+void main() {
+    vec2 px = 1.0 / vec2(textureSize(uSrc, 0));
+    vec3 now = toY(textureLod(uSrc, vUv, 0.0).rgb), m1 = vec3(0.0), m2 = vec3(0.0);
+    float dz = 1.0;
+    for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+        vec2 q = vUv + vec2(x, y) * px;
+        vec3 c = toY(textureLod(uSrc, q, 0.0).rgb);
+        m1 += c; m2 += c * c;
+        dz = min(dz, textureLod(uDepth, q, 0.0).r); // The closest surface decides: outlines move with their object
+    }
+    m1 /= 9.0;
+    vec3 sg = sqrt(max(m2 / 9.0 - m1 * m1, vec3(0.0))) * 1.25 + 0.002;
+    float z = 2.0 * uClip.x * uClip.y / (uClip.y + uClip.x - (2.0 * dz - 1.0) * (uClip.y - uClip.x));
+    vec2  nd = vUv * 2.0 - 1.0;
+    vec3  wp = uCam + (uFwd + uRight * nd.x + uUp * nd.y) * z;
+    vec3  lp = (uCarInv * vec4(wp, 1.0)).xyz;
+    if (abs(lp.x) < 1.6 && lp.y > -0.10 && lp.y < 2.6 && abs(lp.z) < 3.1) wp = (uCar0 * vec4(lp, 1.0)).xyz;
+    vec3  d = wp - uCam0;
+    float z0 = dot(d, uFwd0);
+    vec2  uv0 = vec2(dot(d, uRight0), dot(d, uUp0)) / max(z0, 1e-3) * 0.5 + 0.5;
+    if (z0 < uClip.x || any(lessThan(uv0, vec2(0.0))) || any(greaterThan(uv0, vec2(1.0)))) { finalColor = vec4(toC(now), 1.0); return; }
+    // Sharp reading of the history (Catmull-Rom in five taps)
+    vec2 sz = 1.0 / px, sp = uv0 * sz, tc = floor(sp - 0.5) + 0.5, f = sp - tc;
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f), w12 = w1 + w2;
+    vec2 t0 = (tc - 1.0) * px, t3 = (tc + 2.0) * px, t12 = (tc + w2 / w12) * px;
+    vec4 h = vec4(textureLod(uHist, vec2(t12.x, t0.y), 0.0).rgb, 1.0) * w12.x * w0.y + vec4(textureLod(uHist, vec2(t0.x, t12.y), 0.0).rgb, 1.0) * w0.x * w12.y
+           + vec4(textureLod(uHist, t12, 0.0).rgb, 1.0) * w12.x * w12.y + vec4(textureLod(uHist, vec2(t3.x, t12.y), 0.0).rgb, 1.0) * w3.x * w12.y
+           + vec4(textureLod(uHist, vec2(t12.x, t3.y), 0.0).rgb, 1.0) * w12.x * w3.y;
+    vec3 old = toY(max(h.rgb / h.a, vec3(0.0)));
+    vec3 dv = (old - m1) / sg;
+    float k = max(abs(dv.x), max(abs(dv.y), abs(dv.z)));
+    if (k > 1.0) old = m1 + (old - m1) / k;
+    float mv = length((uv0 - vUv) * sz); // Fast motion: trust the current frame more, nothing trails
+    float a = clamp(uClip.z + smoothstep(18.0, 90.0, mv) * 0.35 + smoothstep(1.5, 6.0, k) * 0.15, 0.0, 1.0);
+    finalColor = vec4(toC(mix(old, now, a)), 1.0);
+}
+)";
+
 const char* kBlurFS = R"(
 #version 330
 in vec2 vUv;
@@ -355,33 +414,217 @@ void Realism::RestoreTarget() const {
     glViewport(savedView_[0], savedView_[1], savedView_[2], savedView_[3]);
 }
 
-void Realism::BuildMaterials() {
-    std::vector<uint8_t> px(static_cast<size_t>(kMatSize) * kMatSize * 4 * kMatLayers);
-    std::vector<std::thread> jobs;
-    for (int i = 0; i < kMatLayers; ++i) jobs.emplace_back(FillLayer, i, px.data() + static_cast<size_t>(i) * kMatSize * kMatSize * 4);
-    for (auto& j : jobs) j.join();
+namespace {
+struct MaterialPixels {
+    std::vector<uint8_t> px, height, col;
+    int  n = 0;
+    bool any = false;
+    std::vector<std::vector<uint8_t>> packed; // One file per surface, already compressed for the graphics card
+};
+constexpr size_t kTexHeader = 16;
 
-    glGenTextures(1, &materials_);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, materials_);
-    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, kMatSize, kMatSize, kMatLayers, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
-    glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    float maxAniso = 0.0f;
-    glGetFloatv(0x84FF, &maxAniso); // GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
-    if (glGetError() == GL_NO_ERROR && maxAniso > 1.0f) glTexParameterf(GL_TEXTURE_2D_ARRAY, 0x84FE, std::min(8.0f, maxAniso));
-    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+// Sizes in a .tex file, for each level: normal (BC5), height (BC4), colour (BC7)
+size_t LevelBytes(int size, int part) { const size_t b = static_cast<size_t>((size + 3) / 4); return b * b * (part == 1 ? 8 : 16); }
+
+// <layer>.tex: made by outils/totex.cpp. Empty when a file is missing or damaged
+std::vector<std::vector<uint8_t>> ReadPacked(const std::string& dir, int& size) {
+    std::vector<std::vector<uint8_t>> all(kMatLayers);
+    std::vector<std::thread> jobs;
+    for (int i = 0; i < kMatLayers; ++i) jobs.emplace_back([&, i]() {
+        FILE* f = std::fopen((dir + std::to_string(i) + ".tex").c_str(), "rb");
+        if (!f) return;
+        std::fseek(f, 0, SEEK_END);
+        const long len = std::ftell(f);
+        std::fseek(f, 0, SEEK_SET);
+        std::vector<uint8_t>& d = all[static_cast<size_t>(i)];
+        if (len > static_cast<long>(kTexHeader)) { d.resize(static_cast<size_t>(len)); if (std::fread(d.data(), 1, d.size(), f) != d.size()) d.clear(); }
+        std::fclose(f);
+        if (d.empty()) return;
+        uint32_t h[4]; std::memcpy(h, d.data(), sizeof(h));
+        size_t want = kTexHeader;
+        if (h[0] == 0x31544D41u && h[1] >= 4 && h[1] <= 8192) for (int s = static_cast<int>(h[1]); s > 0; s >>= 1) for (int p = 0; p < 3; ++p) want += LevelBytes(s, p);
+        if (want != d.size()) d.clear();
+    });
+    for (auto& j : jobs) j.join();
+    size = 0;
+    for (const auto& d : all) {
+        uint32_t s = 0;
+        if (!d.empty()) std::memcpy(&s, d.data() + 4, 4);
+        if (s == 0 || (size != 0 && static_cast<int>(s) != size)) return {};
+        size = static_cast<int>(s);
+    }
+    return all;
 }
 
-void Realism::Init(const char* skyVS, const char* skyFS) {
+void UnpackBC4(const uint8_t* b, uint8_t* out, size_t stride, size_t step) {
+    int v[8] = { b[0], b[1] };
+    if (b[0] > b[1]) for (int i = 1; i < 7; ++i) v[i + 1] = ((7 - i) * b[0] + i * b[1]) / 7;
+    else { for (int i = 1; i < 5; ++i) v[i + 1] = ((5 - i) * b[0] + i * b[1]) / 5; v[6] = 0; v[7] = 255; }
+    uint64_t bits = 0;
+    for (int i = 0; i < 6; ++i) bits |= static_cast<uint64_t>(b[2 + i]) << (8 * i);
+    for (size_t i = 0; i < 16; ++i) out[(i / 4) * stride + (i % 4) * step] = static_cast<uint8_t>(v[(bits >> (3 * i)) & 7u]);
+}
+
+// Old graphics cards that cannot read these formats: back to plain pixels
+void Unpack(MaterialPixels& m) {
+    const size_t n = static_cast<size_t>(m.n), layer = n * n * 4;
+    m.px.assign(layer * kMatLayers, 128); m.height.assign(n * n * kMatLayers, 0); m.col.assign(layer * kMatLayers, 0);
+    std::vector<std::thread> jobs;
+    for (size_t i = 0; i < static_cast<size_t>(kMatLayers); ++i) jobs.emplace_back([&, i]() {
+        const uint8_t* a = m.packed[i].data() + kTexHeader;
+        const uint8_t* h = a + LevelBytes(m.n, 0);
+        const uint8_t* c = h + LevelBytes(m.n, 1);
+        for (size_t y = 0; y < n; y += 4) for (size_t x = 0; x < n; x += 4, a += 16, h += 8, c += 16) {
+            uint8_t* o = &m.px[layer * i + (y * n + x) * 4];
+            UnpackBC4(a, o, n * 4, 4); UnpackBC4(a + 8, o + 1, n * 4, 4);
+            UnpackBC4(h, &m.height[n * n * i + y * n + x], n, 1);
+            bc7decomp::color_rgba px[16];
+            bc7decomp::unpack_bc7(c, px);
+            for (size_t r = 0; r < 4; ++r) std::memcpy(&m.col[layer * i + ((y + r) * n + x) * 4], &px[r * 4], 16);
+        }
+    });
+    for (auto& j : jobs) j.join();
+    m.packed.clear();
+}
+
+bool ReadsPacked() {
+    int major = 0, minor = 0, n = 0;
+    glGetIntegerv(GL_MAJOR_VERSION, &major); glGetIntegerv(GL_MINOR_VERSION, &minor); glGetIntegerv(GL_NUM_EXTENSIONS, &n);
+    if (major * 10 + minor >= 42) return true;
+    for (int i = 0; i < n; ++i) {
+        const char* e = reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS, static_cast<unsigned int>(i)));
+        if (e && std::strcmp(e, "GL_ARB_texture_compression_bptc") == 0) return true;
+    }
+    return false;
+}
+
+std::future<MaterialPixels> gMaterials;
+
+// Read and computed away from the main thread, which keeps drawing the loading screen
+MaterialPixels ReadMaterials(std::string dir) {
+    MaterialPixels packed;
+    packed.packed = ReadPacked(dir, packed.n);
+    if (!packed.packed.empty()) { packed.any = true; return packed; }
+    // Photographed surfaces (CC0, folder "textures" next to the game): <layer>_n.png = normal + height, <layer>_c.png = colour + roughness.
+    // A missing file keeps the computed material
+    bool photo[kMatLayers]{}, any = false;
+    for (int i = 0; i < kMatLayers; ++i) {
+        photo[i] = FileExists((dir + std::to_string(i) + "_n.png").c_str()) && FileExists((dir + std::to_string(i) + "_c.png").c_str());
+        any = any || photo[i];
+    }
+    const int    n = any ? 2048 : kMatSize, k = n / kMatSize;
+    const size_t layerBytes = static_cast<size_t>(n) * n * 4;
+    std::vector<uint8_t> px(layerBytes * kMatLayers), col(any ? layerBytes * kMatLayers : 4 * kMatLayers, 0);
+    std::vector<std::thread> jobs;
+    for (int i = 0; i < kMatLayers; ++i) jobs.emplace_back([&, i]() {
+        uint8_t* out = px.data() + layerBytes * static_cast<size_t>(i);
+        if (photo[i]) {
+            bool ok = true;
+            for (int m = 0; m < 2; ++m) {
+                Image im = LoadImage((dir + std::to_string(i) + (m ? "_c.png" : "_n.png")).c_str());
+                if (im.data && im.width == n && im.height == n && im.format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+                    std::copy_n(static_cast<uint8_t*>(im.data), layerBytes, m ? col.data() + layerBytes * static_cast<size_t>(i) : out);
+                else ok = false;
+                UnloadImage(im);
+            }
+            if (ok) return;
+            std::fill_n(col.data() + layerBytes * static_cast<size_t>(i), layerBytes, uint8_t{ 0 });
+        }
+        if (k == 1) { FillLayer(i, out); return; }
+        std::vector<uint8_t> small(static_cast<size_t>(kMatSize) * kMatSize * 4);
+        FillLayer(i, small.data());
+        for (int y = 0; y < n; ++y) for (int x = 0; x < n; ++x) for (int c = 0; c < 4; ++c)
+            out[(static_cast<size_t>(y) * n + x) * 4 + c] = small[(static_cast<size_t>(y / k) * kMatSize + x / k) * 4 + c];
+    });
+    for (auto& j : jobs) j.join();
+    MaterialPixels out;
+    out.height.resize(static_cast<size_t>(n) * n * kMatLayers);
+    for (size_t i = 0; i < out.height.size(); ++i) out.height[i] = px[i * 4 + 3];
+    out.px = std::move(px); out.col = std::move(col); out.n = n; out.any = any;
+    return out;
+}
+} // namespace
+
+void Realism::PrepareMaterials() {
+    if (!gMaterials.valid()) gMaterials = std::async(std::launch::async, ReadMaterials, std::string(GetApplicationDirectory()) + "textures/");
+}
+
+bool Realism::MaterialsPrepared() {
+    return gMaterials.valid() && gMaterials.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+}
+
+void Realism::BuildMaterials() {
+    PrepareMaterials();
+    MaterialPixels mat = gMaterials.get();
+    bool reads = true;
+    bg::OnGpu([&] { reads = ReadsPacked(); });
+    if (!mat.packed.empty() && !reads) Unpack(mat);
+    const int  n = mat.n;
+    const bool any = mat.any;
+
+    float maxAniso = 0.0f;
+    bool  aniso = false;
+    bg::OnGpu([&] { glGetFloatv(0x84FF, &maxAniso); aniso = glGetError() == GL_NO_ERROR && maxAniso > 1.0f; }); // GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
+    auto settle = [&]() {
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        if (aniso) glTexParameterf(GL_TEXTURE_2D_ARRAY, 0x84FE, std::min(8.0f, maxAniso));
+    };
+    unsigned int* ids[3] = { &materials_, &heights_, &photos_ };
+    size_t bytes = 0;
+    if (!mat.packed.empty()) {
+        const GLenum kind[3] = { GL_COMPRESSED_RG_RGTC2, GL_COMPRESSED_RED_RGTC1, 0x8E8C }; // The last one: BC7
+        for (int p = 0; p < 3; ++p) {
+            bg::OnGpu([&] { glGenTextures(1, ids[p]); });
+            int level = 0;
+            size_t at = kTexHeader;
+            for (int s = n; s > 0; s >>= 1, ++level) {
+                for (int q = 0; q < p; ++q) at += LevelBytes(s, q);
+                const size_t len = LevelBytes(s, p);
+                bg::OnGpu([&] {
+                    glBindTexture(GL_TEXTURE_2D_ARRAY, *ids[p]);
+                    glCompressedTexImage3D(GL_TEXTURE_2D_ARRAY, level, kind[p], s, s, kMatLayers, 0, static_cast<GLsizei>(len * kMatLayers), nullptr);
+                    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+                });
+                for (int i = 0; i < kMatLayers; ++i) bg::OnGpu([&] { // One picture at a time
+                    glBindTexture(GL_TEXTURE_2D_ARRAY, *ids[p]);
+                    glCompressedTexSubImage3D(GL_TEXTURE_2D_ARRAY, level, 0, 0, i, s, s, 1, kind[p], static_cast<GLsizei>(len), mat.packed[static_cast<size_t>(i)].data() + at);
+                    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+                });
+                for (int q = p; q < 3; ++q) at += LevelBytes(s, q);
+                bytes += len * kMatLayers;
+            }
+            bg::OnGpu([&] { glBindTexture(GL_TEXTURE_2D_ARRAY, *ids[p]); settle(); glBindTexture(GL_TEXTURE_2D_ARRAY, 0); });
+        }
+    } else {
+        const uint8_t* data[3] = { mat.px.data(), mat.height.data(), mat.col.data() };
+        for (int p = 0; p < 3; ++p) {
+            const int s = p == 2 && !any ? 1 : n;
+            bg::OnGpu([&] {
+            glGenTextures(1, ids[p]);
+            glBindTexture(GL_TEXTURE_2D_ARRAY, *ids[p]);
+            glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, p == 1 ? GL_R8 : GL_RGBA8, s, s, kMatLayers, 0, p == 1 ? GL_RED : GL_RGBA, GL_UNSIGNED_BYTE, data[p]);
+            glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
+            settle();
+            glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+            });
+            bytes += static_cast<size_t>(s) * static_cast<size_t>(s) * kMatLayers * (p == 1 ? 1 : 4) * 4 / 3;
+        }
+    }
+    TraceLog(LOG_INFO, "[LOAD] textures : %.0f Mo%s", static_cast<double>(bytes) / 1048576.0, mat.packed.empty() ? "" : ", compressees");
+    allPhotos_ = !mat.packed.empty();
+}
+
+void Realism::Init(const char* skyVS, const char* skyFS, bool photosNow) {
     (void)skyVS;
     const double t0 = GetTime();
+    bool ok = true;
+    bg::OnMain([&] {
     while (glGetError() != GL_NO_ERROR) {}
     SaveTarget();
     glGenVertexArrays(1, &emptyVao_);
-    bool ok = true;
 
     for (int i = 0; i < 2; ++i) {
         glGenTextures(1, &shadowTex_[i]);
@@ -409,8 +652,14 @@ void Realism::Init(const char* skyVS, const char* skyFS) {
 
     ok = ok && ColorTarget(envTex_, envFbo_, kEnvW, kEnvH, GL_LINEAR_MIPMAP_LINEAR, GL_REPEAT);
     glBindTexture(GL_TEXTURE_2D, 0);
-    BuildMaterials();
     RestoreTarget();
+    });
+    for (const char* f : { kGatherFS, kBlurFS, kAoFS, kSteadyFS }) gfx::StartShader(kFullVS, f);
+    if (photosNow) { BuildMaterials(); photosIn_ = true; }
+    else { // The shaders already know what will come
+        allPhotos_ = true;
+        for (int i = 0; i < kMatLayers; ++i) allPhotos_ = allPhotos_ && FileExists((std::string(GetApplicationDirectory()) + "textures/" + std::to_string(i) + ".tex").c_str());
+    }
 
     // The sky map uses the very same code as the visible sky, unrolled into a panorama
     std::string fs = skyFS;
@@ -428,10 +677,12 @@ void Realism::Init(const char* skyVS, const char* skyFS) {
             "    sky = mix(sky, wall, smoothstep(blockH + 0.006, blockH - 0.006, full.y) * 0.9);\n"
             "    sky = mix(sky, uGroundCol, smoothstep(0.01, -0.06, full.y));\n"
             "    finalColor = vec4(sky, 1.0);");
-    envShader_    = LoadShaderFromMemory(kFullVS, fs.c_str());
-    gatherShader_ = LoadShaderFromMemory(kFullVS, kGatherFS);
-    blurShader_   = LoadShaderFromMemory(kFullVS, kBlurFS);
-    aoShader_     = LoadShaderFromMemory(kFullVS, kAoFS);
+    envShader_    = gfx::LoadShader(kFullVS, fs.c_str());
+    gatherShader_ = gfx::LoadShader(kFullVS, kGatherFS);
+    blurShader_   = gfx::LoadShader(kFullVS, kBlurFS);
+    aoShader_     = gfx::LoadShader(kFullVS, kAoFS);
+    steadyShader_ = gfx::LoadShader(kFullVS, kSteadyFS);
+    bg::OnGpu([&] {
     const unsigned int def = rlGetShaderIdDefault();
     ok = ok && envShader_.id != def && gatherShader_.id != def && blurShader_.id != def && envShader_.id && gatherShader_.id && blurShader_.id && aoShader_.id && aoShader_.id != def;
     if (ok) {
@@ -442,26 +693,61 @@ void Realism::Init(const char* skyVS, const char* skyFS) {
         Sampler(blurShader_, "uSrc", kUnitAux);
         Sampler(aoShader_, "uSrc", kUnitAux);
     }
+    if (steadyShader_.id && steadyShader_.id != def) {
+        Sampler(steadyShader_, "uSrc", kUnitAux);
+        Sampler(steadyShader_, "uHist", kUnitPhoto);
+        Sampler(steadyShader_, "uDepth", kUnitDepth);
+    }
+    });
     ready_ = ok;
+    // Photographed leaves; without the file the shader draws its own
+    const std::string leafFile = std::string(GetApplicationDirectory()) + "textures/leaves.png";
+    if (ok && FileExists(leafFile.c_str())) {
+        Image im = LoadImage(leafFile.c_str());
+        bg::OnGpu([&] {
+        leaves_ = LoadTextureFromImage(im);
+        GenTextureMipmaps(&leaves_);
+        SetTextureFilter(leaves_, TEXTURE_FILTER_TRILINEAR);
+        SetTextureFilter(leaves_, TEXTURE_FILTER_ANISOTROPIC_4X);
+        SetTextureWrap(leaves_, TEXTURE_WRAP_CLAMP);
+        });
+        UnloadImage(im);
+    }
     if (ok) TraceLog(LOG_INFO, "[REALISM] Shadow maps %d, sky map %dx%d, %d relief textures ready in %.0f ms", kShadowSize, kEnvW, kEnvH, kMatLayers, (GetTime() - t0) * 1000.0);
     else    TraceLog(LOG_WARNING, "[REALISM] Advanced rendering unavailable on this graphics card");
 }
 
+void Realism::NeedPhotos() {
+    if (photosIn_ || !ready_ || photoThread_.joinable()) return;
+    if (!loadBehind) { BuildMaterials(); photosIn_ = true; return; }
+    PrepareMaterials();
+    photoThread_ = std::thread([this]() { bg::Enter(); BuildMaterials(); photosIn_ = true; TraceLog(LOG_INFO, "[LOAD] textures lues a la demande"); });
+}
+
 void Realism::Shutdown() {
+    if (photoThread_.joinable()) { while (!photosIn_) bg::Pump(0.05); photoThread_.join(); }
+    photosIn_ = false;
     auto tex = [](unsigned int& t) { if (t) { glDeleteTextures(1, &t); t = 0; } };
     auto fbo = [](unsigned int& f) { if (f) { glDeleteFramebuffers(1, &f); f = 0; } };
-    for (int i = 0; i < 2; ++i) { tex(shadowTex_[i]); fbo(shadowFbo_[i]); tex(auxTex_[i]); fbo(auxFbo_[i]); }
-    tex(materials_); tex(envTex_); fbo(envFbo_); tex(reflTex_); fbo(reflFbo_); tex(depthTex_); fbo(depthFbo_);
+    for (int i = 0; i < 2; ++i) { tex(shadowTex_[i]); fbo(shadowFbo_[i]); tex(auxTex_[i]); fbo(auxFbo_[i]); tex(histTex_[i]); fbo(histFbo_[i]); tex(kept_[i].tex); fbo(kept_[i].fbo); kept_[i] = KeptShadow{}; }
+    histW_ = histH_ = 0; histOk_ = false;
+    tex(materials_); tex(heights_); tex(photos_); tex(envTex_); fbo(envFbo_); tex(reflTex_); fbo(reflFbo_); tex(depthTex_); fbo(depthFbo_);
     if (cmpSampler_) { glDeleteSamplers(1, &cmpSampler_); cmpSampler_ = 0; }
     if (emptyVao_)   { glDeleteVertexArrays(1, &emptyVao_); emptyVao_ = 0; }
-    for (Shader* s : { &envShader_, &gatherShader_, &blurShader_, &aoShader_ }) if (s->id > 0) { UnloadShader(*s); *s = Shader{}; }
+    for (Shader* s : { &envShader_, &gatherShader_, &blurShader_, &aoShader_, &steadyShader_ }) if (s->id > 0) { UnloadShader(*s); *s = Shader{}; }
+    if (leaves_.id) { UnloadTexture(leaves_); leaves_ = Texture2D{}; }
     ready_ = auxReady_ = false;
     w_ = h_ = reflW_ = reflH_ = 0;
+    if (reflRb_) { glDeleteRenderbuffers(1, &reflRb_); reflRb_ = 0; }
 }
 
 void Realism::SetupLightingShader(Shader s) {
     Sampler(s, "uEnvMap", kUnitEnv);
     Sampler(s, "uMatTex", kUnitMaterials);
+    Sampler(s, "uMatH", kUnitHeights);
+    Sampler(s, "uPhoto", kUnitPhoto);
+    Sampler(s, "uGlow", kUnitGlow);
+    Sampler(s, "uLeaves", kUnitLeaves);
     Sampler(s, "uShNear", kUnitShadowNear);
     Sampler(s, "uShFar", kUnitShadowFar);
     Sampler(s, "uShRaw", kUnitShadowRaw);
@@ -472,6 +758,10 @@ void Realism::BindForLighting() const {
     if (!ready_) return;
     BindTex(kUnitEnv, GL_TEXTURE_2D, envTex_);
     BindTex(kUnitMaterials, GL_TEXTURE_2D_ARRAY, materials_);
+    BindTex(kUnitHeights, GL_TEXTURE_2D_ARRAY, heights_);
+    BindTex(kUnitPhoto, GL_TEXTURE_2D_ARRAY, photos_);
+    BindTex(kUnitGlow, GL_TEXTURE_2D, glow_);
+    BindTex(kUnitLeaves, GL_TEXTURE_2D, leaves_.id);
     BindTex(kUnitShadowNear, GL_TEXTURE_2D, shadowTex_[0]);
     BindTex(kUnitShadowFar, GL_TEXTURE_2D, shadowTex_[1]);
     BindTex(kUnitShadowRaw, GL_TEXTURE_2D, shadowTex_[0]);
@@ -485,39 +775,120 @@ void Realism::UnbindShadows() const {
 }
 
 bool Realism::InCascade(int c, Vector3 p, float radius) const {
-    const float r = (c == 0 ? kNearRadius : kFarRadius) + radius;
-    const Vector3 d = Vector3Subtract(p, shadowCenter_[c]);
+    const float texel = 2.0f * (c == 0 ? kNearRadius : kFarRadius) / static_cast<float>(kShadowSize);
+    const float r = (c == 0 ? kNearRadius : kFarRadius) + radius + (wide_ ? texel * kShadowMargin : 0.0f);
+    const Vector3 d = Vector3Subtract(p, wide_ ? kept_[c].center : shadowCenter_[c]);
     // Tall objects can throw their shadow from outside the disc
     return d.x * d.x + d.z * d.z < (r + (c == 0 ? 70.0f : 60.0f)) * (r + (c == 0 ? 70.0f : 60.0f));
+}
+
+// Centre of a map in the axes of the light, snapped to the grid: the edges do not crawl when driving
+Vector3 Realism::Aim(int c, const Camera3D& cam, Vector3 L, Matrix& view, Vector3& center) const {
+    const float r = (c == 0) ? kNearRadius : kFarRadius;
+    Vector3 fwd = Vector3Subtract(cam.target, cam.position);
+    fwd.y = 0.0f;
+    fwd = Vector3Normalize(fwd);
+    center = Vector3Add(cam.position, Vector3Scale(fwd, r * 0.72f));
+    view = MatrixLookAt(L, { 0, 0, 0 }, { 0, 1, 0 });
+    Vector3 v = Vector3Transform(center, view);
+    const float texel = 2.0f * r / static_cast<float>(kShadowSize);
+    v.x = std::floor(v.x / texel) * texel;
+    v.y = std::floor(v.y / texel) * texel;
+    v.z = std::floor(v.z);
+    return v;
+}
+
+void Realism::OpenShadow(const Camera3D& cam, const Matrix& view, const Matrix& proj, bool clear) {
+    BeginMode3D(cam);
+    rlSetMatrixProjection(proj);
+    rlSetMatrixModelview(view);
+    if (clear) glClear(GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(1.6f, 3.0f);
+    glEnable(GL_DEPTH_CLAMP);
+    rlDisableBackfaceCulling();
 }
 
 void Realism::BeginShadow(int c, const Camera3D& cam, Vector3 toLight) {
     SaveTarget();
     const float r = (c == 0) ? kNearRadius : kFarRadius;
-    Vector3 fwd = Vector3Subtract(cam.target, cam.position);
-    fwd.y = 0.0f;
-    fwd = Vector3Normalize(fwd);
-    const Vector3 L = Vector3Normalize(toLight), center = Vector3Add(cam.position, Vector3Scale(fwd, r * 0.72f));
-    shadowCenter_[c] = center;
-    const Matrix view = MatrixLookAt(L, { 0, 0, 0 }, { 0, 1, 0 });
-    Vector3 v = Vector3Transform(center, view);
-    const float texel = 2.0f * r / static_cast<float>(kShadowSize); // Snapped to the grid: the edges do not crawl when driving
-    v.x = std::floor(v.x / texel) * texel;
-    v.y = std::floor(v.y / texel) * texel;
-    v.z = std::floor(v.z);
+    Matrix view;
+    const Vector3 v = Aim(c, cam, Vector3Normalize(toLight), view, shadowCenter_[c]);
     const Matrix proj = MatrixOrtho(v.x - r, v.x + r, v.y - r, v.y + r, -v.z - kShadowDepth, -v.z + kShadowDepth);
     shadowVP_[c] = MatrixMultiply(view, proj);
-
     glBindFramebuffer(GL_FRAMEBUFFER, shadowFbo_[c]);
     glViewport(0, 0, kShadowSize, kShadowSize);
-    BeginMode3D(cam);
-    rlSetMatrixProjection(proj);
-    rlSetMatrixModelview(view);
-    glClear(GL_DEPTH_BUFFER_BIT);
-    glEnable(GL_POLYGON_OFFSET_FILL);
-    glPolygonOffset(1.6f, 3.0f);
-    glEnable(GL_DEPTH_CLAMP);
-    rlDisableBackfaceCulling();
+    OpenShadow(cam, view, proj, true);
+}
+
+Realism::Fixed Realism::AskFixed(int c, const Camera3D& cam, Vector3 toLight, const std::function<uint32_t()>& key) {
+    KeptShadow& k = kept_[c];
+    const float texel = 2.0f * (c == 0 ? kNearRadius : kFarRadius) / static_cast<float>(kShadowSize);
+    const Vector3 L = Vector3Normalize(toLight);
+    Matrix view;
+    Vector3 center;
+    const Vector3 v = Aim(c, cam, L, view, center);
+    const bool sameLight = k.light.x == L.x && k.light.y == L.y && k.light.z == L.z;
+    const float reach = texel * (kShadowMargin - 1);
+    if (k.age < 1000000) ++k.age;
+    wide_ = true;
+    if (k.ok && sameLight && std::fabs(v.x - k.spot.x) <= reach && std::fabs(v.y - k.spot.y) <= reach && key() == k.key) { wide_ = false; return Fixed::Ready; }
+    if (!k.tex) {
+        const int size = kShadowSize + 2 * kShadowMargin;
+        SaveTarget();
+        glGenTextures(1, &k.tex);
+        glBindTexture(GL_TEXTURE_2D, k.tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, size, size, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+        TexParams(GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glGenFramebuffers(1, &k.fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, k.fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, k.tex, 0);
+        glDrawBuffer(GL_NONE);
+        glReadBuffer(GL_NONE);
+        k.broken = glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE;
+        RestoreTarget();
+    }
+    // The light turns, or something changes at every picture: keeping it would cost more than it saves
+    const bool busy = (k.light.x != 0.0f || k.light.y != 0.0f) && (!sameLight || k.age < (k.ok ? 3 : 8));
+    k.light = L;
+    if (k.broken || busy) { if (k.ok || !sameLight) k.age = 0; k.ok = false; wide_ = false; return Fixed::Direct; }
+    k.center = center; k.spot = v;
+    k.key = key();
+    k.ok = true; k.age = 0;
+    wide_ = false;
+    return Fixed::ToDraw;
+}
+
+void Realism::BeginFixed(int c, const Camera3D& cam) {
+    SaveTarget();
+    KeptShadow& k = kept_[c];
+    const float base = (c == 0) ? kNearRadius : kFarRadius, r = base * static_cast<float>(kShadowSize + 2 * kShadowMargin) / static_cast<float>(kShadowSize);
+    const Matrix view = MatrixLookAt(k.light, { 0, 0, 0 }, { 0, 1, 0 });
+    const Matrix proj = MatrixOrtho(k.spot.x - r, k.spot.x + r, k.spot.y - r, k.spot.y + r, -k.spot.z - kShadowDepth, -k.spot.z + kShadowDepth);
+    wide_ = true;
+    glBindFramebuffer(GL_FRAMEBUFFER, k.fbo);
+    glViewport(0, 0, kShadowSize + 2 * kShadowMargin, kShadowSize + 2 * kShadowMargin);
+    OpenShadow(cam, view, proj, true);
+}
+
+void Realism::BeginShadowOver(int c, const Camera3D& cam, Vector3 toLight) {
+    SaveTarget();
+    const KeptShadow& k = kept_[c];
+    const float r = (c == 0) ? kNearRadius : kFarRadius, texel = 2.0f * r / static_cast<float>(kShadowSize);
+    Matrix view;
+    const Vector3 v = Aim(c, cam, Vector3Normalize(toLight), view, shadowCenter_[c]);
+    const int dx = static_cast<int>(std::lround((v.x - k.spot.x) / texel)), dy = static_cast<int>(std::lround((v.y - k.spot.y) / texel));
+    // Same grid and same depths as the kept map: a plain copy, moved by whole texels
+    const float cx = k.spot.x + static_cast<float>(dx) * texel, cy = k.spot.y + static_cast<float>(dy) * texel;
+    const Matrix proj = MatrixOrtho(cx - r, cx + r, cy - r, cy + r, -k.spot.z - kShadowDepth, -k.spot.z + kShadowDepth);
+    shadowVP_[c] = MatrixMultiply(view, proj);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, k.fbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, shadowFbo_[c]);
+    glBlitFramebuffer(kShadowMargin + dx, kShadowMargin + dy, kShadowMargin + dx + kShadowSize, kShadowMargin + dy + kShadowSize, 0, 0, kShadowSize, kShadowSize, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, shadowFbo_[c]);
+    glViewport(0, 0, kShadowSize, kShadowSize);
+    OpenShadow(cam, view, proj, false);
 }
 
 void Realism::EndShadow() {
@@ -527,6 +898,7 @@ void Realism::EndShadow() {
     rlEnableBackfaceCulling();
     EndMode3D();
     RestoreTarget();
+    wide_ = false;
 }
 
 void Realism::DrawFullscreen() const {
@@ -576,14 +948,13 @@ bool Realism::BeginReflection(int sceneW, int sceneH, int divisor) {
     const int w = std::max(64, sceneW / divisor), h = std::max(64, sceneH / divisor);
     if (w != reflW_ || h != reflH_) {
         if (reflTex_) glDeleteTextures(1, &reflTex_);
-        if (reflFbo_) glDeleteFramebuffers(1, &reflFbo_); // Its depth buffer goes with it
+        if (reflFbo_) glDeleteFramebuffers(1, &reflFbo_);
         ColorTarget(reflTex_, reflFbo_, w, h, GL_LINEAR_MIPMAP_LINEAR, GL_CLAMP_TO_EDGE);
-        unsigned int rb = 0;
-        glGenRenderbuffers(1, &rb);
-        glBindRenderbuffer(GL_RENDERBUFFER, rb);
+        // Kept as a member: deleting it while its target is bound would detach it, and the city would be drawn without depth
+        if (!reflRb_) glGenRenderbuffers(1, &reflRb_);
+        glBindRenderbuffer(GL_RENDERBUFFER, reflRb_);
         glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rb);
-        glDeleteRenderbuffers(1, &rb);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, reflRb_);
         glBindTexture(GL_TEXTURE_2D, 0);
         reflW_ = w; reflH_ = h;
     }
@@ -694,6 +1065,70 @@ void Realism::Gather(const Camera3D& cam, const GatherParams& p) {
     RestoreTarget();
 }
 
+// The camera moves by less than a pixel from one frame to the next: together they draw smooth edges
+void Realism::Jitter(float& x, float& y) {
+    auto halton = [](int i, int b) { float f = 1.0f, r = 0.0f; for (; i > 0; i /= b) { f /= static_cast<float>(b); r += f * static_cast<float>(i % b); } return r - 0.5f; };
+    step_ = step_ % 8 + 1;
+    x = 2.0f * halton(step_, 2) / static_cast<float>(std::max(1, w_));
+    y = 2.0f * halton(step_, 3) / static_cast<float>(std::max(1, h_));
+}
+
+void Realism::Steady(unsigned int sceneTex, unsigned int sceneFbo, const Camera3D& cam, const Matrix& car, float dt) {
+    if (!auxReady_ || !steadyShader_.id || steadyShader_.id == rlGetShaderIdDefault()) return;
+    rlDrawRenderBatchActive();
+    SaveTarget();
+    if (savedFbo_ != static_cast<int>(sceneFbo)) { // Multisampled target: resolved first
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<unsigned int>(savedFbo_));
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, sceneFbo);
+        glBlitFramebuffer(0, 0, w_, h_, 0, 0, w_, h_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
+    if (histW_ != w_ || histH_ != h_) {
+        for (int i = 0; i < 2; ++i) {
+            if (histTex_[i]) glDeleteTextures(1, &histTex_[i]);
+            if (histFbo_[i]) glDeleteFramebuffers(1, &histFbo_[i]);
+            ColorTarget(histTex_[i], histFbo_[i], w_, h_, GL_LINEAR, GL_CLAMP_TO_EDGE);
+        }
+        glBindTexture(GL_TEXTURE_2D, 0);
+        histW_ = w_; histH_ = h_; histOk_ = false;
+    }
+    View v;
+    const float tv = std::tan(cam.fovy * 0.5f * DEG2RAD), th = tv * static_cast<float>(w_) / static_cast<float>(h_);
+    v.pos = cam.position;
+    v.f = Vector3Normalize(Vector3Subtract(cam.target, cam.position));
+    const Vector3 rgt = Vector3Normalize(Vector3CrossProduct(v.f, cam.up)), up = Vector3CrossProduct(rgt, v.f);
+    v.car = car; v.tx = th; v.ty = tv; v.r = rgt; v.u = up;
+    if (Vector3Distance(v.pos, last_.pos) > 9.0f || Vector3DotProduct(v.f, last_.f) < 0.55f) histOk_ = false; // Cut: nothing to keep
+    if (!histOk_) last_ = v;
+    const Vector3 r1 = Vector3Scale(v.r, v.tx), u1 = Vector3Scale(v.u, v.ty), r0 = Vector3Scale(last_.r, 1.0f / last_.tx), u0 = Vector3Scale(last_.u, 1.0f / last_.ty);
+    const float clip[4] = { static_cast<float>(rlGetCullDistanceNear()), static_cast<float>(rlGetCullDistanceFar()), histOk_ ? std::clamp(1.0f - std::exp(-dt / 0.09f), 0.05f, 0.35f) : 1.0f, 0.0f };
+    Uniform(steadyShader_, "uClip", clip, SHADER_UNIFORM_VEC4);
+    Uniform(steadyShader_, "uCam", &v.pos, SHADER_UNIFORM_VEC3);       Uniform(steadyShader_, "uFwd", &v.f, SHADER_UNIFORM_VEC3);
+    Uniform(steadyShader_, "uRight", &r1, SHADER_UNIFORM_VEC3);        Uniform(steadyShader_, "uUp", &u1, SHADER_UNIFORM_VEC3);
+    Uniform(steadyShader_, "uCam0", &last_.pos, SHADER_UNIFORM_VEC3);  Uniform(steadyShader_, "uFwd0", &last_.f, SHADER_UNIFORM_VEC3);
+    Uniform(steadyShader_, "uRight0", &r0, SHADER_UNIFORM_VEC3);       Uniform(steadyShader_, "uUp0", &u0, SHADER_UNIFORM_VEC3);
+    SetShaderValueMatrix(steadyShader_, GetShaderLocation(steadyShader_, "uCarInv"), MatrixInvert(v.car));
+    SetShaderValueMatrix(steadyShader_, GetShaderLocation(steadyShader_, "uCar0"), last_.car);
+    BindTex(kUnitDepth, GL_TEXTURE_2D, depthTex_);
+    BindTex(kUnitAux, GL_TEXTURE_2D, sceneTex);
+    BindTex(kUnitPhoto, GL_TEXTURE_2D_ARRAY, 0);
+    BindTex(kUnitPhoto, GL_TEXTURE_2D, histTex_[hist_]);
+    rlDisableColorBlend(); rlDisableDepthTest(); rlDisableBackfaceCulling();
+    glViewport(0, 0, w_, h_);
+    hist_ = 1 - hist_;
+    glBindFramebuffer(GL_FRAMEBUFFER, histFbo_[hist_]);
+    rlEnableShader(steadyShader_.id);
+    DrawFullscreen();
+    rlDisableShader();
+    BindTex(kUnitPhoto, GL_TEXTURE_2D, 0);
+    BindTex(kUnitAux, GL_TEXTURE_2D, 0);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, histFbo_[hist_]);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<unsigned int>(savedFbo_));
+    glBlitFramebuffer(0, 0, w_, h_, 0, 0, w_, h_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    rlEnableColorBlend(); rlEnableBackfaceCulling(); rlEnableDepthTest();
+    RestoreTarget();
+    last_ = v; histOk_ = true;
+}
+
 void Realism::ApplyOcclusion() {
     if (!auxReady_) return;
     BindTex(kUnitAux, GL_TEXTURE_2D, auxTex_[0]);
@@ -710,5 +1145,30 @@ void Realism::BindAux() const {
     BindTex(kUnitAux, GL_TEXTURE_2D, auxTex_[0]);
     BindTex(kUnitDepth, GL_TEXTURE_2D, depthTex_);
 }
+
+bool SeenSurface::Begin() {
+    if (!q_[0]) glGenQueries(3, q_);
+    for (int k = 0; k < 3; ++k) {
+        const int i = (at_ + k) % 3;
+        if (!asked_[i]) continue;
+        unsigned int ready = 0, any = 0;
+        glGetQueryObjectuiv(q_[i], GL_QUERY_RESULT_AVAILABLE, &ready);
+        if (!ready) continue;
+        glGetQueryObjectuiv(q_[i], GL_QUERY_RESULT, &any);
+        asked_[i] = false;
+        idle_ = any ? 0 : std::min(idle_ + 1, 1000);
+    }
+    if (asked_[at_]) { idle_ = 0; return false; } // Too late: seen, to be safe
+    glBeginQuery(GL_ANY_SAMPLES_PASSED, q_[at_]);
+    return true;
+}
+
+void SeenSurface::End() {
+    glEndQuery(GL_ANY_SAMPLES_PASSED);
+    asked_[at_] = true;
+    at_ = (at_ + 1) % 3;
+}
+
+void SeenSurface::Shutdown() { if (q_[0]) glDeleteQueries(3, q_); *this = SeenSurface{}; }
 
 } // namespace game

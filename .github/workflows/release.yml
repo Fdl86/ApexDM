@@ -138,12 +138,21 @@ jobs:
           Compress-Archive $pack "$out/ApexDeathmatch.zip"
           $zip = Get-Item "$out/ApexDeathmatch.zip"
           $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          [IO.File]::WriteAllText("$out/version.txt", "version=$env:FULL_VERSION`nsha256=$sha`nsize=$($zip.Length)`n")
-          $text = git log -1 --pretty=%B
-          Set-Content "$out/notes.md" (@($text) + '', 'Pour jouer : telecharger `ApexDeathmatch.zip`, le decompresser, lancer `game.exe`. Les mises a jour suivantes se font au lancement du jeu.')
+          # Textures a part : le jeu refuse un paquet de plus de 100 Mo, et ne les telecharge qu'une fois
+          Compress-Archive textures "$out/Textures.zip"
+          $tex = Get-Item "$out/Textures.zip"
+          if ($tex.Length -gt 160MB) { Write-Output '::error::Textures.zip depasse 160 Mo, le jeu le refuserait'; exit 1 }
+          $texSha = (Get-FileHash $tex -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$out/version.txt", "version=$env:FULL_VERSION`nsha256=$sha`nsize=$($zip.Length)`ntextures_sha256=$texSha`ntextures_size=$($tex.Length)`n")
+          # Changelog : la partie de CHANGELOG.md qui porte le numero de cette version
+          $log = [IO.File]::ReadAllText("$PWD/CHANGELOG.md") -replace "`r", ''
+          $part = [regex]::Match($log, "(?ms)^## $([regex]::Escape($env:APEX_VERSION))\b[^\n]*\n(.*?)(?=^## |\z)")
+          if (-not $part.Success) { Write-Output "::error::CHANGELOG.md n'a pas de partie '## $env:APEX_VERSION'"; exit 1 }
+          $play = 'Pour jouer : telecharger `ApexDeathmatch.zip`, le decompresser, lancer `game.exe`. Les textures et les mises a jour suivantes se telechargent au lancement du jeu.'
+          [IO.File]::WriteAllText("$out/notes.md", "## Nouveautes`n`n$($part.Groups[1].Value.Trim())`n`n$play`n")
           $tag = "v$env:FULL_VERSION"
           # Brouillon d'abord : la release ne devient visible du jeu qu'une fois complete
-          gh release create $tag "$out/ApexDeathmatch.zip" "$out/version.txt" --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Apex Deathmatch $env:FULL_VERSION" --notes-file "$out/notes.md" --draft
+          gh release create $tag "$out/ApexDeathmatch.zip" "$out/Textures.zip" "$out/version.txt" --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Apex Deathmatch $env:FULL_VERSION" --notes-file "$out/notes.md" --draft
           if ($LASTEXITCODE) { exit 1 }
           gh release edit $tag --repo $env:GITHUB_REPOSITORY --draft=false --latest
           exit $LASTEXITCODE

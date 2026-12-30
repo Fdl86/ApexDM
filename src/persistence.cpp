@@ -9,6 +9,10 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <condition_variable>
+#include <map>
+#include <mutex>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -71,7 +75,55 @@ static bool WriteTextFileAtomic(const fs::path& target, const std::string& conte
     return true;
 }
 
+namespace {
+// Files are written by their own thread: an antivirus or a slow disk must not hold a menu. Only the last version of each file counts
+class Writer {
+public:
+    ~Writer() {
+        { std::lock_guard<std::mutex> l(lock_); stop_ = true; }
+        wake_.notify_all();
+        if (thread_.joinable()) thread_.join();
+    }
+    void Put(const fs::path& path, std::string content) {
+        std::lock_guard<std::mutex> l(lock_);
+        waiting_[path] = std::move(content);
+        if (!thread_.joinable()) thread_ = std::thread([this] { Run(); });
+        wake_.notify_all();
+    }
+    void Flush() {
+        std::unique_lock<std::mutex> l(lock_);
+        done_.wait(l, [&] { return waiting_.empty() && !busy_; });
+    }
+
+private:
+    void Run() {
+        std::unique_lock<std::mutex> l(lock_);
+        while (true) {
+            wake_.wait(l, [&] { return stop_ || !waiting_.empty(); });
+            if (waiting_.empty()) return;
+            auto job = waiting_.extract(waiting_.begin());
+            busy_ = true;
+            l.unlock();
+            std::error_code ec;
+            fs::create_directories(job.key().parent_path(), ec);
+            WriteTextFileAtomic(job.key(), job.mapped());
+            l.lock();
+            busy_ = false;
+            done_.notify_all();
+        }
+    }
+    std::mutex                      lock_;
+    std::condition_variable         wake_, done_;
+    std::map<fs::path, std::string> waiting_;
+    std::thread                     thread_;
+    bool                            stop_ = false, busy_ = false;
+} gWriter;
+} // namespace
+
+void Persistence::Flush() { gWriter.Flush(); }
+
 void Persistence::LoadSettings(Settings& s) const {
+    gWriter.Flush();
     fs::path path = fs::path(savesDir_) / "config.ini";
     std::ifstream in(path);
     if (!in.is_open()) return;
@@ -133,9 +185,12 @@ void Persistence::LoadSettings(Settings& s) const {
         else if (key == "shadows")      s.shadows      = std::clamp(iv, 0, 2);
         else if (key == "cityDetail")   s.cityDetail   = std::clamp(iv, 0, 3);
         else if (key == "renderScale")  s.renderScale  = std::clamp(iv, kGfx.scaleMin, 100);
-        else if (key == "autoScale")    s.autoScale    = (iv != 0);
+        else if (key == "lightMode")    s.lightMode    = (iv != 0);
+        else if (key == "steadyImage")  s.steadyImage  = (iv != 0);
+        else if (key == "autoScale")    { if (iv != 0) s.fpsTarget = -1; } // Up to 3.8.1
+        else if (key == "fpsTarget")    s.fpsTarget    = std::find(std::begin(kFpsTargets), std::end(kFpsTargets), iv) != std::end(kFpsTargets) ? iv : 0;
         else if (key == "playerSpikes") s.playerSpikes = (iv != 0);
-        else if (key == "showBlood")    s.showBlood    = (iv != 0);
+        else if (key == "blood")        s.showBlood    = (iv != 0); // "showBlood", off by default up to 3.8.1, is no longer read
         else if (key == "autoUpdate")   s.autoUpdate   = (iv != 0);
         else if (key == "playerLook")      s.playerLook       = std::clamp(iv, 0, 65535);
         else if (key == "showDriverNames") s.showDriverNames = (iv != 0);
@@ -182,6 +237,17 @@ void Persistence::LoadSettings(Settings& s) const {
         if (f.key[0] == 0 && f.key[1] == 0 && !used(def.key[0])) f.key[0] = def.key[0];
         if (f.pad == 0 && !used(def.pad)) f.pad = def.pad;
     }
+    // The table of scores got its key after 3.8.1: same rule
+    if (hasBinds && controlsRev < 4) {
+        ControlBinding& t = s.binds[static_cast<int>(GameAction::Scores)];
+        const ControlBinding& def = kActions[static_cast<int>(GameAction::Scores)].def;
+        auto used = [&](int code) {
+            for (const ControlBinding& b : s.binds) if (b.key[0] == code || b.key[1] == code || b.pad == code) return true;
+            return false;
+        };
+        if (!used(def.key[0])) t.key[0] = def.key[0];
+        if (!used(def.pad))    t.pad    = def.pad;
+    }
     EnforceStyleRules(s);
 }
 
@@ -190,8 +256,14 @@ bool Persistence::HasSettings() const {
     return fs::exists(fs::path(savesDir_) / "config.ini", ec);
 }
 
+bool Persistence::SettingsAreOld() const {
+    std::ifstream in(fs::path(savesDir_) / "config.ini");
+    if (!in) return false;
+    for (std::string line; std::getline(in, line);) if (line.rfind("fpsTarget=", 0) == 0) return false;
+    return true;
+}
+
 void Persistence::SaveSettings(const Settings& s) const {
-    EnsureDir();
     Settings clean = s;
     EnforceStyleRules(clean);
     fs::path path = fs::path(savesDir_) / "config.ini";
@@ -217,7 +289,7 @@ void Persistence::SaveSettings(const Settings& s) const {
     out << "kbSteerSensitivity="  << clean.kbSteerSensitivity << "\n";
     out << "gpSteerSensitivity="  << clean.gpSteerSensitivity << "\n";
     out << "gpStickDeadzone="     << clean.gpStickDeadzone << "\n";
-    out << "controlsRev=3\n";
+    out << "controlsRev=4\n";
     for (int a = 0; a < kActionCount; ++a) {
         const ControlBinding& b = clean.binds[a];
         out << "bind_" << kActions[a].id << "=" << b.key[0] << "," << b.key[1] << "," << b.pad << "\n";
@@ -226,9 +298,11 @@ void Persistence::SaveSettings(const Settings& s) const {
     out << "shadows="      << clean.shadows << "\n";
     out << "cityDetail="   << clean.cityDetail << "\n";
     out << "renderScale="  << clean.renderScale << "\n";
-    out << "autoScale="    << (clean.autoScale ? 1 : 0) << "\n";
+    out << "lightMode="    << (clean.lightMode ? 1 : 0) << "\n";
+    out << "steadyImage="  << (clean.steadyImage ? 1 : 0) << "\n";
+    out << "fpsTarget="    << clean.fpsTarget << "\n";
     out << "playerSpikes=" << (clean.playerSpikes ? 1 : 0) << "\n";
-    out << "showBlood="    << (clean.showBlood ? 1 : 0) << "\n";
+    out << "blood="        << (clean.showBlood ? 1 : 0) << "\n";
     out << "autoUpdate="   << (clean.autoUpdate ? 1 : 0) << "\n";
     out << "playerLook="          << clean.playerLook << "\n";
     out << "showDriverNames=" << (clean.showDriverNames ? 1 : 0) << "\n";
@@ -247,22 +321,22 @@ void Persistence::SaveSettings(const Settings& s) const {
     out << "dmAmbiance="         << static_cast<int>(clean.dmAmbiance) << "\n";
     out << "dmVehicleArchetype=" << static_cast<int>(clean.dmVehicleArchetype) << "\n";
     out << "dmFunctionalDamage=" << (clean.dmFunctionalDamage ? 1 : 0) << "\n";
-    WriteTextFileAtomic(path, out.str());
+    gWriter.Put(path, out.str());
 }
 
 // The profile has its own file: profile.ini (statistics of the original racing game) is only read, never rewritten
 void Persistence::SaveProfile(const PlayerProfile& p) const {
-    EnsureDir();
     std::ostringstream out;
     out << "# APEX DEATHMATCH - Profil local\n";
     out << "xp="      << p.xp << "\n";
     out << "matches=" << p.matches << "\n";
     out << "wins="    << p.wins << "\n";
     out << "kills="   << p.kills << "\n";
-    WriteTextFileAtomic(fs::path(savesDir_) / "pilot.ini", out.str());
+    gWriter.Put(fs::path(savesDir_) / "pilot.ini", out.str());
 }
 
 void Persistence::LoadProfile(PlayerProfile& p) const {
+    gWriter.Flush();
     p = PlayerProfile{};
     std::ifstream in(fs::path(savesDir_) / "pilot.ini");
     const bool legacy = !in.is_open();

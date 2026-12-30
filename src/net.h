@@ -61,20 +61,24 @@ enum class DmNetEventKind : uint8_t {
     BuildingCollapsed = 3,
     PropExploded      = 4,
     PickupTaken       = 5,
-    CityEventStart    = 6, // paramA: 0=Blackout, 1=OrbitalDrop; pos = drop pos
+    CityEventStart    = 6, // targetId = DmCityEvent, actorId = who destroyed the carrier; pos = place
     OvertimeStart     = 7,
     MatchEnd          = 8, // actorId = overtime winner (255 = decided on score)
     Respawn           = 9, // actorId, pos, targetId = yaw * 1000
     MineExploded      = 10,
     CraneDrop         = 11, // targetId = crane, actorId = shooter, px = direction (+1 / -1)
-    TankerExploded    = 12, // actorId = who destroyed it, pos
+    TankerExploded    = 12, // actorId = who destroyed it, targetId = traffic unit, pos
     CarFlipped        = 13, // actorId = Interceptor, victimId
-    CarHooked         = 14  // actorId = Muscle, victimId
+    CarHooked         = 14, // actorId = Muscle, victimId
+    CarsSwapped       = 15, // Switch: actorId = who used it, victimId = the other; flags 0 = new place of the first, 1 = of the second; pos, targetId = yaw * 1000, points = speed * 100
+    StrikeZone        = 16, // Orbital strike, one event for each circle: actorId = who fired it, targetId = number (0 raises the alarm), points = ms before the impact, pos
+    PotatoMoved       = 17, // actorId = who threw it, victimId = car carrying it, assistId = who had it (255 = just thrown), targetId = ms left (0 = it blows up)
+    VortexOpened      = 18  // actorId, pos
 };
 
 struct NetDmFirePacket {
     uint8_t shooterId    = 0;
-    uint8_t weaponKind   = 0; // 0=Gatling, 1..6=DmWeaponKind, 7=Flares, 8=Harpoon, 9=Bulldozer (building = targetLo + 256 * flags)
+    uint8_t weaponKind   = 0; // 0=Gatling, 1..6=DmWeaponKind, 7=Flares, 8=Harpoon, 9=Bulldozer (building = targetLo + 256 * flags), 10=Switch, 11=Orbital strike, 12=Hot potato, 13=Black hole (p = where it opens), 14=Ghost; flags of the flares: 1 = missile sent back
     uint8_t lockedTarget = 255; // 255 = none
     uint8_t flags        = 0;
     float   px = 0.0f, py = 0.0f, pz = 0.0f;
@@ -89,7 +93,7 @@ struct NetDmEventPacket {
     uint8_t weaponId = 0; // DmWeaponKind or 254=EnvCollapse, 253=ChainProp, 252=Ram
     uint8_t flags    = 0; // bit0:isBounty bit1:isMultiOrRevenge bit2:isSuicide
     int16_t points   = 0;
-    int32_t targetId = -1; // buildingIdx / propIdx / padIdx / cityEventKind
+    int32_t targetId = -1; // buildingIdx / propIdx / padIdx / cityEventKind; car exploded: multi-kill + 256 * weapon left + 65536 * its rounds
     float   px = 0.0f, py = 0.0f, pz = 0.0f;
 };
 
@@ -110,12 +114,14 @@ struct NetDmScoreEntry {
 };
 
 // Civilian cars & drones, simulated by the host only
+inline constexpr int kDmTrafficMax = 17;
+
 struct NetDmTrafficPacket {
     uint8_t  count     = 0;
-    uint8_t  pad       = 0;
-    uint16_t aliveMask = 0;
-    float    x[13]     = {}; // The last one is the mad tanker
-    float    z[13]     = {};
+    uint8_t  pad[3]    = {};
+    uint32_t aliveMask = 0;
+    float    x[kDmTrafficMax] = {}; // The three vehicles of the convoy, the golden tanker, then the mad tanker close the list
+    float    z[kDmTrafficMax] = {};
 };
 
 // A slice of the pedestrians, simulated by the host only
@@ -134,6 +140,7 @@ struct NetDmPedPacket {
 struct NetDmScoreSyncPacket {
     float           timeRemaining  = 300.0f;
     float           overtimeRadius = 550.0f;
+    float           countdown      = 0.0f; // First start: seconds left before GO, full while the host waits
     float           skyClock       = 0.0f; // Dynamic day and weather: the clock of the host
     uint8_t         mostWantedId   = 255;
     uint8_t         overtimeActive = 0;

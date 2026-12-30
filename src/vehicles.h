@@ -100,7 +100,8 @@ struct WeaponModelSet {
     Model turretBase{}, turretBarrel{};
     Model rocket{}, missile{}, microRocket{}, mine{};
     Model rocketPod[3]{}, missileRail[3]{}, orbitalPod[3]{}; // One per archetype: slim, standard, armoured
-    Model empCoil{}, nitroRig{}, ramBlade{}, mineRack{}, mineHatch{}, flareBox{};
+    Model hotPotato{}, vortexCore{}, ghostCore{}, strikeDish{};
+    Model switchCore{}, empCoil{}, nitroRig{}, ramBlade{}, mineRack{}, mineHatch{}, flareBox{};
     Model weaponCrate{}, repairKit{};
 };
 
@@ -134,6 +135,7 @@ public:
     void DrawCarInk(const CarDrawState& st, Shader inkShader) const; // Inverted hull outline
     void DrawDetachedPart(DmArchetype arch, int look, DetachedPartKind kind, const Matrix& world,
                           VehicleLayerHook hook = nullptr, void* hookUserData = nullptr) const;
+    void DrawConvoyTruck(const Matrix& world) const;
     void DrawCivilian(bool isVan, const Matrix& world, Color bodyColor) const;
     void DrawDrone(const Matrix& world, float animTime) const;
 
@@ -142,7 +144,7 @@ private:
     mutable std::unordered_map<uint32_t, std::unique_ptr<CachedCar>> cars_;
     mutable uint32_t useClock_ = 0;
     WeaponModelSet   weapons_{};
-    Model            civilSedan_{}, civilVan_{}, droneBody_{}, droneGlow_{};
+    Model            civilSedan_{}, civilVan_{}, droneBody_{}, droneGlow_{}, convoyTruck_{};
     Shader           shader_{};
     bool             hasShader_ = false;
 

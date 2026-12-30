@@ -663,7 +663,6 @@ MenuAction HudAndMenus::UpdateLobbyMenu(const ControlInput& input, Settings& s,
                 break;
             case LobRowCity:
                 s.dmCity     = static_cast<DmCity>((static_cast<int>(s.dmCity) + delta + kDmCityCount) % kDmCityCount);
-                s.dmAmbiance = DmCityAmbiance(s.dmCity);
                 break;
             case LobRowSeed:
                 s.dmCitySeed = (delta > 0) ? (s.dmCitySeed >= 99999u ? 1u : s.dmCitySeed + 1u)

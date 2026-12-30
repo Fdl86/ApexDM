@@ -52,4 +52,32 @@ struct DetachedCarPart {
     int              look        = 0;
 };
 
+// Anything thrown by a blast: piece of car (kind < kCarBitModels), wheel, roof weapon, piece of building
+enum : uint8_t { kBitFrontWheel = 32, kBitRearWheel, kBitTurret, kBitRuin = 64 };
+struct SceneBit {
+    Vector3     pos{ 0, 0, 0 };
+    Vector3     vel{ 0, 0, 0 };
+    Vector3     rot{ 0, 0, 0 };    // Pitch, yaw, roll
+    Vector3     angVel{ 0, 0, 0 };
+    float       life    = 10.0f;
+    float       hot     = 0.0f;    // Seconds left burning
+    float       groundY = 0.0f;
+    float       rest    = 0.1f;    // Height of the centre once on the ground
+    float       size    = 1.0f;
+    uint8_t     kind    = 0;
+    DmArchetype archetype = DmArchetype::ArmoredMuscle;
+    int         look    = 0;
+    Color       color{ 255, 255, 255, 255 };
+};
+
+// Burnt shell left where a car exploded
+struct CarWreck {
+    Vector3     pos{ 0, 0, 0 };
+    Vector3     vel{ 0, 0, 0 };
+    float       yaw = 0.0f, spin = 0.0f, tilt = 0.0f;
+    float       life = 18.0f;
+    DmArchetype archetype = DmArchetype::ArmoredMuscle;
+    int         look = 0;
+};
+
 } // namespace game
