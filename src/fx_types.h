@@ -46,14 +46,13 @@ struct DetachedCarPart {
     float            life    = 0.0f;
     float            maxLife = 5.5f;
     float            groundY = 0.0f;
-    int              bounces = 0;
     DmArchetype      archetype   = DmArchetype::ArmoredMuscle;
     DetachedPartKind kind        = DetachedPartKind::Front;
-    int              look        = 0;
+    LookCode         look        = 0;
 };
 
 // Anything thrown by a blast: piece of car (kind < kCarBitModels), wheel, roof weapon, piece of building
-enum : uint8_t { kBitFrontWheel = 32, kBitRearWheel, kBitTurret, kBitRuin = 64 };
+enum : uint8_t { kBitFrontWheel = 32, kBitRearWheel, kBitTurret, kBitDuck, kBitPopcorn, kBitRuin = 64 };
 struct SceneBit {
     Vector3     pos{ 0, 0, 0 };
     Vector3     vel{ 0, 0, 0 };
@@ -66,7 +65,7 @@ struct SceneBit {
     float       size    = 1.0f;
     uint8_t     kind    = 0;
     DmArchetype archetype = DmArchetype::ArmoredMuscle;
-    int         look    = 0;
+    LookCode    look    = 0;
     Color       color{ 255, 255, 255, 255 };
 };
 
@@ -77,7 +76,7 @@ struct CarWreck {
     float       yaw = 0.0f, spin = 0.0f, tilt = 0.0f;
     float       life = 18.0f;
     DmArchetype archetype = DmArchetype::ArmoredMuscle;
-    int         look = 0;
+    LookCode    look = 0;
 };
 
 } // namespace game

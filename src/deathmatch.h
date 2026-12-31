@@ -39,6 +39,8 @@ constexpr uint8_t kWeaponSwitch = 247; // Died in the place of somebody else
 constexpr uint8_t FireCode(DmWeaponKind w) { return static_cast<uint8_t>(static_cast<int>(w) + (static_cast<int>(w) >= 7 ? 3 : 0)); }
 constexpr DmWeaponKind FiredWeapon(uint8_t code) { return static_cast<DmWeaponKind>(code >= 10 ? code - 3 : code); }
 constexpr uint8_t kFireLast     = FireCode(DmWeaponKind::Ghost);
+constexpr uint8_t kFireHorn     = kFireLast + 1; // Not a weapon: the horn, heard by everybody around
+static_assert(kFireHorn == kNetFireLast, "net.cpp refuses the codes above");
 // Won during an event: never replaced by accident, never offered by a pad
 constexpr bool IsSuperWeapon(DmWeaponKind w) { return w == DmWeaponKind::SuperOrbital || w == DmWeaponKind::OrbitalStrike; }
 
@@ -77,7 +79,7 @@ struct DmCar {
     bool        isRemoteHuman    = false;
     std::string driverName;
     DmArchetype archetype        = DmArchetype::ArmoredMuscle;
-    int         look             = 0;     // Style number: paint and equipment, see car_look.h
+    LookCode    look             = 0;     // Everything chosen in the Garage, see car_look.h
     bool        human            = false; // Driven by somebody, here or on another machine
     DmTemper    temper           = DmTemper::Hunter; // Bots only
 
@@ -140,6 +142,7 @@ struct DmCar {
     float       gatlingCooldown  = 0.0f;
     float       overheatTimer    = 0.0f;  // >0 locked out
     float       sinceShot        = 10.0f; // Time since the last bullet
+    float       sinceKill        = 99.0f; // Toaster
     int         aimbotTargetId   = -1;    // Car ID or -1
     Vector3     aimbotTargetPos{ 0, 0, 0 };
     bool        aimbotHasTarget  = false;
@@ -148,8 +151,8 @@ struct DmCar {
     DmWeaponKind secondaryWeapon = DmWeaponKind::None;
     int          secondaryAmmo   = 0;
     float        secondaryCd     = 0.0f;
-    int          superSalvoLeft  = 0;
-    float        superSalvoTimer = 0.0f;
+    int          mortarLeft      = 0;     // Shells still to be fired
+    float        mortarTimer     = 0.0f;
     float        wallTimer       = 0.0f;  // >0 while rubbing a wall
     float        pinTimer        = 0.0f;  // Time spent pinned around pinPos
     Vector3      pinPos{ 0, 0, 0 };
@@ -189,6 +192,7 @@ struct DmCar {
     int         hookTarget       = -1;
     float       hookTimer        = 0.0f;
     float       hookLen          = 0.0f;
+    uint32_t    hornReady        = 0;     // Step from which the horn works again
     float       hookArm          = 0.0f;  // Asked for: waits for a car within reach
     int         hookedBy         = -1;
     float       bulldozeTimer    = 0.0f;
@@ -216,7 +220,6 @@ struct DmCar {
     // AI combat state
     enum class AIState : uint8_t { Roam = 0, SeekRepair, SeekWeapon, SeekOrbitalDrop, Hunt, Evade };
     AIState     aiState          = AIState::Roam;
-    int         aiTargetNode     = -1;
     int         aiTargetCarId    = -1;
     float       aiDecisionTimer  = 0.0f;
     float       aiStuckTimer     = 0.0f;
@@ -284,6 +287,14 @@ struct DmProjectile {
     Vector3      tubeOff{ 0, 0, 0 };
     float        age          = 0.0f;
     float        trail        = 0.0f;
+    // Shell of the orbital mortar (mortar.cpp)
+    int          shell        = -1;     // Its number, -1 = not a shell
+    float        clock        = 0.0f;   // Place on its curve
+    bool         picked       = false;  // Has looked for a car
+    bool         frozen       = false;  // Falls on goal whatever happens
+    Vector3      from{ 0, 0, 0 }, lean{ 0, 0, 0 };
+    Vector3      goal{ 0, 0, 0 };       // Place of the impact as known now
+    Vector3      aim{ 0, 0, 0 };        // Slides to goal, so that the shell never jumps
     Vector3 DrawPos(float later = 0.0f) const;
     Vector3 DrawDir() const;
 };
@@ -434,11 +445,26 @@ struct DmAwardResult {
     bool        playerWon  = false;
 };
 
+// Places where the same sound starts during one frame: the ears turn them into a volume and a side
+struct DmSoundAt {
+    static constexpr int kMax = 5;
+    Vector3 at[kMax]{};
+    int     what[kMax]{}; // Which horn, for the horns
+    int     count = 0;
+    void Add(Vector3 p, int kind = 0) {
+        for (int i = 0; i < count; ++i) { // One event told twice
+            const float dx = at[i].x - p.x, dy = at[i].y - p.y, dz = at[i].z - p.z;
+            if (what[i] == kind && dx * dx + dy * dy + dz * dz < 36.0f) return;
+        }
+        if (count >= kMax) return;
+        at[count] = p; what[count++] = kind;
+    }
+    explicit operator bool() const { return count > 0; }
+};
+
 struct DmAudioEvents {
-    bool  gatlingShot     = false;
     bool  gatlingMine     = false;  // Shot by the local player
-    float gatlingGain     = 0.0f;   // Closest other cannon, 0..1
-    float gatlingFar      = 0.0f;   // Its distance, 0..1
+    DmSoundAt gatling;              // By the others
     bool  pedHit          = false;
     bool  pedScream       = false;
     int   pedVoice        = 0;      // Which pedestrian cries: each one keeps the same voice
@@ -452,36 +478,21 @@ struct DmAudioEvents {
     }
     bool  nitroStart      = false;
     bool  nearMiss        = false;
-    bool  ballDrop        = false;
-    bool  ballHit         = false;
+    DmSoundAt ballDrop, ballHit;
     bool  countTick       = false;
     bool  countGo         = false;
-    bool  hookFire        = false;
-    bool  abilityCharge   = false;
-    bool  tankerHorn      = false;
+    DmSoundAt hookFire, abilityCharge, tankerHorn, slam;
+    bool  tankerCall      = false;  // Announced to everybody, wherever it is
     bool  quake           = false;
-    bool  slam            = false;
     bool  overdrive       = false;
     bool  convoy          = false;
     bool bulletHit        = false; // The player's own bodywork is hit by a bullet
-    bool rocketFire       = false;
     bool lockOnTick       = false;
-    bool missileFire      = false;
-    bool flaresDeploy     = false;
-    bool mineDrop         = false;
-    bool explosion        = false;
-    bool chainExplosion   = false;
-    bool buildingCollapse = false;
-    bool buildingTremble  = false;
-    bool empPulse         = false;
-    bool swap             = false;
+    DmSoundAt rocketFire, missileFire, flaresDeploy, mineDrop, explosion, chainExplosion, buildingCollapse, buildingTremble;
+    DmSoundAt empPulse, swap, strikeHit, vortexOpen, ghostOn, nitroRamStart, horn;
     bool strikeAlarm      = false;
-    bool strikeHit        = false;
     bool potatoStick      = false;
     bool potatoTick       = false;
-    bool vortexOpen       = false;
-    bool ghostOn          = false;
-    bool nitroRamStart    = false;
     bool blackoutStart    = false;
     bool orbitalDrop      = false;
     bool pickup           = false;
@@ -538,6 +549,8 @@ public:
     void FireGatling(DmCar& shooter, CityArena& arena, bool broadcast = true);
     void FireSecondary(DmCar& shooter, CityArena& arena, bool broadcast = true);
     void DeployFlares(DmCar& shooter, bool broadcast = true);
+    void Honk(DmCar& car, bool broadcast = true);
+    int  GetLocalKillsWith(DmWeaponKind w) const { return localKills_[static_cast<size_t>(w)]; }
     int  PickSwap(const DmCar& car);
     void UpdateSwaps();
     void SwapCars(DmCar& car, DmCar& other);
@@ -600,6 +613,7 @@ public:
     void ConvertToBot(int carId); // Host: a disconnected human is taken over by the AI
     void ConsumeOutgoingDmFires(std::vector<NetDmFirePacket>& outFires);
     void ConsumeOutgoingDmEvents(std::vector<NetDmEventPacket>& outEvents);
+    void ConsumeKills(std::vector<std::pair<int, int>>& out) { out.clear(); out.swap(kills_); } // Online: killer and victim since the last call, on the host as on the clients
 
     // Queries
     const std::vector<DmCar>&           GetCars() const           { return cars_; }
@@ -657,6 +671,18 @@ public:
         Vector3 lockFrom{ 0, 0, 0 };
     };
     MissileThreat GetMissileThreat() const;
+    // Mortar shells after a car, or about to fall next to it
+    struct MortarThreat {
+        bool    chased = false, inside = false, frozen = false;
+        int     count = 0, id = 0;
+        float   eta = 99.0f;                    // Of the first one to fall
+        Vector3 goal{ 0, 0, 0 };
+    };
+    MortarThreat GetMortarThreat(int carId) const;
+    void StartMortarForTest(int id) { StartMortar(cars_[static_cast<size_t>(id)]); }
+    int PickMortarForTest(int ownerId, const CityArena& arena) const { return PickMortar(ownerId, cars_[static_cast<size_t>(ownerId)].pos, arena); }
+    // Seconds before the player rolls over somebody's mine if they keep going straight on, 99 when the way is clear
+    float GetMineThreat() const;
     int   GetPlayerPedHits() const           { return playerPedHits_; }
     float GetPlayerPedHitPower() const       { return playerPedHitPower_; }
 
@@ -683,7 +709,6 @@ public:
     bool  IsHighIntensityMusic() const;
     int   GetKillcamKillerId() const         { return killcamKillerId_; }
     const std::string& GetKillcamWeapon() const { return killcamWeapon_; }
-    float GetKillcamTimer() const            { return killcamTimer_; }
     // Seen as long as the player is dead: 0 = alive, 1 = around the wreck, 2 = behind the killer
     int   GetKillcamView() const {
         if (GetPlayer().alive) return 0;
@@ -754,6 +779,7 @@ private:
 
     std::vector<NetDmFirePacket>  outgoingFires_;
     std::vector<NetDmEventPacket> outgoingEvents_;
+    std::vector<std::pair<int, int>> kills_;
 
     DmAudioEvents audioEvents_{};
     DmPostFxState postFx_{};
@@ -764,6 +790,7 @@ private:
     bool          isMultiplayer_    = false;
     bool          isHost_           = true;
     bool          attractMode_      = false;
+    std::array<int, kDmWeaponKindCount> localKills_{}; // Of the local player, by weapon
     DmWinFormat   format_           = DmWinFormat::TimeAndKills;
     int           killLimit_        = 15;
     DmAmbiance    ambiance_         = DmAmbiance::NeonRain;
@@ -859,6 +886,20 @@ private:
     void UpdateVortices(CityArena& arena, float dt);
     void StartGhost(DmCar& car);
     void UpdateRareWeapons(CityArena& arena, float dt);
+    // Orbital mortar (mortar.cpp)
+    bool MortarSees(const DmCar& target, int ownerId, Vector3 from, const CityArena& arena) const;
+    int  PickMortar(int ownerId, Vector3 from, const CityArena& arena) const;
+    Vector3 MortarAim(const DmCar& car, const CityArena& arena) const;
+    Vector3 MortarMiss(const DmCar& car, const CityArena& arena) const;
+    void TellMortar(const DmProjectile& sh, int phase);
+    void StartMortar(DmCar& car);
+    DmProjectile& AddShell(DmCar& car, int index);
+    void UpdateMortar(DmCar& car, float dt);
+    void UpdateShell(DmProjectile& sh, CityArena& arena, float dt);
+    void MortarImpact(const DmProjectile& sh, int buildingIdx, CityArena& arena);
+    void LoseShells(const DmCar& car, const CityArena& arena);
+    void ApplyMortarEvent(const NetDmEventPacket& ev);
+    bool BotDodgesShell(const DmCar& car, float& maxSpeed, bool& flares) const;
     // Launchers (launchers.cpp)
     void UpdateLauncher(DmCar& car, CityArena& arena, float dt);
     Vector3 LauncherMouth(const DmCar& car, DmWeaponKind weapon, int round) const; // World position
@@ -943,6 +984,7 @@ private:
     void PushAnnouncer(const std::string& text, const std::string& sub, Color col, float dur = 2.4f);
     void AddExplosionFx(Vector3 pos, float radius, Color col, int debrisCount = 10);
     void AddEmpFx(Vector3 pos, float radius, Color col);
+    void AddKillFx(int effect, Vector3 pos);
     Particle* AddParticle(ParticleKind kind, Vector3 pos, Vector3 vel, Color col, float size, float life, float grow); // nullptr when full
     void AddShakeFrom(Vector3 pos, float power);
     void DetachCarVisualPart(DmCar& car, DetachedPartKind kind, Vector3 hitDir);

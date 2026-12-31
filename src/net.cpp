@@ -23,6 +23,9 @@
 #include "eos_connect.h"
 #include "eos_lobby.h"
 #include "eos_p2p.h"
+#include "eos_rtc.h"
+#include "eos_rtc_audio.h"
+#include "Windows/eos_Windows.h"
 #include "eos_logging.h"
 #endif
 
@@ -34,6 +37,7 @@
 #include "net.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -51,7 +55,7 @@ namespace {
 
 constexpr uint8_t kProtoMagic0 = 'A';
 constexpr uint8_t kProtoMagic1 = 'D';
-constexpr uint8_t kProtoVer    = 15; // 15: golden tanker (17 traffic units)
+constexpr uint8_t kProtoVer    = 19; // 19: mortar and wider look; 18: uneven edge of the cities and voice; 17: new cities and new look together
 constexpr const char* kEosLobbyBucket = "APEXDM:V1";
 
 enum MsgType : uint8_t {
@@ -72,7 +76,9 @@ enum MsgType : uint8_t {
     MsgDmEventAck      = 16,
     MsgDmScoreSync     = 17,
     MsgDmTraffic       = 18,
-    MsgDmPeds          = 19
+    MsgDmPeds          = 19,
+    MsgVoiceFlags      = 20, // Client to host: its VoiceFlag
+    MsgVoiceRoster     = 21  // Host to all: who is who in the voice room of Epic
 };
 
 #pragma pack(push, 1)
@@ -85,14 +91,14 @@ struct PacketHeader {
 
 struct PayloadHello {
     uint8_t vehicle;
-    uint32_t look; // Style number + spikes
+    uint64_t look; // LookCode
     char    name[16];
 };
 
 struct PayloadClientUpdate {
     uint8_t ready;
     uint8_t vehicle;
-    uint32_t look; // Style number + spikes
+    uint64_t look; // LookCode
     char    name[16];
 };
 
@@ -102,7 +108,7 @@ struct WireLobbyPlayer {
     uint8_t isHost;
     uint8_t ready;
     uint8_t vehicle;
-    uint32_t look; // Style number + spikes
+    uint64_t look; // LookCode
     uint16_t pingMs;
     char    name[16];
 };
@@ -173,6 +179,11 @@ struct PayloadDmEventAck {
     uint32_t matchTag;
     uint32_t nextIndex;
 };
+
+struct PayloadVoiceRoster {
+    uint8_t flags[8];
+    char    user[8][33]; // Epic identifiers, needed to tell the voices apart
+};
 #pragma pack(pop)
 
 constexpr uint32_t kDmUnreliableIndex  = 0xFFFFFFFFu;
@@ -207,9 +218,9 @@ static void EnforceNetRaceRules(NetRaceConfig& c) {
 }
 
 // Style of a player's car: a player who never touched the garage gets one of its own
-static int NetLook(uint32_t wire, int slot) {
-    const int look = static_cast<int>(wire & 0x1FFFFu);
-    return (look & 0xFFFF) ? look : ((slot * 7919) & 0xFFFF) | (look & kLookSpikes);
+static LookCode NetLook(uint64_t wire, int slot) {
+    const LookCode look = CleanLook(static_cast<LookCode>(wire & static_cast<uint64_t>(kLookMask)));
+    return (look & 0xFFFF) ? look : look | ((slot * 7919) & 0xFFFF);
 }
 
 #ifdef HAVE_EOS_SDK
@@ -263,7 +274,7 @@ static bool IsValidNetCarPacket(const NetCarPacket& cp) {
 
 static bool IsValidDmFire(const NetDmFirePacket& f) {
     const float dirLen = f.dx * f.dx + f.dy * f.dy + f.dz * f.dz;
-    return f.weaponKind <= 14
+    return f.weaponKind <= kNetFireLast
         && std::isfinite(f.px) && std::isfinite(f.py) && std::isfinite(f.pz)
         && std::fabs(f.px) < 2000.0f && std::fabs(f.py) < 500.0f && std::fabs(f.pz) < 2000.0f
         && std::isfinite(dirLen) && dirLen > 0.25f && dirLen < 4.0f;
@@ -271,7 +282,7 @@ static bool IsValidDmFire(const NetDmFirePacket& f) {
 
 static bool IsValidDmEvent(const NetDmEventPacket& e) {
     return e.kind >= static_cast<uint8_t>(DmNetEventKind::HitConfirm)
-        && e.kind <= static_cast<uint8_t>(DmNetEventKind::VortexOpened)
+        && e.kind <= static_cast<uint8_t>(DmNetEventKind::MortarShell)
         && std::isfinite(e.px) && std::isfinite(e.py) && std::isfinite(e.pz)
         && std::fabs(e.px) < 2000.0f && std::fabs(e.py) < 2000.0f && std::fabs(e.pz) < 2000.0f;
 }
@@ -327,6 +338,27 @@ struct EosApi {
     decltype(&EOS_P2P_RemoveNotifyPeerConnectionRequest) P2P_RemoveNotifyPeerConnectionRequest = nullptr;
     decltype(&EOS_P2P_AcceptConnection)                P2P_AcceptConnection = nullptr;
     decltype(&EOS_P2P_CloseConnections)                P2P_CloseConnections = nullptr;
+
+    // Voice: the game works without them
+    bool voiceOk = false;
+    decltype(&EOS_ProductUserId_ToString)              ProductUserId_ToString = nullptr;
+    decltype(&EOS_ProductUserId_FromString)            ProductUserId_FromString = nullptr;
+    decltype(&EOS_Platform_GetRTCInterface)            Platform_GetRTCInterface = nullptr;
+    decltype(&EOS_RTC_GetAudioInterface)               RTC_GetAudioInterface = nullptr;
+    decltype(&EOS_Lobby_JoinRTCRoom)                   Lobby_JoinRTCRoom = nullptr;
+    decltype(&EOS_Lobby_LeaveRTCRoom)                  Lobby_LeaveRTCRoom = nullptr;
+    decltype(&EOS_Lobby_GetRTCRoomName)                Lobby_GetRTCRoomName = nullptr;
+    decltype(&EOS_Lobby_IsRTCRoomConnected)            Lobby_IsRTCRoomConnected = nullptr;
+    decltype(&EOS_RTC_AddNotifyParticipantStatusChanged)    RTC_AddNotifyParticipantStatusChanged = nullptr;
+    decltype(&EOS_RTC_RemoveNotifyParticipantStatusChanged) RTC_RemoveNotifyParticipantStatusChanged = nullptr;
+    decltype(&EOS_RTCAudio_UpdateSending)              RTCAudio_UpdateSending = nullptr;
+    decltype(&EOS_RTCAudio_SendAudio)                  RTCAudio_SendAudio = nullptr;
+    decltype(&EOS_RTCAudio_AddNotifyAudioBeforeSend)      RTCAudio_AddNotifyAudioBeforeSend = nullptr;
+    decltype(&EOS_RTCAudio_RemoveNotifyAudioBeforeSend)   RTCAudio_RemoveNotifyAudioBeforeSend = nullptr;
+    decltype(&EOS_RTCAudio_AddNotifyAudioBeforeRender)    RTCAudio_AddNotifyAudioBeforeRender = nullptr;
+    decltype(&EOS_RTCAudio_RemoveNotifyAudioBeforeRender) RTCAudio_RemoveNotifyAudioBeforeRender = nullptr;
+    decltype(&EOS_RTCAudio_AddNotifyAudioInputState)      RTCAudio_AddNotifyAudioInputState = nullptr;
+    decltype(&EOS_RTCAudio_RemoveNotifyAudioInputState)   RTCAudio_RemoveNotifyAudioInputState = nullptr;
 
     template <typename T>
     bool LoadSym(T& fn, const char* name) {
@@ -389,6 +421,26 @@ struct EosApi {
         ok &= LoadSym(P2P_AcceptConnection, "EOS_P2P_AcceptConnection");
         ok &= LoadSym(P2P_CloseConnections, "EOS_P2P_CloseConnections");
 
+        voiceOk = true;
+        voiceOk &= LoadSym(ProductUserId_ToString, "EOS_ProductUserId_ToString");
+        voiceOk &= LoadSym(ProductUserId_FromString, "EOS_ProductUserId_FromString");
+        voiceOk &= LoadSym(Platform_GetRTCInterface, "EOS_Platform_GetRTCInterface");
+        voiceOk &= LoadSym(RTC_GetAudioInterface, "EOS_RTC_GetAudioInterface");
+        voiceOk &= LoadSym(Lobby_JoinRTCRoom, "EOS_Lobby_JoinRTCRoom");
+        voiceOk &= LoadSym(Lobby_LeaveRTCRoom, "EOS_Lobby_LeaveRTCRoom");
+        voiceOk &= LoadSym(Lobby_GetRTCRoomName, "EOS_Lobby_GetRTCRoomName");
+        voiceOk &= LoadSym(Lobby_IsRTCRoomConnected, "EOS_Lobby_IsRTCRoomConnected");
+        voiceOk &= LoadSym(RTC_AddNotifyParticipantStatusChanged, "EOS_RTC_AddNotifyParticipantStatusChanged");
+        voiceOk &= LoadSym(RTC_RemoveNotifyParticipantStatusChanged, "EOS_RTC_RemoveNotifyParticipantStatusChanged");
+        voiceOk &= LoadSym(RTCAudio_UpdateSending, "EOS_RTCAudio_UpdateSending");
+        voiceOk &= LoadSym(RTCAudio_SendAudio, "EOS_RTCAudio_SendAudio");
+        voiceOk &= LoadSym(RTCAudio_AddNotifyAudioBeforeSend, "EOS_RTCAudio_AddNotifyAudioBeforeSend");
+        voiceOk &= LoadSym(RTCAudio_RemoveNotifyAudioBeforeSend, "EOS_RTCAudio_RemoveNotifyAudioBeforeSend");
+        voiceOk &= LoadSym(RTCAudio_AddNotifyAudioBeforeRender, "EOS_RTCAudio_AddNotifyAudioBeforeRender");
+        voiceOk &= LoadSym(RTCAudio_RemoveNotifyAudioBeforeRender, "EOS_RTCAudio_RemoveNotifyAudioBeforeRender");
+        voiceOk &= LoadSym(RTCAudio_AddNotifyAudioInputState, "EOS_RTCAudio_AddNotifyAudioInputState");
+        voiceOk &= LoadSym(RTCAudio_RemoveNotifyAudioInputState, "EOS_RTCAudio_RemoveNotifyAudioInputState");
+
         if (!ok) {
             FreeLibrary(dll);
             dll = nullptr;
@@ -441,7 +493,7 @@ struct NetSession::Impl {
     // Pending local info for hello/lobby
     char        localName[16] = "PILOTE";
     DmArchetype localVehicle  = DmArchetype::ArmoredMuscle;
-    int         localLook     = 0;
+    LookCode    localLook     = 0;
     bool        localReady    = false;
 
     // Deathmatch events: the host keeps the ordered log, the client the next expected index
@@ -871,9 +923,195 @@ struct NetSession::Impl {
         self->eos.P2P_AcceptConnection(self->p2pHandle, &acc);
     }
 
+    // --- Voice: one room of Epic for each lobby. Nobody enters it, and no microphone is touched, before the player agreed
+    enum class Rtc { Out, Joining, In };
+    EOS_HRTC           rtcHandle   = nullptr;
+    EOS_HRTCAudio      rtcAudio    = nullptr;
+    Rtc                rtc         = Rtc::Out;
+    std::string        rtcRoom;
+    float              rtcRetry    = 0.0f;
+    int                rtcFails    = 0;
+    bool               rtcSending  = false;
+    bool               voiceRefused = false;  // Epic does not let this game create voice rooms (portal), learnt from a failure
+    bool               createdWithVoice = false;
+    std::atomic<int>   rtcInput{ 0 };         // EOS_ERTCAudioInputStatus
+    std::atomic<EOS_ProductUserId> voiceUser[kVoiceSlots]{};
+    EOS_NotificationId rtcOnStatus = EOS_INVALID_NOTIFICATIONID, rtcOnSend = EOS_INVALID_NOTIFICATIONID;
+    EOS_NotificationId rtcOnRender = EOS_INVALID_NOTIFICATIONID, rtcOnInput = EOS_INVALID_NOTIFICATIONID;
+
+    EOS_Lobby_LocalRTCOptions LocalRtcOptions() const {
+        EOS_Lobby_LocalRTCOptions o{};
+        o.ApiVersion = EOS_LOBBY_LOCALRTCOPTIONS_API_LATEST;
+        o.bUseManualAudioInput = owner->voiceTest_ ? EOS_TRUE : EOS_FALSE;
+        o.bLocalAudioDeviceInputStartsMuted = EOS_TRUE;
+        return o;
+    }
+
+    void BeginCreateLobby() {
+        createdWithVoice = rtcAudio && !voiceRefused;
+        const EOS_Lobby_LocalRTCOptions local = LocalRtcOptions();
+        EOS_Lobby_CreateLobbyOptions opts{};
+        opts.ApiVersion                   = EOS_LOBBY_CREATELOBBY_API_LATEST;
+        opts.LocalUserId                  = localUser;
+        opts.MaxLobbyMembers              = static_cast<uint32_t>(kNet.maxHumanPlayers);
+        opts.PermissionLevel              = EOS_ELobbyPermissionLevel::EOS_LPL_PUBLICADVERTISED;
+        opts.bPresenceEnabled             = EOS_FALSE;
+        opts.bAllowInvites                = EOS_FALSE;
+        opts.BucketId                     = kEosLobbyBucket;
+        opts.bDisableHostMigration        = EOS_TRUE;
+        opts.bEnableRTCRoom               = createdWithVoice ? EOS_TRUE : EOS_FALSE;
+        opts.LocalRTCOptions              = createdWithVoice ? &local : nullptr;
+        opts.RTCRoomJoinActionType        = EOS_ELobbyRTCRoomJoinActionType::EOS_LRRJAT_ManualJoin;
+        opts.LobbyId                      = nullptr; // Unique EOS-generated ID (discovered via Server Browser)
+        opts.bEnableJoinById              = EOS_TRUE;
+        eos.Lobby_CreateLobby(lobbyHandle, &opts, this, &Impl::OnCreateLobby);
+    }
+
+    static void EOS_CALL OnVoiceStatus(const EOS_RTC_ParticipantStatusChangedCallbackInfo*) {} // The SDK asks for this listener
+    static void EOS_CALL OnVoiceSending(const EOS_RTCAudio_UpdateSendingCallbackInfo*) {}
+    static void EOS_CALL OnVoiceInput(const EOS_RTCAudio_AudioInputStateCallbackInfo* data) {
+        static_cast<Impl*>(data->ClientData)->rtcInput = static_cast<int>(data->Status);
+    }
+    static void EOS_CALL OnVoiceMic(const EOS_RTCAudio_AudioBeforeSendCallbackInfo* data) { // Audio thread
+        auto* self = static_cast<Impl*>(data->ClientData);
+        if (data->Buffer) self->owner->voice_.FilterMic(data->Buffer->Frames, data->Buffer->FramesCount, data->Buffer->SampleRate, data->Buffer->Channels);
+    }
+    static void EOS_CALL OnVoiceHeard(const EOS_RTCAudio_AudioBeforeRenderCallbackInfo* data) { // Audio thread
+        auto* self = static_cast<Impl*>(data->ClientData);
+        if (!data->Buffer) return;
+        int slot = -1;
+        for (int i = 0; i < kVoiceSlots; ++i) if (data->ParticipantId && self->voiceUser[i].load() == data->ParticipantId) slot = i;
+        self->owner->voice_.FilterVoice(slot, data->Buffer->Frames, data->Buffer->FramesCount, data->Buffer->SampleRate, data->Buffer->Channels);
+        if (self->owner->voiceTest_) std::fill(data->Buffer->Frames, data->Buffer->Frames + data->Buffer->FramesCount * data->Buffer->Channels, static_cast<int16_t>(0));
+    }
+
+    void StopListening() {
+        if (rtcOnStatus != EOS_INVALID_NOTIFICATIONID) eos.RTC_RemoveNotifyParticipantStatusChanged(rtcHandle, rtcOnStatus);
+        if (rtcOnSend   != EOS_INVALID_NOTIFICATIONID) eos.RTCAudio_RemoveNotifyAudioBeforeSend(rtcAudio, rtcOnSend);
+        if (rtcOnRender != EOS_INVALID_NOTIFICATIONID) eos.RTCAudio_RemoveNotifyAudioBeforeRender(rtcAudio, rtcOnRender);
+        if (rtcOnInput  != EOS_INVALID_NOTIFICATIONID) eos.RTCAudio_RemoveNotifyAudioInputState(rtcAudio, rtcOnInput);
+        rtcOnStatus = rtcOnSend = rtcOnRender = rtcOnInput = EOS_INVALID_NOTIFICATIONID;
+        rtcInput = 0;
+    }
+
+    // The filters must be in place before any sound goes through
+    EOS_EResult StartListening() {
+        char     name[256]{};
+        uint32_t size = sizeof(name);
+        EOS_Lobby_GetRTCRoomNameOptions nOpts{};
+        nOpts.ApiVersion  = EOS_LOBBY_GETRTCROOMNAME_API_LATEST;
+        nOpts.LobbyId     = activeLobbyId.c_str();
+        nOpts.LocalUserId = localUser;
+        const EOS_EResult named = eos.Lobby_GetRTCRoomName(lobbyHandle, &nOpts, name, &size);
+        if (named != EOS_EResult::EOS_Success) return named; // EOS_Disabled: lobby made without voice
+        rtcRoom = name;
+        EOS_RTC_AddNotifyParticipantStatusChangedOptions sOpts{};
+        sOpts.ApiVersion = EOS_RTC_ADDNOTIFYPARTICIPANTSTATUSCHANGED_API_LATEST;
+        sOpts.LocalUserId = localUser; sOpts.RoomName = rtcRoom.c_str();
+        rtcOnStatus = eos.RTC_AddNotifyParticipantStatusChanged(rtcHandle, &sOpts, this, &Impl::OnVoiceStatus);
+        EOS_RTCAudio_AddNotifyAudioBeforeSendOptions mOpts{};
+        mOpts.ApiVersion = EOS_RTCAUDIO_ADDNOTIFYAUDIOBEFORESEND_API_LATEST;
+        mOpts.LocalUserId = localUser; mOpts.RoomName = rtcRoom.c_str();
+        rtcOnSend = eos.RTCAudio_AddNotifyAudioBeforeSend(rtcAudio, &mOpts, this, &Impl::OnVoiceMic);
+        EOS_RTCAudio_AddNotifyAudioBeforeRenderOptions rOpts{};
+        rOpts.ApiVersion = EOS_RTCAUDIO_ADDNOTIFYAUDIOBEFORERENDER_API_LATEST;
+        rOpts.LocalUserId = localUser; rOpts.RoomName = rtcRoom.c_str(); rOpts.bUnmixedAudio = EOS_TRUE;
+        rtcOnRender = eos.RTCAudio_AddNotifyAudioBeforeRender(rtcAudio, &rOpts, this, &Impl::OnVoiceHeard);
+        EOS_RTCAudio_AddNotifyAudioInputStateOptions iOpts{};
+        iOpts.ApiVersion = EOS_RTCAUDIO_ADDNOTIFYAUDIOINPUTSTATE_API_LATEST;
+        iOpts.LocalUserId = localUser; iOpts.RoomName = rtcRoom.c_str();
+        rtcOnInput = eos.RTCAudio_AddNotifyAudioInputState(rtcAudio, &iOpts, this, &Impl::OnVoiceInput);
+        if (rtcOnStatus != EOS_INVALID_NOTIFICATIONID && rtcOnSend != EOS_INVALID_NOTIFICATIONID && rtcOnRender != EOS_INVALID_NOTIFICATIONID) return EOS_EResult::EOS_Success;
+        StopListening();
+        return EOS_EResult::EOS_UnexpectedError;
+    }
+
+    static void EOS_CALL OnVoiceJoined(const EOS_Lobby_JoinRTCRoomCallbackInfo* data) {
+        auto* self = static_cast<Impl*>(data->ClientData);
+        if (self->rtc != Rtc::Joining || !data->LobbyId || self->activeLobbyId != data->LobbyId) return; // Left meanwhile
+        if (data->ResultCode == EOS_EResult::EOS_Success) { self->rtc = Rtc::In; self->rtcFails = 0; self->rtcSending = false; self->SetSending(false, true); return; }
+        self->VoiceFailed(data->ResultCode);
+    }
+    static void EOS_CALL OnVoiceLeft(const EOS_Lobby_LeaveRTCRoomCallbackInfo*) {}
+
+    void VoiceFailed(EOS_EResult code) {
+        std::printf("[VOICE] salon vocal : %s\n", eos.EResult_ToString(code));
+        StopListening();
+        rtc      = Rtc::Out;
+        rtcRetry = 4.0f * static_cast<float>(++rtcFails);
+        const bool denied = code == EOS_EResult::EOS_AccessDenied || code == EOS_EResult::EOS_MissingPermissions || code == EOS_EResult::EOS_Disabled;
+        if (denied) rtcFails = 99;
+        owner->voiceState_ = denied ? VoiceState::NotAllowed : VoiceState::Failed;
+    }
+
+    void SetSending(bool on, bool force = false) {
+        if (rtc != Rtc::In || (on == rtcSending && !force)) return;
+        rtcSending = on;
+        EOS_RTCAudio_UpdateSendingOptions o{};
+        o.ApiVersion  = EOS_RTCAUDIO_UPDATESENDING_API_LATEST;
+        o.LocalUserId = localUser;
+        o.RoomName    = rtcRoom.c_str();
+        o.AudioStatus = on ? EOS_ERTCAudioStatus::EOS_RTCAS_Enabled : EOS_ERTCAudioStatus::EOS_RTCAS_Disabled;
+        eos.RTCAudio_UpdateSending(rtcAudio, &o, this, &Impl::OnVoiceSending);
+    }
+
+    void LeaveVoice(bool lobbyStays) {
+        if (rtc != Rtc::Out && lobbyStays && !activeLobbyId.empty()) {
+            SetSending(false, true);
+            EOS_Lobby_LeaveRTCRoomOptions o{};
+            o.ApiVersion  = EOS_LOBBY_LEAVERTCROOM_API_LATEST;
+            o.LobbyId     = activeLobbyId.c_str();
+            o.LocalUserId = localUser;
+            eos.Lobby_LeaveRTCRoom(lobbyHandle, &o, this, &Impl::OnVoiceLeft);
+        }
+        if (eos.voiceOk && rtcAudio) StopListening();
+        rtc = Rtc::Out;
+        rtcRoom.clear();
+        rtcRetry = lobbyStays ? 1.0f : 0.0f;
+        rtcFails = 0;
+        rtcSending = false;
+        for (auto& u : voiceUser) u = nullptr;
+        owner->voiceState_ = VoiceState::None;
+        owner->voice_.Reset();
+    }
+
+    void TickVoice(bool wanted, float dt) {
+        const bool lobby = owner->backend_ == NetBackend::EosP2P && owner->IsOnlineActive() && !activeLobbyId.empty() && owner->localSlot_ >= 0;
+        if (!wanted || !lobby || !rtcAudio) {
+            if (rtc != Rtc::Out) LeaveVoice(lobby);
+            owner->voiceState_ = wanted && lobby ? VoiceState::Failed : VoiceState::None;
+            return;
+        }
+        rtcRetry = std::max(0.0f, rtcRetry - dt);
+        if (rtc == Rtc::In) {
+            const int input = rtcInput.load();
+            owner->voiceState_ = input == static_cast<int>(EOS_ERTCAudioInputStatus::EOS_RTCAIS_Failed) || input == static_cast<int>(EOS_ERTCAudioInputStatus::EOS_RTCAIS_RecordingDisconnected)
+                               ? VoiceState::NoMic : VoiceState::On;
+            return;
+        }
+        if (rtc != Rtc::Out || rtcRetry > 0.0f || rtcFails >= 5) return;
+        const EOS_EResult ready = StartListening();
+        if (ready != EOS_EResult::EOS_Success) { VoiceFailed(ready); return; }
+        rtc = Rtc::Joining;
+        owner->voiceState_ = VoiceState::Joining;
+        const EOS_Lobby_LocalRTCOptions local = LocalRtcOptions();
+        EOS_Lobby_JoinRTCRoomOptions o{};
+        o.ApiVersion      = EOS_LOBBY_JOINRTCROOM_API_LATEST;
+        o.LobbyId         = activeLobbyId.c_str();
+        o.LocalUserId     = localUser;
+        o.LocalRTCOptions = &local;
+        eos.Lobby_JoinRTCRoom(lobbyHandle, &o, this, &Impl::OnVoiceJoined);
+    }
+
     static void EOS_CALL OnCreateLobby(const EOS_Lobby_CreateLobbyCallbackInfo* data) {
         auto* self = static_cast<Impl*>(data->ClientData);
         if (!self) return;
+        if (data->ResultCode != EOS_EResult::EOS_Success && self->createdWithVoice && self->owner->state_ == NetConnState::CreatingLobby) {
+            std::printf("[VOICE] salon avec voix refuse : %s\n", self->eos.EResult_ToString(data->ResultCode));
+            self->voiceRefused = true; // The game matters more than the voice: same lobby without it
+            self->BeginCreateLobby();
+            return;
+        }
         if (data->ResultCode == EOS_EResult::EOS_Success) {
             self->activeLobbyId     = data->LobbyId ? data->LobbyId : "";
             self->owner->roomCode_  = self->activeLobbyId;
@@ -1134,6 +1372,90 @@ bool NetSession::IsEosDllAvailable() const {
 #endif
 }
 
+bool NetSession::VoiceInputActive() const {
+#ifdef HAVE_EOS_SDK
+    return impl_->rtcInput.load() == static_cast<int>(EOS_ERTCAudioInputStatus::EOS_RTCAIS_Recording);
+#else
+    return false;
+#endif
+}
+
+void NetSession::SendVoiceTest(const int16_t* samples, uint32_t frames) {
+#ifdef HAVE_EOS_SDK
+    if (!voiceTest_ || impl_->rtc != Impl::Rtc::In) return;
+    std::vector<int16_t> copy(samples, samples + frames);
+    EOS_RTCAudio_AudioBuffer b{};
+    b.ApiVersion = EOS_RTCAUDIO_AUDIOBUFFER_API_LATEST;
+    b.Frames = copy.data(); b.FramesCount = frames; b.SampleRate = 48000; b.Channels = 1;
+    EOS_RTCAudio_SendAudioOptions o{};
+    o.ApiVersion  = EOS_RTCAUDIO_SENDAUDIO_API_LATEST;
+    o.LocalUserId = impl_->localUser;
+    o.RoomName    = impl_->rtcRoom.c_str();
+    o.Buffer      = &b;
+    impl_->eos.RTCAudio_SendAudio(impl_->rtcAudio, &o);
+#else
+    (void)samples; (void)frames;
+#endif
+}
+
+void NetSession::UpdateVoice(const Settings& s, VoiceFrame frame, float dt) {
+    const bool lobby = backend_ == NetBackend::EosP2P && IsOnlineActive() && localSlot_ >= 0;
+#ifdef HAVE_EOS_SDK
+    impl_->TickVoice(VoiceChat::Allowed(s), dt);
+    frame.connected = impl_->rtc == Impl::Rtc::In;
+#else
+    frame.connected = false;
+#endif
+    frame.localSlot = lobby ? localSlot_ : -1;
+    for (int i = 0; i < kVoiceSlots; ++i) {
+        if (!lobby || i >= static_cast<int>(players_.size()) || !players_[i].connected) { voiceFlags_[i] = 0; voice_.ForgetPlayer(i); }
+        frame.flags[i] = voiceFlags_[i];
+    }
+    voice_.Update(s, frame, dt);
+#ifdef HAVE_EOS_SDK
+    impl_->SetSending(voice_.MicWanted());
+#endif
+    if (!lobby) { voiceTold_ = 0; voiceTellIn_ = 0.0f; return; }
+
+    // At each change, and from time to time for those who arrive
+    voiceTellIn_ -= dt;
+    const uint8_t mine = voice_.LocalFlags();
+    if (mine == voiceTold_ && voiceTellIn_ > 0.0f) return;
+    voiceTold_   = mine;
+    voiceTellIn_ = 1.0f;
+    voiceFlags_[localSlot_] = mine;
+    if (role_ == NetRole::Host) { HostBroadcastVoice(); return; }
+    uint8_t buf[sizeof(PacketHeader) + 1]{};
+    PacketHeader h{ kProtoMagic0, kProtoMagic1, kProtoVer, MsgVoiceFlags };
+    std::memcpy(buf, &h, sizeof(h));
+    buf[sizeof(h)] = mine;
+    impl_->SendToHost(buf, sizeof(buf), true);
+}
+
+void NetSession::HostBroadcastVoice() {
+#ifdef HAVE_EOS_SDK
+    if (role_ != NetRole::Host || backend_ != NetBackend::EosP2P || !impl_->eos.voiceOk) return;
+    PayloadVoiceRoster p{};
+    auto put = [&](int slot, EOS_ProductUserId user) {
+        p.flags[slot] = voiceFlags_[slot];
+        int32_t size = sizeof(p.user[slot]);
+        if (impl_->eos.ProductUserId_ToString(user, p.user[slot], &size) != EOS_EResult::EOS_Success) p.user[slot][0] = '\0';
+    };
+    for (auto& u : impl_->voiceUser) u = nullptr;
+    put(0, impl_->localUser);
+    for (const PeerEndpoint& peer : impl_->peers) {
+        if (!peer.active || peer.playerSlot <= 0 || peer.playerSlot >= kVoiceSlots) continue;
+        put(peer.playerSlot, peer.eosUser);
+        impl_->voiceUser[peer.playerSlot] = peer.eosUser;
+    }
+    uint8_t buf[sizeof(PacketHeader) + sizeof(p)]{};
+    PacketHeader h{ kProtoMagic0, kProtoMagic1, kProtoVer, MsgVoiceRoster };
+    std::memcpy(buf, &h, sizeof(h));
+    std::memcpy(buf + sizeof(h), &p, sizeof(p));
+    impl_->BroadcastToClients(buf, sizeof(buf), true);
+#endif
+}
+
 bool NetSession::IsEosLoggedIn() const {
 #ifdef HAVE_EOS_SDK
     return impl_->eosLoggedIn;
@@ -1197,7 +1519,18 @@ bool NetSession::EnsureEosInitialized(const char* localDisplayName) {
         pOpts.CacheDirectory                  = cacheStr.c_str();
         pOpts.TickBudgetInMilliseconds        = 4;
 
+        // Voice: only makes it possible, no microphone is opened here
+        const std::string xaudio = impl_->eos.voiceOk ? VoiceLibraryPath(fs::path(savesDir_).parent_path().string()) : "";
+        EOS_Windows_RTCOptions winRtc{};
+        winRtc.ApiVersion      = EOS_WINDOWS_RTCOPTIONS_API_LATEST;
+        winRtc.XAudio29DllPath = xaudio.c_str();
+        EOS_Platform_RTCOptions rtcOpts{};
+        rtcOpts.ApiVersion              = EOS_PLATFORM_RTCOPTIONS_API_LATEST;
+        rtcOpts.PlatformSpecificOptions = &winRtc;
+        if (!xaudio.empty()) pOpts.RTCOptions = &rtcOpts;
+
         impl_->platform = impl_->eos.Platform_Create(&pOpts);
+        if (!impl_->platform && pOpts.RTCOptions) { pOpts.RTCOptions = nullptr; impl_->platform = impl_->eos.Platform_Create(&pOpts); }
         if (!impl_->platform) {
             state_     = NetConnState::Error;
             statusMsg_ = "EOS_Platform_Create a echoue (verifiez vos 5 cles EOS)";
@@ -1206,6 +1539,8 @@ bool NetSession::EnsureEosInitialized(const char* localDisplayName) {
         impl_->connectHandle = impl_->eos.Platform_GetConnectInterface(impl_->platform);
         impl_->lobbyHandle   = impl_->eos.Platform_GetLobbyInterface(impl_->platform);
         impl_->p2pHandle     = impl_->eos.Platform_GetP2PInterface(impl_->platform);
+        impl_->rtcHandle     = pOpts.RTCOptions ? impl_->eos.Platform_GetRTCInterface(impl_->platform) : nullptr;
+        impl_->rtcAudio      = impl_->rtcHandle ? impl_->eos.RTC_GetAudioInterface(impl_->rtcHandle) : nullptr;
     }
 
     // Create/login anonymous DeviceID (zero Epic account needed for players)
@@ -1305,7 +1640,9 @@ void NetSession::Shutdown() {
     }
     if (impl_->platform) {
         impl_->eos.Platform_Release(impl_->platform);
-        impl_->platform = nullptr;
+        impl_->platform  = nullptr;
+        impl_->rtcHandle = nullptr;
+        impl_->rtcAudio  = nullptr;
     }
     if (impl_->eosSdkInit) {
         if (--eosSdkUsers == 0) impl_->eos.Shutdown(); // Final: the last session of the process only
@@ -1392,7 +1729,7 @@ void NetSession::SetHostRaceConfig(const Settings& s) {
     }
 }
 
-void NetSession::SetLocalLobbyState(bool ready, DmArchetype vehicle, int look, const char* name) {
+void NetSession::SetLocalLobbyState(bool ready, DmArchetype vehicle, LookCode look, const char* name) {
     impl_->localReady   = ready;
     impl_->localVehicle = vehicle;
     impl_->localLook    = look;
@@ -1447,21 +1784,8 @@ bool NetSession::CreateOnlineLobby(const Settings& hostSettings) {
     impl_->localReady   = true;
     CopyName(impl_->localName, hostSettings.playerName);
 
-    EOS_Lobby_CreateLobbyOptions opts{};
-    opts.ApiVersion                   = EOS_LOBBY_CREATELOBBY_API_LATEST;
-    opts.LocalUserId                  = impl_->localUser;
-    opts.MaxLobbyMembers              = static_cast<uint32_t>(kNet.maxHumanPlayers);
-    opts.PermissionLevel              = EOS_ELobbyPermissionLevel::EOS_LPL_PUBLICADVERTISED;
-    opts.bPresenceEnabled             = EOS_FALSE;
-    opts.bAllowInvites                = EOS_FALSE;
-    opts.BucketId                     = kEosLobbyBucket;
-    opts.bDisableHostMigration        = EOS_TRUE;
-    opts.bEnableRTCRoom               = EOS_FALSE;
-    opts.LobbyId                      = nullptr; // Unique EOS-generated ID (discovered via Server Browser)
-    opts.bEnableJoinById              = EOS_TRUE;
-
     statusMsg_ = "Creation du salon en ligne...";
-    impl_->eos.Lobby_CreateLobby(impl_->lobbyHandle, &opts, impl_, &Impl::OnCreateLobby);
+    impl_->BeginCreateLobby();
     return true;
 #else
     (void)hostSettings;
@@ -1505,6 +1829,7 @@ bool NetSession::JoinOnlineLobby(const std::string& lobbyId, const Settings& loc
     CopyName(impl_->localName, localSettings.playerName);
 
     statusMsg_ = "Connexion au salon en ligne...";
+    const EOS_Lobby_LocalRTCOptions rtcLocal = impl_->LocalRtcOptions(); // Microphone closed until the player agrees
     if (cachedDetails) {
         impl_->joiningLobbyDetails = cachedDetails;
         EOS_Lobby_JoinLobbyOptions opts{};
@@ -1512,6 +1837,8 @@ bool NetSession::JoinOnlineLobby(const std::string& lobbyId, const Settings& loc
         opts.LobbyDetailsHandle = cachedDetails;
         opts.LocalUserId        = impl_->localUser;
         opts.bPresenceEnabled   = EOS_FALSE;
+        opts.LocalRTCOptions       = &rtcLocal;
+        opts.RTCRoomJoinActionType = EOS_ELobbyRTCRoomJoinActionType::EOS_LRRJAT_ManualJoin;
         impl_->eos.Lobby_JoinLobby(impl_->lobbyHandle, &opts, impl_, &Impl::OnJoinLobby);
     } else {
         EOS_Lobby_JoinLobbyByIdOptions opts{};
@@ -1519,6 +1846,8 @@ bool NetSession::JoinOnlineLobby(const std::string& lobbyId, const Settings& loc
         opts.LobbyId          = targetId.c_str();
         opts.LocalUserId      = impl_->localUser;
         opts.bPresenceEnabled = EOS_FALSE;
+        opts.LocalRTCOptions       = &rtcLocal;
+        opts.RTCRoomJoinActionType = EOS_ELobbyRTCRoomJoinActionType::EOS_LRRJAT_ManualJoin;
         impl_->eos.Lobby_JoinLobbyById(impl_->lobbyHandle, &opts, impl_, &Impl::OnJoinLobbyById);
     }
     return true;
@@ -1651,6 +1980,7 @@ void NetSession::LeaveLobby() {
 
 #ifdef HAVE_EOS_SDK
     impl_->ReleaseJoiningLobbyDetails();
+    impl_->LeaveVoice(false);
     impl_->eosMetaDirty    = false;
     impl_->eosMetaDebounce = 0.0f;
     if (backend_ == NetBackend::EosP2P && impl_->lobbyHandle && impl_->localUser && !impl_->activeLobbyId.empty()) {
@@ -1702,7 +2032,7 @@ void NetSession::ClientSendHello() {
     PacketHeader h{ kProtoMagic0, kProtoMagic1, kProtoVer, MsgHello };
     PayloadHello p{};
     p.vehicle = static_cast<uint8_t>(impl_->localVehicle);
-    p.look  = static_cast<uint32_t>(impl_->localLook);
+    p.look  = static_cast<uint64_t>(impl_->localLook);
     CopyName(p.name, impl_->localName);
     std::memcpy(buf, &h, sizeof(h));
     std::memcpy(buf + sizeof(h), &p, sizeof(p));
@@ -1715,7 +2045,7 @@ void NetSession::ClientSendLobbyUpdate() {
     PayloadClientUpdate p{};
     p.ready   = impl_->localReady ? 1 : 0;
     p.vehicle = static_cast<uint8_t>(impl_->localVehicle);
-    p.look  = static_cast<uint32_t>(impl_->localLook);
+    p.look  = static_cast<uint64_t>(impl_->localLook);
     CopyName(p.name, impl_->localName);
     std::memcpy(buf, &h, sizeof(h));
     std::memcpy(buf + sizeof(h), &p, sizeof(p));
@@ -1738,7 +2068,7 @@ void NetSession::HostBroadcastLobbySnapshot() {
         dst.isHost      = src.isHost ? 1 : 0;
         dst.ready       = src.ready ? 1 : 0;
         dst.vehicle     = static_cast<uint8_t>(src.vehicle);
-        dst.look      = static_cast<uint32_t>(src.look);
+        dst.look      = static_cast<uint64_t>(src.look);
         dst.pingMs      = static_cast<uint16_t>(std::clamp(src.pingMs, 0, 9999));
         std::strncpy(dst.name, src.name, sizeof(dst.name) - 1);
     }
@@ -2030,7 +2360,7 @@ void NetSession::HandleIncomingPacket(int peerIdx, const uint8_t* data, size_t l
                 dst.isHost      = (src.isHost != 0);
                 dst.ready       = (src.ready != 0);
                 dst.vehicle     = ToArchetype(src.vehicle);
-                dst.look = static_cast<int>(src.look & 0x1FFFFu);
+                dst.look = CleanLook(static_cast<LookCode>(src.look & static_cast<uint64_t>(kLookMask)));
                 dst.pingMs      = src.pingMs;
                 std::strncpy(dst.name, src.name, sizeof(dst.name) - 1);
                 dst.name[sizeof(dst.name) - 1] = '\0';
@@ -2220,6 +2550,30 @@ void NetSession::HandleIncomingPacket(int peerIdx, const uint8_t* data, size_t l
             NetDmPedPacket p{};
             std::memcpy(&p, body, sizeof(p));
             incomingPeds_.push_back(p);
+            break;
+        }
+        case MsgVoiceFlags: {
+            if (role_ != NetRole::Host || backend_ != NetBackend::EosP2P || peerIdx < 0 || blen < 1) break;
+            const int slot = impl_->peers[peerIdx].playerSlot;
+            if (slot <= 0 || slot >= kVoiceSlots) break;
+            const uint8_t flags = body[0] & (VoiceFlagOn | VoiceFlagKill | VoiceFlagTalk);
+            const bool changed = flags != voiceFlags_[slot];
+            voiceFlags_[slot] = flags;
+            if (changed) HostBroadcastVoice();
+            break;
+        }
+        case MsgVoiceRoster: {
+#ifdef HAVE_EOS_SDK
+            if (role_ != NetRole::Client || backend_ != NetBackend::EosP2P || blen < sizeof(PayloadVoiceRoster) || !impl_->eos.voiceOk) break;
+            PayloadVoiceRoster p{};
+            std::memcpy(&p, body, sizeof(p));
+            for (int i = 0; i < kVoiceSlots; ++i) {
+                p.user[i][sizeof(p.user[i]) - 1] = '\0';
+                if (i == localSlot_) continue;
+                voiceFlags_[i] = p.flags[i] & (VoiceFlagOn | VoiceFlagKill | VoiceFlagTalk);
+                impl_->voiceUser[i] = p.user[i][0] ? impl_->eos.ProductUserId_FromString(p.user[i]) : nullptr;
+            }
+#endif
             break;
         }
         default:

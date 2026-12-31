@@ -26,7 +26,10 @@ COMMANDES (par défaut)
   Frein à main    : Espace                        X
   Caméra          : C                             Y
   Vue arrière     : V                             Clic stick gauche (L3)
+  Klaxon          : H                             Croix haut
   Classement      : Tab (maintenir)               Select
+  Parler (voix)   : T (maintenir)                 Clic stick droit (R3)
+  Couper le micro : N                             -
   Pause           : Echap ou P                    Start
   Plein écran     : F11                           -
 
@@ -54,6 +57,19 @@ interne (50 à 100 %).
   Bas n'en ont pas besoin.
   Photos : Poly Haven (polyhaven.com), licence CC0.
 
+LE GARAGE ET LES NIVEAUX
+------------------------------------------------------------------------
+- Cliquer sur la carte du pilote dans le menu principal, ou sur l'image de la
+  voiture dans « Préparer le combat ».
+- Chacun des trois véhicules a son réglage : carrosserie, style, peinture, pays,
+  accessoire, klaxon, effet de kill, pare-chocs à pointes. « Copier sur les deux
+  autres » donne le même aux trois. Il sert en solo et en multijoueur.
+- 40 niveaux de pilote, au moins une récompense à chacun, et six défis. Ce qui
+  est verrouillé se voit et s'écoute déjà, avec le niveau ou le défi demandé.
+- Le pays choisit à la fois le drapeau (peinture DRAPEAU) et l'hymne (klaxon
+  HYMNE NATIONAL), douze pays en tout.
+- Rien n'avantage en combat, sauf les pointes, libres pour tous.
+
 LE JEU
 ------------------------------------------------------------------------
 - Solo contre 5 à 11 voitures pilotées par l'ordinateur, ou jusqu'à 8 joueurs.
@@ -69,10 +85,15 @@ LE JEU
 - Ambiance « Dynamique » : le jour, la nuit et la météo changent en cours de
   partie. Les ambiances fixes restent disponibles.
 - Pads orange : arme spéciale. Pads verts : réparation.
-- Durée, limite de kills, ville et ambiance au choix.
+- Durée, limite de kills, ville et ambiance au choix. Le plan de la ville est
+  tiré au hasard à chaque partie ; en ligne, tout le monde joue dans la ville de
+  l'hôte. Son numéro est affiché : à donner si vous signalez un problème.
+- Mines : une lampe rouge les signale jusqu'à 150 m et un disque montre leur zone.
+  Un bip discret prévient quand vous roulez droit dessus. Rien sur la carte.
+- Les sons viennent du bon côté et baissent avec la distance.
 - Nitro : la jauge remonte en frôlant voitures et murs à grande vitesse, et à
   chaque kill.
-- Pare-chocs à pointes (à monter en préparant le combat) : embroche jusqu'à 8
+- Pare-chocs à pointes (à monter dans le Garage) : embroche jusqu'à 8
   piétons. Plus la brochette est longue, plus vos points sont multipliés. Un gros
   choc les décroche, une explosion fait tout perdre. L'option « Sang » se coupe
   dans Options > Affichage.
@@ -93,6 +114,10 @@ LE JEU
 - Frappe orbitale : elle se gagne en détruisant le convoi blindé ou la citerne en or, qui passe toutes les 2 minutes.
   Quittez les cercles rouges ou descendez dans un tunnel : la frappe tombe
   2,5 secondes après l'alerte.
+- Mortier orbital (largage orbital seulement) : un clic, six obus à la suite.
+  Chacun cherche tout seul une voiture à moins de 250 m du tireur et la détruit.
+  Tout le monde est prévenu. Pour s'en sortir : leurres, tunnel ou gros freinage
+  au dernier moment. Les immeubles arrêtent les obus.
 - Contour rouge : adversaire. Contour doré : le plus recherché.
 
 MISES A JOUR
@@ -115,6 +140,24 @@ EOSSDK-Win64-Shipping.dll dans le même dossier. Aucun compte Epic nécessaire.
   le même navigateur, ou tapent l'adresse IP de l'hôte. Port UDP 27055 : si
   Windows demande l'autorisation du pare-feu, accepter les réseaux privés.
 - Vérifier la connexion Epic : run.cmd --eos-check
+
+VOIX ENTRE LES JOUEURS (en ligne seulement, pas en réseau local)
+------------------------------------------------------------------------
+Coupée au départ. La question est posée une seule fois, à l'entrée du premier
+salon en ligne. Tout se règle ensuite dans Options > Voix (aussi dans le salon et
+dans le menu Pause).
+- Trois modes : coupée, touche pour parler (T) ou micro ouvert.
+- Voix de proximité : on s'entend bien jusqu'à 15 m, puis de moins en moins,
+  jusqu'au silence à 90 m. Dans le salon, tout le monde s'entend.
+- Voix après un kill : quand un joueur en détruit un autre, leurs deux micros
+  s'ouvrent 2,5 secondes, sans touche et sans distance. Seulement si les deux
+  l'ont acceptée. Elle se coupe à part, sans couper le reste de la voix.
+- Un voyant rouge « MICRO OUVERT » reste affiché tant que votre micro est ouvert.
+  N le coupe à tout moment. Il se ferme aussi quand vous quittez la fenêtre.
+- On peut ne plus entendre un joueur : ligne à son nom dans la page Voix.
+- Les voix passent par les serveurs d'Epic Games et arrivent à tous les joueurs du
+  salon qui ont activé la voix ; c'est leur jeu qui ne fait entendre que les
+  joueurs proches ou l'adversaire du kill. Le jeu n'enregistre rien.
 
 TRACES SUR LE PC
 ------------------------------------------------------------------------

@@ -5,6 +5,7 @@
 #include "external/glad.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -73,7 +74,7 @@ uniform vec4 uStreetLightColor;  // rgb=tint, w=range (m)
 uniform vec4 uStyle;             // x=celShading (0/1), y=postProcess (0/1), z=halftone cell size (px), w=unused
 uniform vec4 uSnow;              // x=snowIntensity, y=snowAccum, z=unused, w=unused
 uniform vec4 uCarDamage;         // x=front, y=rear, z=left (+X), w=right (-X) in 0..1 (0 for non-car meshes)
-uniform vec4 uCarPaint;          // x=pattern, y=seed, z=unused, w=wear (car paint only, material mode 9)
+uniform vec4 uCarPaint;          // x=pattern, y=seed, z=special paint, w=wear (car paint only, material mode 9)
 uniform vec3 uCarColB;
 uniform vec3 uCarColC;
 uniform vec4 uCarLines;          // Panel gaps: door front z, door rear z, sill y, bonnet rear z
@@ -325,6 +326,102 @@ vec3 smoothRefl(vec2 uv, float lod) {
     return mix(r[0], r[1], lod - l0);
 }
 
+// Funny paints that draw the whole body: flag, disco ball, cow, watermelon, cheese, zebra. P in metres, nose = +Z, left = +X
+vec3 flagColor(float c, vec2 uv, vec2 size) { // uv from the top left corner of the flag, size in metres
+    vec2  q = vec2(uv.x - 0.5, 0.5 - uv.y) * size;
+    float s = min(size.x, size.y);
+    vec3  white = vec3(0.92), red = vec3(0.80, 0.04, 0.08), blue = vec3(0.02, 0.10, 0.48), yellow = vec3(0.98, 0.74, 0.04), black = vec3(0.03);
+    if (c < 0.5)  return uv.x < 0.333 ? blue : (uv.x < 0.667 ? white : red);
+    if (c < 1.5)  return uv.x < 0.333 ? black : (uv.x < 0.667 ? yellow : red);
+    if (c < 2.5)  { vec2 a = abs(q) / s; return max(a.x, a.y) < 0.32 && min(a.x, a.y) < 0.10 ? white : red; }
+    if (c < 3.5)  return uv.y < 0.333 ? black : (uv.y < 0.667 ? red : yellow);
+    if (c < 4.5)  return uv.x < 0.333 ? vec3(0.0, 0.42, 0.18) : (uv.x < 0.667 ? white : red);
+    if (c < 5.5)  return abs(uv.y - 0.5) < 0.25 ? yellow : red;
+    if (c < 6.5)  {
+        vec2  a = abs(uv * 2.0 - 1.0), m = abs(q) / s;
+        float d = abs(a.x - a.y), h = min(m.x, m.y);
+        return h < 0.10 ? red : (h < 0.17 ? white : (d < 0.075 ? red : (d < 0.22 ? white : blue)));
+    }
+    if (c < 7.5)  return min(abs(uv.x - 0.36) * size.x, abs(q.y)) < 0.10 * s ? yellow : vec3(0.0, 0.26, 0.56);
+    if (c < 8.5)  {
+        if (uv.x < 0.42 && uv.y < 0.54) {
+            vec2 g = uv * vec2(6.0 / 0.42, 5.0 / 0.54), f = (fract(g) - 0.5) * size * vec2(0.42 / 6.0, 0.54 / 5.0);
+            return length(f) < 0.030 * s ? white : vec3(0.04, 0.09, 0.34);
+        }
+        return mod(floor(uv.y * 13.0), 2.0) < 0.5 ? red : white;
+    }
+    if (c < 9.5)  {
+        if (abs(uv.x - 0.5) > 0.27) return red;
+        vec2 p = vec2(abs(q.x), q.y + 0.04 * s) / s; // Maple leaf: one lobe up, two on each side, a stem
+        bool leaf = p.x < 0.016 && p.y < 0.0 && p.y > -0.30;
+        for (int k = 0; k < 3; ++k) {
+            float a = k == 0 ? 0.0 : (k == 1 ? 0.92 : 1.72), len = k == 0 ? 0.40 : (k == 1 ? 0.37 : 0.24);
+            float along = (p.x * sin(a) + p.y * cos(a)) / len, off = abs(p.x * cos(a) - p.y * sin(a));
+            leaf = leaf || (along > -0.1 && off < 0.115 * min(0.55 + 1.1 * along, 2.3 * (1.0 - along)));
+        }
+        return leaf ? red : white;
+    }
+    if (c < 10.5) {
+        vec2 a = abs(uv - 0.5); float r = length(q) / s;
+        if (r < 0.21) return abs(length(q / s - vec2(-0.05, -0.32)) - 0.36) < 0.022 ? white : blue;
+        return a.x / 0.44 + a.y / 0.42 < 1.0 ? yellow : vec3(0.0, 0.42, 0.16);
+    }
+    return length(q) < 0.30 * s ? red : white;
+}
+
+vec3 funnyPaint(float fin, float land, vec2 tops, vec3 P, vec3 nl, vec3 N, vec3 V, float ps, float pw, float t, inout vec3 glow) {
+    vec2 pq = nl.y > 0.6 ? P.zx : (nl.x > 0.5 ? P.zy : P.xy);
+    if (fin < 8.5) {
+        // Same left edge (+X) on the bonnet, roof, grille and tail: the colours carry on from one panel to the next.
+        // Upright stripes (France, Belgium, Italy) go down the sides too, like a cloth laid over the car
+        float u = 0.5 - P.x / 1.9, low = uCarLines.z - 0.12;
+        if (land < 1.5 || (land > 3.5 && land < 4.5)) return flagColor(land, vec2(u, 0.5), vec2(1.9, 1.0));
+        if (nl.y > 0.6) return P.z > 0.6 ? flagColor(land, vec2(u, (2.3 - P.z) / 1.7), vec2(1.9, 1.7)) : flagColor(land, vec2(u, (0.6 - P.z) / 2.9), vec2(1.9, 2.9));
+        if (nl.x > 0.5) { float h = tops.x - low; return flagColor(land, vec2(0.5 - sign(P.x) * P.z / 4.6, (tops.x - P.y) / h), vec2(4.6, h)); }
+        float top = P.z > 0.0 ? 1.15 : tops.y;
+        return flagColor(land, vec2(u, (top - P.y) / (top - low)), vec2(1.9, top - low));
+    }
+    if (fin < 9.5) { // Disco ball: each tile is a small mirror turned its own way
+        vec2  c = pq * 11.0, id = floor(c), f = abs(fract(c) - 0.5);
+        float h = hash21(id + floor(ps)), h2 = hash21(id * 1.7 + 5.3);
+        vec3  R = reflect(-V, normalize(N + 0.55 * (vec3(h, h2, hash21(id + 9.1)) - 0.5)));
+        float far = smoothstep(0.03, 0.10, pw);
+        float sky = smoothstep(-0.3, 0.9, R.y);
+        vec3  lamp = 0.5 + 0.5 * cos(6.2832 * (h * 0.9 + t * 0.10 + 0.35 * R.x + vec3(0.0, 0.33, 0.67)));
+        float spot = pow(max(0.0, sin(5.0 * R.x + 4.0 * R.z + t * 1.6 + h * 6.28)), 10.0);
+        float tile = 1.0 - smoothstep(0.42, 0.47, max(f.x, f.y)) * (1.0 - far);
+        glow = lamp * mix(spot * 1.55, 0.22, far) * tile;
+        return mix(vec3(0.16, 0.17, 0.21), vec3(0.80, 0.84, 0.92), sky) * mix(vec3(1.0), 0.45 + lamp, 0.45) * mix(0.10, 1.0, tile);
+    }
+    if (fin < 10.5) { // Cow
+        float n = fbm2(pq * 1.35 + ps + (nl.y > 0.6 ? 0.0 : 7.0));
+        return mix(vec3(0.90, 0.89, 0.86), vec3(0.030, 0.026, 0.026), smoothstep(0.515 - pw, 0.525 + pw, n));
+    }
+    if (fin < 11.5) { // Watermelon: striped skin, red flesh and seeds at both ends
+        if (nl.y < 0.6 && nl.x < 0.5) {
+            vec2 c = P.xy * vec2(7.0, 6.0) + vec2(0.5 * mod(floor(P.y * 6.0), 2.0), 0.0), f = (fract(c) - 0.5) * vec2(1.0, 0.7);
+            float seed = 1.0 - smoothstep(0.10, 0.13, length(f + 0.10 * (hash21(floor(c)) - 0.5)));
+            return mix(vec3(0.80, 0.07, 0.10), vec3(0.04, 0.02, 0.02), seed);
+        }
+        float lane = (nl.y > 0.6 ? P.x : P.y * 1.15 + 3.0) * 2.7 + 0.42 * noise2D(vec2(P.z * 2.4 + ps, P.x + P.y)) + 0.16 * noise2D(vec2(P.z * 9.0, P.y * 3.0));
+        float band = abs(fract(lane) - 0.5);
+        return mix(vec3(0.020, 0.115, 0.030), vec3(0.24, 0.52, 0.12) * (0.85 + 0.3 * noise2D(pq * 13.0)), smoothstep(0.20, 0.28, band));
+    }
+    if (fin < 12.5) { // Cheese: round holes with their lit lower edge
+        vec3 col = vec3(0.94, 0.66, 0.13) * (0.93 + 0.12 * noise2D(pq * 5.0));
+        for (int k = 0; k < 2; ++k) {
+            vec2  c = pq * (k == 0 ? 2.1 : 4.6) + ps + float(k) * 4.7, id = floor(c);
+            float h = hash21(id + float(k) * 3.0), r = 0.16 + 0.20 * h;
+            vec2  d = fract(c) - (0.38 + 0.24 * vec2(h, hash21(id + 8.2)));
+            float in1 = (1.0 - smoothstep(r - 0.03, r, length(d))) * step(0.30, h);
+            col = mix(col, mix(vec3(0.42, 0.21, 0.02), vec3(0.76, 0.46, 0.07), smoothstep(-r, r, -d.y)), in1);
+        }
+        return col;
+    }
+    float bend = noise2D(vec2(P.z * 1.1 + ps, P.y * 1.3 + abs(P.x))) * 1.9 + noise2D(pq * 3.1 + ps) * 0.55; // Zebra
+    float w = sin((P.z * 1.55 + (nl.y > 0.6 ? abs(P.x) * 0.9 : (1.0 - P.y) * 0.45) + bend * 0.55) * 6.2832);
+    return mix(vec3(0.90, 0.89, 0.86), vec3(0.028), smoothstep(-0.05 - pw * 6.0, 0.05 + pw * 6.0, w));
+}
 void main() {
     // Leaves cut out of their cards: twigs of a tree, or the leaflets of a palm frond
     bool leafCard = (uRenderFlags.z < 0.5 && uRenderFlags.w > 0.2 && uRenderFlags.w < 0.5 && fragTexCoord.x > 9.5);
@@ -637,6 +734,7 @@ void main() {
         base.rgb = mix(base.rgb, deepC, holeIn);
     }
     bool carPaint = (matMode > 8.5);
+    vec3 paintGlow = vec3(0.0);
     if (carPaint) {
         vec3 P  = fragLocalPos;
         vec3 nl = abs(normalize(cross(dFdx(P), dFdy(P)) + vec3(1e-7)));
@@ -683,6 +781,51 @@ void main() {
         }
         base.rgb = mix(base.rgb, uCarColB * fragColor.rgb, clamp(m2, 0.0, 1.0));
         base.rgb = mix(base.rgb, uCarColC * fragColor.rgb, clamp(m3, 0.0, 1.0));
+        float fin = mod(uCarPaint.z, 32.0), land = mod(floor(uCarPaint.z / 32.0), 16.0);
+        vec2  tops = vec2(mod(floor(uCarPaint.z / 512.0), 64.0), floor(uCarPaint.z / 32768.0)) * 0.05; // Height of the flag on the sides, at the back
+        if (fin > 0.5) { // Special paints: the pattern stays readable underneath
+            m2 = clamp(m2, 0.0, 1.0); m3 = clamp(m3, 0.0, 1.0);
+            vec2  pq  = nl.y > 0.6 ? P.zx : (nl.x > 0.5 ? P.zy : P.xy);
+            float pw  = max(fwidth(pq.x), fwidth(pq.y)), shade = fragColor.r;
+            if (fin < 1.5) {          // Carbon: crossed fibres, the first colour kept as a trim
+                vec2  c = pq * 26.0;
+                float w = mod(floor(c.x) + floor(c.y), 2.0) > 0.5 ? fract(c.x) : fract(c.y);
+                float fib = mix(0.75, 0.45 + 0.9 * sin(w * 3.1416), 1.0 - smoothstep(0.008, 0.030, pw));
+                base.rgb = mix(vec3(0.105, 0.110, 0.125) * fib * shade, base.rgb, m3 * 0.9 + (1.0 - m3) * m2 * 0.30);
+            } else if (fin < 2.5) {   // Chameleon: the colour turns with the angle
+                float nv = max(dot(N, V), 0.0);
+                vec3  h  = 0.5 + 0.5 * cos(6.2832 * (nv * 0.95 + ps * 0.13 + 0.10 * P.z + vec3(0.0, 0.33, 0.67)));
+                base.rgb = h * h * mix(1.0, 0.40, m2) * shade;
+            } else if (fin < 3.5) {   // Neon: black body, tubes of light along the panels
+                vec3  tube = uCarColC / max(0.2, max(uCarColC.r, max(uCarColC.g, uCarColC.b)));
+                float d = nl.y > 0.6 ? min(abs(ax - 0.42), abs(fract(P.z / 1.1 + 0.5) - 0.5) * 1.1) : min(abs(P.y - 0.64), abs(fract(P.z / 0.9 + 0.5) - 0.5) * 0.9);
+                base.rgb = vec3(0.012, 0.012, 0.016) * shade + base.rgb * 0.035;
+                paintGlow = tube * (1.5 * (1.0 - smoothstep(0.010 + pw * 0.5, 0.022 + pw, d)) + 0.10 * exp(-d * 20.0)) * (0.88 + 0.12 * sin(wTime * 3.0 + P.z * 2.0));
+            } else if (fin < 4.5) {   // Chrome: horizon mirrored in the metal
+                float up = reflect(-V, N).y;
+                vec3  m  = mix(vec3(0.16, 0.17, 0.20), vec3(0.86, 0.90, 0.96), smoothstep(-0.12, 0.10, up)) * mix(1.0, 0.72, smoothstep(0.35, 0.95, up));
+                base.rgb = m * mix(vec3(1.0), 0.35 + 0.65 * uCarColB, m2) * mix(vec3(1.0), uCarColC, m3) * shade;
+            } else if (fin < 5.5) {   // Gold
+                float up = reflect(-V, N).y;
+                vec3  g  = mix(mix(vec3(1.0, 0.70, 0.20), vec3(0.50, 0.27, 0.05), m2), vec3(1.0, 0.93, 0.70), m3);
+                base.rgb = g * (0.55 + 0.55 * smoothstep(-0.15, 0.25, up)) * shade;
+            } else if (fin < 6.5) {   // Lava under a crust of rock
+                float n1 = fbm2(pq * 2.6 + ps), n2 = fbm2(pq * 6.0 - ps);
+                float crack = 1.0 - smoothstep(0.0, 0.075 + pw, abs(n1 + 0.25 * n2 - 0.62));
+                base.rgb = vec3(0.075, 0.062, 0.060) * (0.6 + 0.8 * n2) * shade;
+                paintGlow = mix(vec3(1.25, 0.16, 0.02), vec3(1.6, 0.85, 0.18), crack * crack) * crack * (0.80 + 0.20 * sin(wTime * 1.7 + n1 * 20.0));
+            } else if (fin > 7.5) {
+                base.rgb = funnyPaint(fin, land, tops, P, nl, N, V, ps, pw, wTime, paintGlow) * shade;
+            } else {                  // Galaxy: nebulae and twinkling stars
+                float n1 = fbm2(pq * 1.5 + ps), n2 = fbm2(pq * 2.3 + ps * 1.7 + 11.0);
+                base.rgb = vec3(0.030, 0.025, 0.085) * shade;
+                paintGlow = (vec3(0.62, 0.10, 0.75) * smoothstep(0.42, 0.78, n1) + vec3(0.06, 0.34, 0.85) * smoothstep(0.45, 0.80, n2)) * 0.75;
+                vec2  c  = pq * 21.0, id = floor(c);
+                float hs = hash21(id + floor(ps));
+                float st = step(0.86, hs) * (1.0 - smoothstep(0.05, 0.20 + pw * 8.0, length(fract(c) - 0.5))) * (1.0 - smoothstep(0.02, 0.05, pw));
+                paintGlow += vec3(1.3, 1.35, 1.5) * st * (0.55 + 0.45 * sin(wTime * 2.5 + hs * 90.0));
+            }
+        }
 
         // Gaps between the panels
         float lw = 0.005 + 0.6 * max(fwidth(P.z), fwidth(P.y));
@@ -700,6 +843,7 @@ void main() {
         float rust = smoothstep(0.80 - 0.16 * wear, 0.88 - 0.14 * wear, fbm2(P.zy * 6.3 + P.x * 3.0 + ps * 1.7)) * step(0.30, wear);
         base.rgb = mix(base.rgb, vec3(0.26, 0.125, 0.06) * fragColor.r, rust * 0.85);
         carGloss *= (1.0 - dirt * 0.9) * (1.0 - rust);
+        paintGlow *= (1.0 - dirt) * (1.0 - gap);
     }
 
     if (adv && carPaint) { // Mud thrown up by the wheels on a wet day
@@ -1196,6 +1340,8 @@ void main() {
         lit += sign * hz * smoothstep(0.42, 0.78, n2) * fre * mir * artifOn * urbanGlow * 0.95;
         lit += base.rgb * 0.13 * artifOn; // Bounce light of the city: shapes stay readable at night
     }
+
+    if (carPaint) lit += paintGlow * mix(0.55, 1.0, artifOn);
 
     // Stylized cel-shading (optional): 3-band quantized lighting respecting day/night ambient, glass, optics & lit windows
     bool celSkipMat = isWater || (matMode > 1.5 && matMode < 2.5) || (matMode > 3.5 && matMode < 4.5) || isLitWindow || isSelfLitOptic;
@@ -2588,7 +2734,7 @@ void Renderer::BuildLightingShader() {
         locScreen_ = GetShaderLocation(lightingShader_, "uScreen");   locOccN_ = GetShaderLocation(lightingShader_, "uOccN");
         locShVP_[0] = GetShaderLocation(lightingShader_, "uShVP0");   locShVP_[1] = GetShaderLocation(lightingShader_, "uShVP1");
         locOccC_ = GetShaderLocation(lightingShader_, "uOccC");       locOccF_ = GetShaderLocation(lightingShader_, "uOccF");
-        locOccU_ = GetShaderLocation(lightingShader_, "uOccU");
+        locOccU_ = GetShaderLocation(lightingShader_, "uOccU");       locGlowP_ = GetShaderLocation(lightingShader_, "uGlowP");
 
         sunDir_ = Vector3Normalize(Vector3{ 0.55f, 0.82f, 0.38f });
         Vector3 fogCol{ 0.42f, 0.78f, 0.99f };
@@ -2699,6 +2845,10 @@ void Renderer::BuildStyleShaders() {
         locPostGrade_ = GetShaderLocation(postShader_, "uGrade");
         locPostFx_    = GetShaderLocation(postShader_, "uFx");
         locPostRes_   = GetShaderLocation(postShader_, "uRes");
+        locPostAux_   = GetShaderLocation(postShader_, "uAuxOn");
+        locPostShadowTint_ = GetShaderLocation(postShader_, "uShadowTint");
+        locPostHighTint_   = GetShaderLocation(postShader_, "uHighTint");
+        locPostGlowTex_    = GetShaderLocation(postShader_, "uGlowTex");
         float zero2[2] = { 0.0f, 0.0f };
         float zero4[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
         float one4[4]  = { 1.0f, 1.0f, 1.0f, 1.0f };
@@ -2718,6 +2868,9 @@ void Renderer::BuildStyleShaders() {
         fxShader_.locs[SHADER_LOC_MATRIX_MVP] = GetShaderLocation(fxShader_, "mvp");
         locFxMode_ = GetShaderLocation(fxShader_, "uFxMode");
         locFxTime_ = GetShaderLocation(fxShader_, "uFxTime");
+        locFxSoft_ = GetShaderLocation(fxShader_, "uFxSoft");     locFxScreen_   = GetShaderLocation(fxShader_, "uFxScreen");
+        locFxLight_ = GetShaderLocation(fxShader_, "uFxLight");   locFxLightCol_ = GetShaderLocation(fxShader_, "uFxLightCol");
+        locFxZone_ = GetShaderLocation(fxShader_, "uFxZone");
         float zero = 0.0f;
         SetShaderValue(fxShader_, locFxMode_, &zero, SHADER_UNIFORM_FLOAT);
         SetShaderValue(fxShader_, locFxTime_, &zero, SHADER_UNIFORM_FLOAT);
@@ -2868,9 +3021,9 @@ void Renderer::RunPostPasses(const PostPassParams& pp, const Settings& settings)
     SetShaderValue(postShader_, locPostFx_,    fx,          SHADER_UNIFORM_VEC4);
     SetShaderValue(postShader_, locPostRes_,   res,         SHADER_UNIFORM_VEC4);
     const float aux[4] = { pp.aux ? 1.0f : 0.0f, pp.contrast, pp.grain, 0.80f };
-    SetShaderValue(postShader_, GetShaderLocation(postShader_, "uAuxOn"),      aux,           SHADER_UNIFORM_VEC4);
-    SetShaderValue(postShader_, GetShaderLocation(postShader_, "uShadowTint"), pp.shadowTint, SHADER_UNIFORM_VEC3);
-    SetShaderValue(postShader_, GetShaderLocation(postShader_, "uHighTint"),   pp.highTint,   SHADER_UNIFORM_VEC3);
+    SetShaderValue(postShader_, locPostAux_,        aux,           SHADER_UNIFORM_VEC4);
+    SetShaderValue(postShader_, locPostShadowTint_, pp.shadowTint, SHADER_UNIFORM_VEC3);
+    SetShaderValue(postShader_, locPostHighTint_,   pp.highTint,   SHADER_UNIFORM_VEC3);
     if (pp.aux) real_.BindAux();
 
     auto applyUniforms = [&](int mode, const float* texel) {
@@ -2918,7 +3071,7 @@ void Renderer::RunPostPasses(const PostPassParams& pp, const Settings& settings)
         BeginBlendMode(BLEND_ALPHA);
         ClearBackground(BLACK);
         const int unit = Realism::kUnitAux;
-        SetShaderValue(postShader_, GetShaderLocation(postShader_, "uGlowTex"), &unit, SHADER_UNIFORM_INT);
+        SetShaderValue(postShader_, locPostGlowTex_, &unit, SHADER_UNIFORM_INT);
         glActiveTexture(GL_TEXTURE0 + unit); glBindTexture(GL_TEXTURE_2D, bloomA_.texture.id); glActiveTexture(GL_TEXTURE0);
         BeginShaderMode(postShader_);
         applyUniforms(6, sceneTexel);
@@ -3011,9 +3164,10 @@ void Renderer::SetCarDamageUniform(const DmCar* car) const {
     uniformCacheReady_ = true;
 }
 
-void Renderer::SetCarPaintUniform(const CarLook& look, const Vector4& lines, bool charred) const {
+void Renderer::SetCarPaintUniform(const CarLook& look, const Vector4& lines, const Vector2& flagTops, bool charred) const {
     if (!shaderLoaded_) return;
-    const float p[4]  = { charred ? 0.0f : static_cast<float>(look.pattern), look.seed, 0.0f, charred ? 1.0f : look.wear };
+    const int tops = look.finish == kPaintFlag ? 512 * std::clamp(static_cast<int>(flagTops.x * 20.0f + 0.5f), 0, 63) + 32768 * std::clamp(static_cast<int>(flagTops.y * 20.0f + 0.5f), 0, 63) : 0; // Steps of 5 cm
+    const float p[4]  = { charred ? 0.0f : static_cast<float>(look.pattern), look.seed, charred ? 0.0f : static_cast<float>(look.finish + 32 * look.country + tops), charred ? 1.0f : look.wear };
     const float b3[3] = { look.secondary.r / 255.0f, look.secondary.g / 255.0f, look.secondary.b / 255.0f };
     const float c3[3] = { look.tertiary.r / 255.0f, look.tertiary.g / 255.0f, look.tertiary.b / 255.0f };
     gfx::SetLit(locCarPaint_, p,      SHADER_UNIFORM_VEC4);
@@ -3027,7 +3181,8 @@ void Renderer::DrawCarShaded(const VehicleAssets& vehicles, const CarDrawState& 
     struct Ctx { const Renderer* r; bool realistic; float gloss; } ctx{ this, realistic, 0.0f };
     const CarLook look = MakeCarLook(st.arch, st.look);
     ctx.gloss = st.charred ? 0.05f : look.gloss;
-    SetCarPaintUniform(look, vehicles.GetCar(st.arch, st.look).doorLines, st.charred);
+    const VehicleModelSet& model = vehicles.GetCar(st.arch, st.look);
+    SetCarPaintUniform(look, model.doorLines, model.flagTops, st.charred);
     vehicles.DrawCar(st, [](VehicleMaterialLayer layer, void* user) {
         const Ctx& c = *static_cast<const Ctx*>(user);
         static const float kMode[5] = { 9.0f, 0.0f, 6.0f, 5.0f, 4.0f };
@@ -3043,9 +3198,10 @@ static CarDrawState MakeDrawState(const DmCar& c, const VehicleVisualDamage& vd,
     st.recoil = std::clamp(1.0f - c.sinceShot / 0.06f, 0.0f, 1.0f);
     st.weapon = c.mountWeapon;      st.deploy = c.alive ? c.mountDeploy : 0.0f;
     st.ammo   = (c.mountWeapon == c.secondaryWeapon) ? c.secondaryAmmo : 0;
-    if (c.mountWeapon == DmWeaponKind::SuperOrbital) st.ammo = (c.secondaryWeapon == DmWeaponKind::SuperOrbital && c.secondaryAmmo > 0) ? kDM.superSalvoCount : c.superSalvoLeft;
+    if (c.mountWeapon == DmWeaponKind::SuperOrbital) st.ammo = (c.secondaryWeapon == DmWeaponKind::SuperOrbital && c.secondaryAmmo > 0) ? kDM.mortarShells : c.mortarLeft;
     st.launchKick = c.launchKick;   st.launcherYaw = c.launcherYaw; st.launcherRise = c.launcherRise; st.hatch = c.mountWeapon == DmWeaponKind::Mines ? std::clamp(c.secondaryCd / 0.25f, 0.0f, 1.0f) : 0.0f;  
     st.cockpit = cockpit;           st.charred = !c.alive;        st.farAway = farAway;
+    st.time = vd.animTime;          st.sinceKill = c.sinceKill;
     st.damage = &vd;
     return st;
 }
@@ -3104,11 +3260,12 @@ static void DrawSoftPart(Color c) {
         ready = true;
     }
     rlBegin(RL_QUADS);
+    if (gLitBlocks) rlColor4ub(c.r, c.g, c.b, c.a);
     for (int j = 0; j < kV; ++j) for (int i = 0; i < kU; ++i) {
         const int q[4][2] = { { j, i }, { j, i + 1 }, { j + 1, i + 1 }, { j + 1, i } };
         for (const auto& k : q) {
             const Vector3 n = nor[k[0]][k[1]], v = pos[k[0]][k[1]];
-            if (gLitBlocks) { rlColor4ub(c.r, c.g, c.b, c.a); rlNormal3f(n.x, n.y, n.z); }
+            if (gLitBlocks) rlNormal3f(n.x, n.y, n.z);
             else { const float s = 0.62f + 0.38f * n.y; rlColor4ub(static_cast<unsigned char>(c.r * s), static_cast<unsigned char>(c.g * s), static_cast<unsigned char>(c.b * s), c.a); }
             rlVertex3f(v.x, v.y, v.z);
         }
@@ -3117,28 +3274,43 @@ static void DrawSoftPart(Color c) {
 }
 
 // Lump of masonry: irregular facets, the broken faces are paler than the painted one
-static void DrawRubble(float size, Color c, uint32_t seed) {
-    constexpr int kU = 7, kV = 5;
-    auto rnd = [&](int i, int j) { uint32_t h = seed * 374761393u + static_cast<uint32_t>(i % kU) * 668265263u + static_cast<uint32_t>(j) * 2246822519u; h = (h ^ (h >> 13)) * 1274126177u; return static_cast<float>((h >> 8) & 1023u) / 1023.0f; };
-    const float fx = 0.75f + 0.6f * rnd(1, 9), fy = 0.45f + 0.5f * rnd(2, 9), fz = 0.75f + 0.6f * rnd(3, 9);
-    auto pt = [&](int i, int j) {
-        const float a = PI * (static_cast<float>(j) / kV - 0.5f), b = 2.0f * PI * (static_cast<float>(i % kU) + 0.5f * rnd(i, 7)) / kU, r = (j == 0 || j == kV) ? 0.42f : 0.42f + 0.26f * rnd(i, j);
-        return Vector3{ size * fx * r * std::cos(a) * std::sin(b), size * fy * r * std::sin(a), size * fz * r * std::cos(a) * std::cos(b) };
-    };
+struct RubbleShape { // Drawn from its number, once for all
+    static constexpr int kU = 7, kV = 5;
+    float fx, fy, fz, r[kV + 1][kU], sinB[kU], cosB[kU], paint[kV][kU], light[kV][kU];
+    explicit RubbleShape(uint32_t seed) {
+        auto rnd = [&](int i, int j) { uint32_t h = seed * 374761393u + static_cast<uint32_t>(i % kU) * 668265263u + static_cast<uint32_t>(j) * 2246822519u; h = (h ^ (h >> 13)) * 1274126177u; return static_cast<float>((h >> 8) & 1023u) / 1023.0f; };
+        fx = 0.75f + 0.6f * rnd(1, 9); fy = 0.45f + 0.5f * rnd(2, 9); fz = 0.75f + 0.6f * rnd(3, 9);
+        for (int i = 0; i < kU; ++i) {
+            const float b = 2.0f * PI * (static_cast<float>(i) + 0.5f * rnd(i, 7)) / kU;
+            sinB[i] = std::sin(b); cosB[i] = std::cos(b);
+            for (int j = 0; j <= kV; ++j) r[j][i] = (j == 0 || j == kV) ? 0.42f : 0.42f + 0.26f * rnd(i, j);
+            for (int j = 0; j < kV; ++j) { paint[j][i] = rnd(i + 3, j + 20) > 0.68f ? 0.0f : 0.8f; light[j][i] = 0.75f + 0.35f * rnd(i, j + 11); }
+        }
+    }
+};
+static void DrawRubble(float size, Color c, size_t number) {
+    constexpr int kU = RubbleShape::kU, kV = RubbleShape::kV;
+    static std::vector<RubbleShape> shapes;
+    while (shapes.size() <= number) shapes.emplace_back(static_cast<uint32_t>(shapes.size()) * 7u + 3u);
+    const RubbleShape& s = shapes[number];
+    Vector3 pt[kV + 1][kU];
+    for (int j = 0; j <= kV; ++j) {
+        const float a = PI * (static_cast<float>(j) / kV - 0.5f), ca = std::cos(a), sa = std::sin(a);
+        for (int i = 0; i < kU; ++i) pt[j][i] = { size * s.fx * s.r[j][i] * ca * s.sinB[i], size * s.fy * s.r[j][i] * sa, size * s.fz * s.r[j][i] * ca * s.cosB[i] };
+    }
     rlBegin(RL_QUADS);
     for (int j = 0; j < kV; ++j) for (int i = 0; i < kU; ++i) {
-        const Vector3 p[4] = { pt(i, j), pt(i + 1, j), pt(i + 1, j + 1), pt(i, j + 1) };
-        Vector3 n = Vector3Normalize(Vector3CrossProduct(Vector3Subtract(p[2], p[0]), Vector3Subtract(p[3], p[1])));
-        const float m = rnd(i + 3, j + 20) > 0.68f ? 0.0f : 0.8f, k = 0.75f + 0.35f * rnd(i, j + 11);
-        auto mixc = [&](unsigned char a, float g) { return std::clamp((static_cast<float>(a) * (1.0f - m) + g * m) * k, 0.0f, 255.0f); };
-        const float s = gLitBlocks ? 1.0f : 0.40f + 0.35f * (n.y + 1.0f) * 0.5f + 0.20f * std::fabs(n.x);
-        rlColor4ub(static_cast<unsigned char>(mixc(c.r, 158.0f) * s), static_cast<unsigned char>(mixc(c.g, 148.0f) * s), static_cast<unsigned char>(mixc(c.b, 136.0f) * s), 255);
+        const int next = (i + 1) % kU;
+        const Vector3 p[4] = { pt[j][i], pt[j][next], pt[j + 1][next], pt[j + 1][i] };
+        const Vector3 n = Vector3Normalize(Vector3CrossProduct(Vector3Subtract(p[2], p[0]), Vector3Subtract(p[3], p[1])));
+        const float m = s.paint[j][i], k = s.light[j][i], shade = 0.40f + 0.35f * (n.y + 1.0f) * 0.5f + 0.20f * std::fabs(n.x);
+        auto mixc = [&](unsigned char a, float g) { return static_cast<unsigned char>(std::clamp((static_cast<float>(a) * (1.0f - m) + g * m) * k, 0.0f, 255.0f) * shade); };
+        rlColor4ub(mixc(c.r, 158.0f), mixc(c.g, 148.0f), mixc(c.b, 136.0f), 255);
         rlNormal3f(n.x, n.y, n.z);
         for (const Vector3& v : p) rlVertex3f(v.x, v.y, v.z);
     }
     rlEnd();
 }
-
 bool Renderer::BuildCityModels(CityArena& city) const {
     return city.BuildGPU(lightingShader_);
 }
@@ -3226,8 +3398,9 @@ struct DmBillboards {
     Vector3 eye{};
     Vector3 right{};
     Vector3 up{};
+    const gfx::Frustum* view = nullptr; // What is entirely outside is not sent
 
-    explicit DmBillboards(const Camera3D& cam) {
+    DmBillboards(const Camera3D& cam, const gfx::Frustum& seen) : view(&seen) {
         eye = cam.position;
         Vector3 f = Vector3Normalize(Vector3Subtract(cam.target, cam.position));
         right = Vector3Normalize(Vector3CrossProduct(f, Vector3{ 0.0f, 1.0f, 0.0f }));
@@ -3236,15 +3409,23 @@ struct DmBillboards {
 
     // Soft radial sprite: opaque center fading to nothing on an octagonal rim
     void Glow(Vector3 p, float r, Color c) const {
+        if (!view->Sphere(p, std::fabs(r) * 1.1f + 2.0f)) return;
+        struct Rim { float c0, s0, c1, s1; };
+        static const std::array<Rim, 8> kRim = [] {
+            std::array<Rim, 8> t{};
+            for (int k = 0; k < 8; ++k) {
+                const float a0 = static_cast<float>(k) * (PI / 4.0f), a1 = a0 + PI / 4.0f;
+                t[static_cast<size_t>(k)] = { std::cos(a0), std::sin(a0), std::cos(a1), std::sin(a1) };
+            }
+            return t;
+        }();
         rlCheckRenderBatchLimit(72);
         rlBegin(RL_TRIANGLES);
         // Two rings: bright heart, long faint skirt (a single cone of light reads as a disc)
         const unsigned char midA = static_cast<unsigned char>(c.a * 0.26f);
-        for (int k = 0; k < 8; ++k) {
-            float a0 = static_cast<float>(k) * (PI / 4.0f);
-            float a1 = a0 + PI / 4.0f;
-            Vector3 v0 = Vector3Add(p, Vector3Add(Vector3Scale(right, std::cos(a0) * r), Vector3Scale(up, std::sin(a0) * r)));
-            Vector3 v1 = Vector3Add(p, Vector3Add(Vector3Scale(right, std::cos(a1) * r), Vector3Scale(up, std::sin(a1) * r)));
+        for (const Rim& q : kRim) {
+            const Vector3 v0 = Vector3Add(p, Vector3Add(Vector3Scale(right, q.c0 * r), Vector3Scale(up, q.s0 * r)));
+            const Vector3 v1 = Vector3Add(p, Vector3Add(Vector3Scale(right, q.c1 * r), Vector3Scale(up, q.s1 * r)));
             const Vector3 m0 = Vector3Lerp(p, v0, 0.48f), m1 = Vector3Lerp(p, v1, 0.48f);
             rlColor4ub(c.r, c.g, c.b, c.a);
             rlVertex3f(p.x, p.y, p.z);
@@ -3304,6 +3485,7 @@ struct DmBillboards {
     // Ribbon between two points, always turned towards the camera
     void Beam(Vector3 a, Vector3 b, float width, Color ca, Color cb) const {
         Vector3 axis = Vector3Subtract(b, a);
+        if (!view->Sphere(Vector3Lerp(a, b, 0.5f), 0.5f * Vector3Length(axis) + std::fabs(width) + 2.0f)) return;
         Vector3 side = Vector3CrossProduct(axis, Vector3Subtract(eye, a));
         if (Vector3LengthSqr(side) < 1e-6f) return;
         side = Vector3Scale(Vector3Normalize(side), width * 0.5f);
@@ -3321,13 +3503,25 @@ struct DmBillboards {
     }
 };
 
+// Cosine and sine all around a circle cut into segs parts, the first point given again at the end
+const Vector2* Ring(int segs) {
+    static std::vector<std::vector<Vector2>> rings;
+    const size_t n = static_cast<size_t>(segs);
+    if (rings.size() <= n) rings.resize(n + 1);
+    std::vector<Vector2>& ring = rings[n];
+    if (ring.empty()) for (int i = 0; i <= segs; ++i) {
+        const float a = 2.0f * PI * static_cast<float>(i) / static_cast<float>(segs);
+        ring.push_back({ std::cos(a), std::sin(a) });
+    }
+    return ring.data();
+}
+
 // Vertical wall of light around a circle, fading towards the top
 void DrawLightWall(Vector3 base, float radius, float height, int segs, Color bottom, Color top) {
+    const Vector2* ring = Ring(segs);
     for (int i = 0; i < segs; ++i) {
-        float a0 = 2.0f * PI * static_cast<float>(i) / static_cast<float>(segs);
-        float a1 = 2.0f * PI * static_cast<float>(i + 1) / static_cast<float>(segs);
-        Vector3 p0{ base.x + std::cos(a0) * radius, base.y, base.z + std::sin(a0) * radius };
-        Vector3 p1{ base.x + std::cos(a1) * radius, base.y, base.z + std::sin(a1) * radius };
+        const Vector3 p0{ base.x + ring[i].x * radius, base.y, base.z + ring[i].y * radius };
+        const Vector3 p1{ base.x + ring[i + 1].x * radius, base.y, base.z + ring[i + 1].y * radius };
         rlCheckRenderBatchLimit(6);
         rlBegin(RL_TRIANGLES);
         rlColor4ub(bottom.r, bottom.g, bottom.b, bottom.a);
@@ -3347,14 +3541,13 @@ void DrawLightWall(Vector3 base, float radius, float height, int segs, Color bot
 void DrawLampCone(Vector3 head, float drop, float baseR, int segs, Color c) {
     rlCheckRenderBatchLimit(segs * 3);
     rlBegin(RL_TRIANGLES);
+    const Vector2* ring = Ring(segs);
     for (int i = 0; i < segs; ++i) {
-        float a0 = 2.0f * PI * static_cast<float>(i) / static_cast<float>(segs);
-        float a1 = 2.0f * PI * static_cast<float>(i + 1) / static_cast<float>(segs);
         rlColor4ub(c.r, c.g, c.b, c.a);
         rlVertex3f(head.x, head.y, head.z);
         rlColor4ub(c.r, c.g, c.b, 0);
-        rlVertex3f(head.x + std::cos(a0) * baseR, head.y - drop, head.z + std::sin(a0) * baseR);
-        rlVertex3f(head.x + std::cos(a1) * baseR, head.y - drop, head.z + std::sin(a1) * baseR);
+        rlVertex3f(head.x + ring[i].x * baseR, head.y - drop, head.z + ring[i].y * baseR);
+        rlVertex3f(head.x + ring[i + 1].x * baseR, head.y - drop, head.z + ring[i + 1].y * baseR);
     }
     rlEnd();
 }
@@ -3363,21 +3556,40 @@ void DrawLampCone(Vector3 head, float drop, float baseR, int segs, Color c) {
 void DrawGroundBlob(Vector3 p, Vector3 fwd, float halfLen, float halfWid, Color c, Vector3 up = { 0, 1, 0 }) {
     const float sx = -up.x / std::max(0.3f, up.y), sz = -up.z / std::max(0.3f, up.y); // Laid on the slope of the street
     Vector3 side{ -fwd.z, 0.0f, fwd.x };
+    static const std::array<Vector2, 24> kRim = [] { // Both ends of the twelve sides
+        std::array<Vector2, 24> t{};
+        for (int k = 0; k < 12; ++k) {
+            const float a0 = static_cast<float>(k) * (PI / 6.0f), a1 = a0 + PI / 6.0f;
+            t[static_cast<size_t>(k * 2)] = { std::cos(a0), std::sin(a0) }; t[static_cast<size_t>(k * 2 + 1)] = { std::cos(a1), std::sin(a1) };
+        }
+        return t;
+    }();
     rlCheckRenderBatchLimit(36);
     rlBegin(RL_TRIANGLES);
     for (int k = 0; k < 12; ++k) {
-        float a0 = static_cast<float>(k) * (PI / 6.0f);
-        float a1 = a0 + PI / 6.0f;
         rlColor4ub(c.r, c.g, c.b, c.a);
         rlVertex3f(p.x, p.y, p.z);
         rlColor4ub(c.r, c.g, c.b, 0);
-        for (float a : { a0, a1 }) {
-            float l = std::cos(a) * halfLen, w = std::sin(a) * halfWid;
+        for (int e = 0; e < 2; ++e) {
+            const Vector2 q = kRim[static_cast<size_t>(k * 2 + e)];
+            const float l = q.x * halfLen, w = q.y * halfWid;
             const float dx = fwd.x * l + side.x * w, dz = fwd.z * l + side.z * w;
             rlVertex3f(p.x + dx, p.y + dx * sx + dz * sz, p.z + dz);
         }
     }
     rlEnd();
+}
+
+// Fixed random numbers of the dust and of the rain
+float Scatter(int i, float k) { const float h = std::sin(static_cast<float>(i) * k) * 43758.5453f; return h - std::floor(h); }
+struct Drop { float x, y, z, speed, size, beat; };
+const Drop& DropOf(int i) {
+    static const std::array<Drop, 260> kDrops = [] {
+        std::array<Drop, 260> t{};
+        for (int k = 0; k < 260; ++k) t[static_cast<size_t>(k)] = { Scatter(k, 12.9898f), Scatter(k, 45.233f), Scatter(k, 78.233f), Scatter(k, 3.71f), Scatter(k, 9.17f), Scatter(k, 5.31f) };
+        return t;
+    }();
+    return kDrops[static_cast<size_t>(i)];
 }
 
 inline Color FadeA(Color c, float a) {
@@ -3623,7 +3835,7 @@ void Renderer::DrawDeathmatchWorld(const DeathmatchWorld& dm, const CityArena& a
 }
 
 
-void Renderer::DrawGarage(const VehicleAssets& vehicles, DmArchetype arch, int look, float time) {
+void Renderer::DrawGarage(const VehicleAssets& vehicles, DmArchetype arch, LookCode look, float time) {
     if (!shaderLoaded_) return;
     if (garageRT_.id == 0) {
         garageRT_ = LoadRenderTexture(1280, 620); // Twice the displayed size: smooth edges
@@ -3631,14 +3843,15 @@ void Renderer::DrawGarage(const VehicleAssets& vehicles, DmArchetype arch, int l
     }
     Camera3D cam{};
     const float a = 0.75f + time * 0.45f;
-    cam.position   = { std::sin(a) * 7.4f, 2.6f, std::cos(a) * 7.4f };
-    cam.target     = { 0.0f, 0.92f, 0.0f };
+    const float far = arch == DmArchetype::Juggernaut ? 8.5f : 7.5f; // Leaves room for what hangs at the back
+    cam.position   = { std::sin(a) * far, 0.35f * far, std::cos(a) * far };
+    cam.target     = { 0.0f, 0.78f, 0.0f };
     cam.up         = { 0.0f, 1.0f, 0.0f };
-    cam.fovy       = 30.0f;
+    cam.fovy       = 32.0f;
     cam.projection = CAMERA_PERSPECTIVE;
 
     // Neutral studio: soft key light, two coloured lamps, no weather and no fog
-    const float zero4[4] = {}, style[4] = { 0.0f, 0.0f, kCel.halftoneScale, kCel.halftoneStrength };
+    const float zero4[4] = {}, style[4] = { 0.0f, 0.0f, kCel.halftoneScale, kCel.halftoneStrength }, clock4[4] = { time, 0.0f, 0.0f, 0.0f };
     const float day[4] = { 0.55f, 0.10f, 0.45f, 1.0f }, fog[3] = { 0.03f, 0.04f, 0.08f }, light[3] = { 0.55f, 0.75f, 0.40f };
     const float off[4] = { 0.0f, -100.0f, 0.0f, 0.0f }, noLamps[64] = {};
     const float fp[16] = { -4.5f, 2.6f, 2.0f, 13.0f, 4.5f, 2.2f, -3.0f, 13.0f, 0.0f, 5.5f, 0.0f, 14.0f }, fc[12] = { 0.9f, 0.25f, 0.7f, 0.2f, 0.75f, 1.0f, 0.75f, 0.75f, 0.8f };
@@ -3646,7 +3859,7 @@ void Renderer::DrawGarage(const VehicleAssets& vehicles, DmArchetype arch, int l
     gfx::SetLit(locCamPos_,       &cam.position.x, SHADER_UNIFORM_VEC3);
     gfx::SetLit(locFogColor_,     fog,   SHADER_UNIFORM_VEC3);
     gfx::SetLit(locWeather_,      zero4, SHADER_UNIFORM_VEC4);
-    gfx::SetLit(locWeatherExtra_, zero4, SHADER_UNIFORM_VEC4);
+    gfx::SetLit(locWeatherExtra_, clock4, SHADER_UNIFORM_VEC4); // Paints that move
     gfx::SetLit(locDayNight_,     day,   SHADER_UNIFORM_VEC4);
     gfx::SetLit(locStyle_,        style, SHADER_UNIFORM_VEC4);
     gfx::SetLit(locPlayerTail_,   off,   SHADER_UNIFORM_VEC4);
@@ -3671,6 +3884,7 @@ void Renderer::DrawGarage(const VehicleAssets& vehicles, DmArchetype arch, int l
     DrawCylinder({ 0.0f, -0.16f, 0.0f }, 3.24f, 3.24f, 0.08f, 64, ring);
     CarDrawState st{};
     st.arch = arch; st.look = look; st.world = MatrixIdentity();
+    st.time = time; st.sinceKill = std::fmod(time, 3.5f); // The accessories move here too
     DrawCarShaded(vehicles, st, true);
     EndMode3D();
     EndTextureMode();
@@ -3932,9 +4146,17 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
     auto isDistant = [&](Vector3 p) { return gfx::savings.farProps && Vector3DistanceSqr(p, camera_.position) > propLod * propLod; };
     auto drawStreetProp = [&](const CityLightProp& lp, bool distant) {
         if (lp.kind == CityLightPropKind::ParkedCar || lp.kind == CityLightPropKind::ParkedVan) {
-            rlTranslatef(0.0f, 0.0f, 0.0f);
             vehicles.DrawCivilian(lp.kind == CityLightPropKind::ParkedVan, MatrixIdentity(), lp.neonCol);
         } else gfx::DrawModel(arena.GetStreetPropModel(lp.kind, distant), { 0, 0, 0 }, 1.0f, WHITE);
+    };
+    auto placeStreetProp = [&](const CityLightProp& lp, bool distant) { // Standing, or knocked over by a car
+        rlPushMatrix();
+        rlTranslatef(lp.pos.x, lp.pos.y, lp.pos.z);
+        rlRotatef(lp.yaw * RAD2DEG, 0.0f, 1.0f, 0.0f);
+        if (lp.pitch != 0.0f) rlRotatef(lp.pitch * RAD2DEG, 1.0f, 0.0f, 0.0f);
+        if (lp.roll != 0.0f)  rlRotatef(lp.roll * RAD2DEG, 0.0f, 0.0f, 1.0f);
+        drawStreetProp(lp, distant);
+        rlPopMatrix();
     };
     auto drawBit = [&](const SceneBit& b) {
         const float k = b.size * std::clamp(b.life * 1.5f, 0.0f, 1.0f);
@@ -3947,6 +4169,7 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
         if (b.kind >= kBitRuin)            gfx::DrawModel(arena.GetRuinModel(b.kind - kBitRuin), { 0, 0, 0 }, 1.0f, WHITE);
         else if (b.kind < kCarBitModels)   gfx::DrawModel(arena.GetCarBitModel(b.kind), { 0, 0, 0 }, 1.0f, b.color);
         else if (b.kind == kBitTurret)     { gfx::DrawModel(vehicles.Weapons().turretBase, { 0, 0, 0 }, 1.0f, Color{ 120, 116, 112, 255 }); gfx::DrawModel(vehicles.Weapons().turretBarrel, { 0, kGatlingAxisY, 0 }, 1.0f, Color{ 120, 116, 112, 255 }); }
+        else if (b.kind == kBitDuck || b.kind == kBitPopcorn) gfx::DrawModel(b.kind == kBitDuck ? vehicles.Weapons().accessory[1] : vehicles.Weapons().popcorn, { 0, 0, 0 }, 1.0f, WHITE);
         else { const VehicleModelSet& v = vehicles.GetCar(b.archetype, b.look); gfx::DrawModel(b.kind == kBitFrontWheel ? v.frontWheel : v.rearWheel, { 0, 0, 0 }, 1.0f, WHITE); }
         rlPopMatrix();
     };
@@ -4220,6 +4443,7 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
                     armL = -0.8f * legL; armR = 0.8f * legL;
                 }
             }
+            if (!gfx::BoxInView(MatrixMultiply(base, gfx::ViewProjection()), { -2.5f, -2.5f, -2.5f }, { 2.5f, 4.0f, 2.5f }, true)) continue; // Beside the view, or beside the shadow map
             if (adv && realPeople && Vector3DistanceSqr(p.pos, camera_.position) < 55.0f * 55.0f) { drawPerson(p, i, base, legL, legR, armL, armR, spd, panic, flying); continue; }
             const bool umbrella = rainK > 0.35f && i % 4 != 0 && p.state == PedState::Walk && !panic;
             if (umbrella) armR = -120.0f;
@@ -4245,14 +4469,6 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
             part(0.0f, 1.42f, 0.0f, 0.13f, 0.16f, 0.13f, 0.0f, skin);
             part(0.0f, 1.60f, 0.02f, 0.23f, 0.29f, 0.25f, 0.0f, skin);
             part(0.0f, 1.67f, -0.015f, 0.25f, 0.20f, 0.27f, 0.0f, hair);
-            if (false) {
-                const bool scared = p.state != PedState::Walk;
-                for (float s : { -0.10f, 0.10f }) {
-                    part(s, 1.65f, 0.215f, scared ? 0.13f : 0.10f, scared ? 0.15f : 0.10f, 0.03f, 0.0f, Color{ 250, 250, 250, 255 });
-                    part(s, 1.65f, 0.235f, 0.045f, 0.06f, 0.02f, 0.0f, Color{ 20, 20, 24, 255 });
-                }
-                if (scared) part(0.0f, 1.49f, 0.215f, 0.14f, 0.13f, 0.03f, 0.0f, Color{ 96, 22, 26, 255 }); // Mouth wide open
-            }
             if (umbrella) {
                 const Color um = kCloth[(i * 7 + 2) % 8];
                 part(0.12f, 2.20f, 0.05f, 1.15f, 0.06f, 1.15f, 0.0f, um);
@@ -4262,7 +4478,7 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
         }
     };
 
-    auto drawCables = [&](bool lights, float) {
+    auto drawCables = [&](bool lights) {
         if (arena.GetStreetCables().empty()) return;
         SetRenderFlagsUniform(realistic, 0.0f, lights ? (blackout ? 0.0f : 2.0f) : 0.0f, 0.0f);
         const auto& bl = arena.GetBuildings();
@@ -4345,13 +4561,7 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
                 if (ep.state != ExplosivePropState::Exploded && real_.InCascade(c, ep.pos, 0.0f)) drawHazard(ep);
             for (const auto& lp : arena.GetLightProps()) {
                 if (lp.knocked == fixed || (lp.knocked && lp.life <= 0.0f) || !real_.InCascade(c, lp.pos, c == 0 ? 0.0f : -140.0f)) continue;
-                rlPushMatrix();
-                rlTranslatef(lp.pos.x, lp.pos.y, lp.pos.z);
-                rlRotatef(lp.yaw * RAD2DEG, 0.0f, 1.0f, 0.0f);
-                rlRotatef(lp.pitch * RAD2DEG, 1.0f, 0.0f, 0.0f);
-                rlRotatef(lp.roll * RAD2DEG, 0.0f, 0.0f, 1.0f);
-                drawStreetProp(lp, c == 1 || isDistant(lp.pos));
-                rlPopMatrix();
+                placeStreetProp(lp, c == 1 || isDistant(lp.pos));
             }
             SetRenderFlagsUniform(false, 0.0f, 0.0f, 0.0f);
         };
@@ -4522,7 +4732,7 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
 
         inView = false;
         // Lamps, headlights and explosions leave long streaks on the wet road
-        const DmBillboards rb(camera_);
+        const DmBillboards rb(camera_, view);
         rlDisableDepthMask();
         rlDisableBackfaceCulling();
         BeginBlendMode(BLEND_ADDITIVE);
@@ -4556,7 +4766,7 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
         real_.SetGlowMap(arena.GetGlowMap().id);
         real_.BindForLighting();
         const float glowP[4] = { kGlowHalf, arena.GetGlowHeights().x, arena.GetGlowHeights().y, (arena.IsGpuReady() ? 1.0f : 0.0f) * sky.Mix(0.0f, 0.55f, 1.0f, 1.0f) * (1.0f - sky.black) };
-        gfx::SetLit(GetShaderLocation(lightingShader_, "uGlowP"), glowP, SHADER_UNIFORM_VEC4);
+        gfx::SetLit(locGlowP_, glowP, SHADER_UNIFORM_VEC4);
         gfx::SetLitMatrix(locShVP_[0], real_.ShadowMatrix(0));
         gfx::SetLitMatrix(locShVP_[1], real_.ShadowMatrix(1));
         if (shadowV[1] > 1.5f && steady && gfx::savings.fewReads) { shadowStep_ = (shadowStep_ + 1) % 64; shadowV[1] = 3.0f + static_cast<float>(shadowStep_) / 128.0f; }
@@ -4566,7 +4776,6 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
         uniformCacheReady_ = false;
         SetCarDamageUniform(nullptr);
     }
-    (void)zeroN;
 
     BeginMode3D(camera_);
     const Matrix fixedPrj = rlGetMatrixProjection();
@@ -4582,7 +4791,7 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
     bool skyDone = false;
 
     // ---------------------------------------------------------------- Opaque
-    const DmBillboards bb(camera_);
+    const DmBillboards bb(camera_, view);
     if (arena.IsGpuReady()) {
         // Mirrored city under the street, seen through the wet ground (useless from inside a tunnel)
         const bool mirror = reflQuality > 0 && shaderLoaded_ && !adv && !mirrorPass && !sunny && arena.RelativeY(camera_.position) > 0.4f;
@@ -4741,17 +4950,11 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
             SetRenderFlagsUniform(realistic, 0.30f, 0.0f, kWornMetal);
             drawHazard(ep);
         }
-        drawCables(false, 1.0f); drawCables(true, 1.0f);
+        drawCables(false); drawCables(true);
         SetRenderFlagsUniform(realistic, 0.0f, 0.0f, 0.3f);
         for (const auto& lp : arena.GetLightProps()) {
             if ((lp.knocked && lp.life <= 0.0f) || !visible(lp.pos, 8.0f, propDist)) continue;
-            rlPushMatrix();
-            rlTranslatef(lp.pos.x, lp.pos.y, lp.pos.z);
-            rlRotatef(lp.yaw * RAD2DEG, 0.0f, 1.0f, 0.0f);
-            rlRotatef(lp.pitch * RAD2DEG, 1.0f, 0.0f, 0.0f);
-            rlRotatef(lp.roll * RAD2DEG, 0.0f, 0.0f, 1.0f);
-            drawStreetProp(lp, isDistant(lp.pos));
-            rlPopMatrix();
+            placeStreetProp(lp, isDistant(lp.pos));
         }
 
         // Neon meshes are pre-lit: emissive material, switched off by the Blackout
@@ -4784,9 +4987,9 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
             const float lat  = CityArena::AvenueCenterCoord(ave) + dirS * 4.5f;
             const bool  onX  = lane >= 8;
             SkyCar s{ onX ? arena.ToWorld(run * dirS, lat, alt + 5.0f) : arena.ToWorld(lat, run * dirS, alt), 0.0f };
+            if (!visible(s.pos, 5.0f, 430.0f)) continue;
             const Vector3 ahead = onX ? arena.ToWorld((run + 2.0f) * dirS, lat, alt) : arena.ToWorld(lat, (run + 2.0f) * dirS, alt);
             s.yaw = std::atan2(ahead.x - s.pos.x, ahead.z - s.pos.z); // Follows the bends of the avenue below
-            if (!visible(s.pos, 5.0f, 430.0f)) continue;
             skyCars.push_back(s);
             gfx::DrawModelEx(arena.GetSkyCarModel(), s.pos, { 0, 1, 0 }, s.yaw * RAD2DEG, { 1.25f, 1.25f, 1.25f }, WHITE);
         }
@@ -4822,6 +5025,7 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
         if (b.kind >= kBitRuin)                                              SetRenderFlagsUniform(realistic, 0.0f, 0.0f, 0.0f);
         else if (b.kind == kBitFrontWheel || b.kind == kBitRearWheel)        SetRenderFlagsUniform(realistic, 0.0f, 5.0f, 0.0f);
         else if (b.kind == kBitTurret)                                       SetRenderFlagsUniform(realistic, 0.0f, 6.0f, 0.0f);
+        else if (b.kind == kBitDuck || b.kind == kBitPopcorn)                SetRenderFlagsUniform(realistic, 0.30f, 0.0f, 0.0f);
         else                                                                 SetRenderFlagsUniform(realistic, 0.35f, 0.0f, kWornMetal);
         drawBit(b);
     }
@@ -4872,7 +5076,7 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
             case DmWeaponKind::Ghost:          placed(wm3.ghostCore, { p.x, p.y - 0.85f * k, p.z }, yawDeg, 0.0f, 0.0f, 2.5f * k); break;
             case DmWeaponKind::OrbitalStrike:  placed(wm3.strikeDish, { p.x, p.y - 0.70f * k, p.z }, yawDeg, 0.0f, 0.0f, 2.8f * k); break;
             case DmWeaponKind::NitroRam:       placed(wm3.nitroRig, { p.x, p.y - 0.3f * k, p.z }, yawDeg, -14.0f, 0.0f, 2.3f * k); break;
-            case DmWeaponKind::SuperOrbital:   placed(wm3.orbitalPod[1], p, yawDeg, 0.0f, 0.0f, 3.2f * k); break;
+            case DmWeaponKind::SuperOrbital:   placed(wm3.orbitalPod[1], p, yawDeg, -55.0f, 0.0f, 3.0f * k); break;
             default:
                 placed(wm3.rocket, Vector3Add(p, side), yawDeg, -18.0f, 0.0f, 2.1f * k);
                 placed(wm3.rocket, Vector3Subtract(p, side), yawDeg, -18.0f, 0.0f, 2.1f * k);
@@ -4892,7 +5096,7 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
     if (dm.IsOrbitalDropActive()) {
         const Vector3 op = dm.GetOrbitalDropPos();
         if (dm.GetOrbitalWeapon() == DmWeaponKind::OrbitalStrike) placed(wm3.strikeDish, { op.x, op.y + 0.5f, op.z }, wTime * 70.0f, 0.0f, 0.0f, 4.4f);
-        else placed(wm3.orbitalPod[1], { op.x, op.y + 1.6f, op.z }, wTime * 70.0f, 0.0f, 0.0f, 4.2f);
+        else placed(wm3.orbitalPod[1], { op.x, op.y + 1.8f, op.z }, wTime * 70.0f, -55.0f, 0.0f, 4.0f);
     }
     for (const auto& c : dm.GetCars()) if (c.potatoTimer > 0.0f && c.alive && visible(c.pos, 6.0f, 420.0f) && !(c.isPlayer && camMode == CameraMode::Cockpit)) { // The bomb on the roof
         const float  pulse = 1.0f + 0.12f * std::max(0.0f, std::sin(c.potatoTimer * (c.potatoTimer < 3.0f ? 25.1f : 12.6f)));
@@ -4900,18 +5104,27 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
         placed(wm3.hotPotato, at, c.yaw * RAD2DEG, 0.0f, 0.0f, 2.4f * pulse);
     }
     SetRenderFlagsUniform(realistic, 0.0f, 0.0f, 0.0f);
+    for (const auto& m : dm.GetMines()) { // Solid lamp on its mast: the light alone fades away on sunny ground
+        if (!visible(m.pos, 5.0f, kDM.mineSeenAt)) continue;
+        const float dist = Vector3Distance(camera_.position, m.pos), high = kDM.mineLightHeight * std::min(1.0f, m.age / 0.5f);
+        const Vector3 top{ m.pos.x, m.pos.y + high, m.pos.z };
+        const Color c = m.armTimer > 0.0f ? Color{ 255, 176, 20, 255 } : Color{ 255, 16, 26, 255 };
+        DrawCylinderEx({ m.pos.x, m.pos.y + 0.15f, m.pos.z }, top, 0.05f + 0.0012f * dist, 0.05f + 0.0012f * dist, 6, c);
+        DrawSphereEx(top, (0.26f + 0.0036f * dist) * (0.88f + 0.12f * std::sin(wTime * 5.0f + static_cast<float>(m.id) * 1.3f)), 8, 10, c);
+    }
     for (const auto& v : dm.GetVortices()) { // Heart of the black hole
         const float in = std::clamp((kDM.vortexSec - v.left) / 0.35f, 0.0f, 1.0f), last = std::clamp(1.0f - v.left / 0.5f, 0.0f, 1.0f);
         DrawSphereEx({ v.pos.x, v.pos.y + 3.2f, v.pos.z }, 2.4f * in * (1.0f - 0.55f * last), 14, 20, Color{ 3, 1, 8, 255 });
     }
 
     for (const auto& db : dm.GetDebris()) {
+        if (!view.Sphere(db.pos, db.size * 2.0f + 2.0f)) continue;
         rlPushMatrix();
         rlTranslatef(db.pos.x, db.pos.y, db.pos.z);
         rlRotatef(db.rot.x * RAD2DEG, 1.0f, 0.0f, 0.0f);
         rlRotatef(db.rot.y * RAD2DEG, 0.0f, 1.0f, 0.0f);
         rlCheckRenderBatchLimit(4 * 35);
-        DrawRubble(db.size * 1.5f * std::clamp(db.life * 2.0f, 0.0f, 1.0f), db.color, static_cast<uint32_t>(&db - dm.GetDebris().data()) * 7u + 3u);
+        DrawRubble(db.size * 1.5f * std::clamp(db.life * 2.0f, 0.0f, 1.0f), db.color, static_cast<size_t>(&db - dm.GetDebris().data()));
         rlPopMatrix();
     }
     rlDrawRenderBatchActive();
@@ -4949,10 +5162,10 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
         const float scr[4] = { 1.0f / static_cast<float>(std::max(1, sceneRTWidth_)), 1.0f / static_cast<float>(std::max(1, sceneRTHeight_)), 0.0f, 0.0f };
         const Vector3 L{ lDir[0], lDir[1], lDir[2] };
         const float light[4] = { Vector3DotProduct(L, bb.right), Vector3DotProduct(L, bb.up), -Vector3DotProduct(L, camFwd), adv ? sky.Mix(1.0f, 0.75f, 0.22f, 0.22f) : 0.0f };
-        SetShaderValue(fxShader_, GetShaderLocation(fxShader_, "uFxSoft"),     softV, SHADER_UNIFORM_VEC4);
-        SetShaderValue(fxShader_, GetShaderLocation(fxShader_, "uFxScreen"),   scr,   SHADER_UNIFORM_VEC4);
-        SetShaderValue(fxShader_, GetShaderLocation(fxShader_, "uFxLight"),    light, SHADER_UNIFORM_VEC4);
-        SetShaderValue(fxShader_, GetShaderLocation(fxShader_, "uFxLightCol"), &gather_.sunColor, SHADER_UNIFORM_VEC3);
+        SetShaderValue(fxShader_, locFxSoft_,     softV, SHADER_UNIFORM_VEC4);
+        SetShaderValue(fxShader_, locFxScreen_,   scr,   SHADER_UNIFORM_VEC4);
+        SetShaderValue(fxShader_, locFxLight_,    light, SHADER_UNIFORM_VEC4);
+        SetShaderValue(fxShader_, locFxLightCol_, &gather_.sunColor, SHADER_UNIFORM_VEC3);
     }
     rlDisableDepthMask();
     rlDisableBackfaceCulling();
@@ -4997,7 +5210,7 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
             float len = 0.0f, half = 0.0f;
             b.FallRect(len, half);
             const float zone[4] = { len, half, k, 0.0f }, mode = 6.0f;
-            SetShaderValue(fxShader_, GetShaderLocation(fxShader_, "uFxZone"), zone, SHADER_UNIFORM_VEC4);
+            SetShaderValue(fxShader_, locFxZone_, zone, SHADER_UNIFORM_VEC4);
             SetShaderValue(fxShader_, locFxTime_, &wTime, SHADER_UNIFORM_FLOAT);
             SetShaderValue(fxShader_, locFxMode_, &mode,  SHADER_UNIFORM_FLOAT);
             BeginShaderMode(fxShader_);
@@ -5042,18 +5255,18 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
     }
 
     // Orbital strike: same hatching and same curtain of light, all around the circle
-    if (fxShaderLoaded_) for (const auto& z : dm.GetStrike()) {
-        const float left = z.at - dm.GetStrikeTime(), R = kDM.strikeRadius;
-        if (z.done || !visible(z.pos, R + 40.0f, 700.0f)) continue;
-        const float k = std::clamp(1.0f - left / std::max(0.1f, z.at), 0.0f, 1.0f), zone[4] = { R, 0.0f, k, 1.0f }, mode = 6.0f;
-        SetShaderValue(fxShader_, GetShaderLocation(fxShader_, "uFxZone"), zone, SHADER_UNIFORM_VEC4);
+    auto redCircle = [&](Vector3 at, float R, float k) {
+        const bool  deck = at.y > arena.TerrainY(at.x, at.z) + 3.0f; // On the ring road
+        const float zone[4] = { R, 0.0f, k, 1.0f }, mode = 6.0f;
+        auto floorAt = [&](float x, float z) { return deck ? at.y : arena.TerrainY(x, z); };
+        SetShaderValue(fxShader_, locFxZone_, zone, SHADER_UNIFORM_VEC4);
         SetShaderValue(fxShader_, locFxTime_, &wTime, SHADER_UNIFORM_FLOAT);
         SetShaderValue(fxShader_, locFxMode_, &mode,  SHADER_UNIFORM_FLOAT);
         BeginShaderMode(fxShader_);
         auto put = [&](int i, int j) {
             const float x = R * (static_cast<float>(i) / 6.0f - 1.0f), y = R * (static_cast<float>(j) / 6.0f - 1.0f);
             rlTexCoord2f(x, y);
-            rlVertex3f(z.pos.x + x, arena.TerrainY(z.pos.x + x, z.pos.z + y) + 0.25f, z.pos.z + y);
+            rlVertex3f(at.x + x, floorAt(at.x + x, at.z + y) + 0.25f, at.z + y);
         };
         for (int i = 0; i < 12; ++i) for (int j = 0; j < 12; ++j) {
             rlCheckRenderBatchLimit(4);
@@ -5070,8 +5283,8 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
             Vector3 g[2];
             for (int m = 0; m < 2; ++m) {
                 const float a = 2.0f * PI * static_cast<float>(q + m) / 40.0f;
-                g[m] = { z.pos.x + std::cos(a) * R, 0.0f, z.pos.z + std::sin(a) * R };
-                g[m].y = arena.TerrainY(g[m].x, g[m].z) + 0.15f;
+                g[m] = { at.x + std::cos(a) * R, 0.0f, at.z + std::sin(a) * R };
+                g[m].y = floorAt(g[m].x, g[m].z) + 0.15f;
             }
             rlCheckRenderBatchLimit(4);
             rlBegin(RL_QUADS);
@@ -5083,6 +5296,14 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
         }
         rlDrawRenderBatchActive();
         EndBlendMode();
+    };
+    if (fxShaderLoaded_) {
+        for (const auto& z : dm.GetStrike()) {
+            if (!z.done && visible(z.pos, kDM.strikeRadius + 40.0f, 700.0f)) redCircle(z.pos, kDM.strikeRadius, std::clamp(1.0f - (z.at - dm.GetStrikeTime()) / std::max(0.1f, z.at), 0.0f, 1.0f));
+        }
+        for (const auto& pr : dm.GetProjectiles()) { // Mortar: it follows its car, then stays where the shell falls
+            if (pr.active && pr.picked && pr.shell >= 0 && visible(pr.goal, 30.0f, 500.0f)) redCircle(pr.goal, kDM.mortarKillRadius, std::clamp((pr.clock - kDM.mortarRiseSec) / (kDM.mortarFollowSec + kDM.mortarFrozenSec), 0.0f, 1.0f));
+        }
     }
 
     // Without shadow maps: simple dark disc under the cars
@@ -5489,10 +5710,16 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
     }
     for (const auto& pr : dm.GetProjectiles()) {
         const bool sup = (pr.kind == DmWeaponKind::SuperOrbital);
+        if (sup && pr.frozen) { // The place it falls on, seen from the end of the street
+            const Vector3 low{ pr.goal.x, pr.goal.y + 0.2f, pr.goal.z }, top{ low.x, low.y + 45.0f, low.z };
+            const float   fl = 0.8f + 0.2f * std::sin(wTime * 31.0f + pr.goal.x);
+            bb.Beam(low, top, 0.8f, FadeA(Color{ 255, 70, 30, 120 }, fl), Color{ 255, 70, 30, 0 });
+            bb.Beam(low, top, 0.2f, Color{ 255, 226, 190, 255 }, Color{ 255, 180, 120, 0 });
+        }
         const Color pc = sup ? Color{ 255, 214, 62, 255 }
                        : (pr.kind == DmWeaponKind::HomingMissiles ? Color{ 255, 70, 180, 255 } : Color{ 255, 150, 50, 255 });
         const Vector3 dir = pr.DrawDir();
-        const float big = sup ? 0.7f : (0.5f + 0.5f * std::min(1.0f, pr.age / 0.22f));
+        const float big = 0.5f + 0.5f * std::min(1.0f, pr.age / 0.22f);
         const Vector3 nozzle = Vector3Subtract(pr.DrawPos(), Vector3Scale(dir, 1.75f * big));
         const float fl = 1.0f + 0.25f * std::sin(wTime * 113.0f + static_cast<float>(pr.id) * 2.1f);
         bb.Beam(nozzle, Vector3Subtract(nozzle, Vector3Scale(dir, 7.5f * fl * big)), 1.05f * big, FadeA(pc, 0.95f), FadeA(pc, 0.0f));
@@ -5505,8 +5732,32 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
         const bool on = armed ? (static_cast<int>(wTime * 5.0f + static_cast<float>(m.id)) % 2 == 0) : (static_cast<int>(wTime * 16.0f) % 2 == 0);
         const Color mc = armed ? Color{ 255, 34, 44, 255 } : Color{ 255, 190, 40, 255 };
         if (on) { bb.Glow({ m.pos.x, m.pos.y + 0.30f, m.pos.z }, 0.75f, mc); bb.Glow({ m.pos.x, m.pos.y + 0.30f, m.pos.z }, 0.20f, WHITE); }
-        if (!armed || !visible(m.pos, 4.0f, 90.0f)) continue;
-        // Sensor sweep: shows how close is too close
+        if (!visible(m.pos, 5.0f, kDM.mineSeenAt)) continue;
+        // Pulsing red light, a little wider when far so that it never gets lost; hidden by the buildings like everything else
+        const float dist = Vector3Distance(bb.eye, m.pos), beat = 0.62f + 0.38f * std::sin(wTime * 5.0f + static_cast<float>(m.id) * 1.3f), high = kDM.mineLightHeight * std::min(1.0f, m.age / 0.5f);
+        const Vector3 foot{ m.pos.x, m.pos.y + 0.15f, m.pos.z }, top{ m.pos.x, m.pos.y + high, m.pos.z };
+        bb.Beam(foot, top, 0.55f + 0.008f * dist, FadeA(mc, 0.55f * beat), FadeA(mc, 0.10f * beat));
+        bb.Beam(foot, top, 0.14f + 0.003f * dist, FadeA(mc, beat), FadeA(mc, 0.55f * beat));
+        bb.Glow(top, (0.55f + 0.006f * dist) * (0.8f + 0.3f * beat), FadeA(mc, 0.9f * beat));
+        if (!armed) continue;
+        // Red disc: the whole ground where a car sets it off
+        const float ground = arena.TerrainY(m.pos.x, m.pos.z);
+        auto rim = [&](int i, float k) {
+            const float a = 2.0f * PI * static_cast<float>(i) / 28.0f, x = m.pos.x + std::cos(a) * kDM.mineTriggerRadius * k, z = m.pos.z + std::sin(a) * kDM.mineTriggerRadius * k;
+            return Vector3{ x, m.pos.y + 0.03f + arena.TerrainY(x, z) - ground, z };
+        };
+        for (int i = 0; i < 28; ++i) {
+            const Vector3 a = rim(i, 1.0f), b = rim(i + 1, 1.0f);
+            rlCheckRenderBatchLimit(3);
+            rlBegin(RL_TRIANGLES);
+            rlColor4ub(mc.r, mc.g, mc.b, static_cast<unsigned char>(34.0f + 26.0f * beat));
+            rlVertex3f(m.pos.x, m.pos.y + 0.03f, m.pos.z);
+            rlColor4ub(mc.r, mc.g, mc.b, static_cast<unsigned char>(92.0f + 48.0f * beat));
+            rlVertex3f(b.x, b.y, b.z); rlVertex3f(a.x, a.y, a.z);
+            rlEnd();
+        }
+        if (dist > 90.0f) continue;
+        // Sensor sweep
         DrawLightWall({ m.pos.x, m.pos.y + 0.02f, m.pos.z }, kDM.mineTriggerRadius, 0.18f, 26, FadeA(mc, 0.30f), FadeA(mc, 0.0f));
         const float sa = wTime * 3.4f + static_cast<float>(m.id);
         bb.Beam({ m.pos.x, m.pos.y + 0.16f, m.pos.z }, { m.pos.x + std::cos(sa) * kDM.mineTriggerRadius, m.pos.y + 0.16f, m.pos.z + std::sin(sa) * kDM.mineTriggerRadius }, 0.05f, FadeA(mc, 0.9f), FadeA(mc, 0.2f));
@@ -5608,28 +5859,29 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
     if (adv && !mirrorPass && !attractMode) {
         const Vector3 cp = camera_.position;
         const float box = 26.0f;
-        auto rnd = [](int i, float k) { const float h = std::sin(static_cast<float>(i) * k) * 43758.5453f; return h - std::floor(h); };
+
         auto wrap = [&](float o, float c) { float r = o - c; r -= std::floor(r / box) * box; return c + r - box * 0.5f; };
         if (rainK < 0.98f) {
             const Vector3 dv = sky.Mix3({ 255, 240, 210 }, { 255, 190, 130 }, { 150, 180, 230 }, { 150, 180, 230 });
             const Color dc{ static_cast<unsigned char>(dv.x), static_cast<unsigned char>(dv.y), static_cast<unsigned char>(dv.z), static_cast<unsigned char>(sky.Mix(120, 130, 60, 60)) };
             for (int i = 0, n = static_cast<int>(260.0f * (1.0f - rainK)); i < n; ++i) {
-                const float t = wTime * (0.25f + 0.3f * rnd(i, 3.71f)), ph = static_cast<float>(i);
-                const Vector3 q{ wrap(rnd(i, 12.9898f) * box + t * 1.4f + 0.5f * std::sin(t + ph), cp.x), cp.y - 3.2f + 7.0f * rnd(i, 45.233f) + 0.4f * std::sin(t * 1.7f + ph), wrap(rnd(i, 78.233f) * box + t * 0.8f, cp.z) };
+                const Drop& s = DropOf(i);
+                const float t = wTime * (0.25f + 0.3f * s.speed), ph = static_cast<float>(i);
+                const Vector3 q{ wrap(s.x * box + t * 1.4f + 0.5f * std::sin(t + ph), cp.x), cp.y - 3.2f + 7.0f * s.y + 0.4f * std::sin(t * 1.7f + ph), wrap(s.z * box + t * 0.8f, cp.z) };
                 const float d = Vector3Distance(q, cp);
                 if (d < 1.2f || d > 12.0f) continue;
-                bb.Glow(q, 0.010f + 0.014f * rnd(i, 9.17f), FadeA(dc, std::min(1.0f, d - 1.2f) * (1.0f - d / 12.0f) * (0.5f + 0.5f * std::sin(t * 5.0f + ph * 2.0f))));
+                bb.Glow(q, 0.010f + 0.014f * s.size, FadeA(dc, std::min(1.0f, d - 1.2f) * (1.0f - d / 12.0f) * (0.5f + 0.5f * std::sin(t * 5.0f + ph * 2.0f))));
             }
         }
         if (rainK > 0.02f) {
             for (int i = 0, n = static_cast<int>(170.0f * rainK); i < n; ++i) {
-                const float cyc = wTime * 2.6f + rnd(i, 5.31f), k = std::floor(cyc), a = cyc - k;
+                const float cyc = wTime * 2.6f + DropOf(i).beat, k = std::floor(cyc), a = cyc - k;
                 const int   s = i + static_cast<int>(k) * 131;
                 // Each drop stays where it fell on the road, whatever the camera does; only the choice of the square follows it
                 auto fixed = [](float o, float c) { constexpr float kSpan = 44.0f; float r = o * kSpan - c; r -= std::floor(r / kSpan) * kSpan; return c + r - kSpan * 0.5f; };
-                const float x = fixed(rnd(s, 12.9898f), cp.x), z = fixed(rnd(s, 78.233f), cp.z);
+                const float x = fixed(Scatter(s, 12.9898f), cp.x), z = fixed(Scatter(s, 78.233f), cp.z);
                 const Vector3 q{ x, arena.GroundHeightAt({ x, cp.y, z }) + 0.03f, z };
-                if (q.y > cp.y || !visible(q, 0.5f, 30.0f)) continue;
+                if (q.y > cp.y || !visible(q, 0.5f, 30.0f) || !view.Sphere(q, 2.5f)) continue;
                 const Color sc{ 170, 205, 240, static_cast<unsigned char>(120.0f * (1.0f - a)) };
                 DrawLightWall(q, 0.03f + 0.16f * a, 0.05f * (1.0f - a), 7, sc, FadeA(sc, 0.0f));
                 bb.Beam(q, { q.x, q.y + 0.16f * std::sin(a * PI), q.z }, 0.02f, sc, FadeA(sc, 0.3f));
@@ -5642,9 +5894,7 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
         const Vector3 cp = camera_.position;
         constexpr float kBox = 46.0f;
         for (int i = 0, n = static_cast<int>(260.0f * rainK); i < n; ++i) {
-            float h1 = std::sin(static_cast<float>(i) * 12.9898f) * 43758.5453f;
-            float h2 = std::sin(static_cast<float>(i) * 78.2330f) * 43758.5453f;
-            float ox = (h1 - std::floor(h1)) * kBox, oz = (h2 - std::floor(h2)) * kBox;
+            const float ox = DropOf(i).x * kBox, oz = DropOf(i).z * kBox;
             float rx = ox - cp.x; rx -= std::floor(rx / kBox) * kBox;
             float rz = oz - cp.z; rz -= std::floor(rz / kBox) * kBox;
             float ry = std::fmod(wTime * 34.0f + static_cast<float>(i) * 1.7f, 24.0f);

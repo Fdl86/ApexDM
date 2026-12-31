@@ -512,6 +512,7 @@ struct Cabin {
     float zRR, xRR, yRR;     // Rear edge of the roof
     float zR, xR, yR;        // Base of the rear window
     float bulge, frame, pillarZ;
+    bool  panelSide = false, panelRear = false; // Steel instead of glass behind the doors, or at the back
 };
 
 template <typename F>
@@ -566,14 +567,16 @@ void BuildCabin(Builder& paint, Builder& glass, Builder& det, const Cabin& c, co
     glass.SetColor(Color{ 22, 30, 42, 214 });
     const float mv = c.frame * 1.15f, mu = c.frame * 0.85f;
     FramedPane(paint, glass, [&](float u, float v) { return s.Wind(u, v); }, mu, mv, 8, 4, { 0.0f, 0.6f, 1.0f });
-    FramedPane(paint, glass, [&](float u, float v) { return s.Rear(u, v); }, mu * 1.3f, mv * 1.2f, 8, 4, { 0.0f, 0.6f, -1.0f });
+    if (c.panelRear) PatchGrid(paint, [&](float u, float v) { return s.Rear(u, v); }, 0.0f, 1.0f, 0.0f, 1.0f, 8, 6, { 0.0f, 0.6f, -1.0f });
+    else             FramedPane(paint, glass, [&](float u, float v) { return s.Rear(u, v); }, mu * 1.3f, mv * 1.2f, 8, 4, { 0.0f, 0.6f, -1.0f });
     PatchGrid(paint, [&](float u, float v) { return s.Roof(u, v); }, 0.0f, 1.0f, 0.0f, 1.0f, 8, 6, { 0.0f, 1.0f, 0.0f });
     const float split = c.pillarZ;
     for (float sd : { 1.0f, -1.0f }) {
         FramedPane(paint, glass, [&](float u, float v) { return s.Flank(u * split, v, sd); },
                    c.frame * 0.8f, mv, 4, 4, { sd, 0.25f, 0.0f });
-        FramedPane(paint, glass, [&](float u, float v) { return s.Flank(split + u * (1.0f - split), v, sd); },
-                   c.frame * 1.1f, mv, 4, 4, { sd, 0.25f, 0.0f });
+        auto back = [&](float u, float v) { return s.Flank(split + u * (1.0f - split), v, sd); };
+        if (c.panelSide) PatchGrid(paint, back, 0.0f, 1.0f, 0.0f, 1.0f, 8, 5, { sd, 0.25f, 0.0f });
+        else             FramedPane(paint, glass, back, c.frame * 1.1f, mv, 4, 4, { sd, 0.25f, 0.0f });
     }
 
     // Interior: dashboard, seats, roll cage, wheel and a driver whose helmet carries the third colour
@@ -929,6 +932,11 @@ void AddTailLamps(Builder& d, float w, float y, float z, int style, float s) {
 BodyShape MakeShape(DmArchetype arch, const CarLook& k) {
     BodyShape s{};
     auto set = [&](std::initializer_list<BodySlice> l) { for (const auto& q : l) s.k[static_cast<size_t>(s.n++)] = q; };
+    // Other silhouettes: only the top of a section moves. Wheels, floor and flanks stay, the car keeps its size
+    auto change = [&](size_t i, float yTop, float yCrown, float wTop = 0.0f) {
+        s.k[i].yTop = yTop; s.k[i].yCrown = yCrown;
+        if (wTop > 0.0f) s.k[i].wTop = wTop;
+    };
     //          z      wBot   yBot   wLow   yLow   wMid   yMid   wTop   yTop   yCrown
     if (arch == DmArchetype::Interceptor) {
         set({ { -2.30f, 0.66f, 0.34f, 0.74f, 0.40f, 0.84f, 0.62f, 0.70f, 0.82f, 0.84f },
@@ -940,6 +948,13 @@ BodyShape MakeShape(DmArchetype arch, const CarLook& k) {
               {  1.40f, 0.76f, 0.19f, 0.88f, 0.28f, 0.97f, 0.54f, 0.78f, 0.84f, 0.70f },
               {  1.95f, 0.70f, 0.19f, 0.84f, 0.27f, 0.90f, 0.45f, 0.72f, 0.64f, 0.58f },
               {  2.30f, 0.60f, 0.22f, 0.70f, 0.27f, 0.76f, 0.36f, 0.62f, 0.44f, 0.45f } });
+        if (k.body == 2) {        // Endurance prototype: low crown between tall wheel arches
+            change(5, 0.90f, 0.70f); change(6, 0.92f, 0.62f); change(7, 0.66f, 0.50f); change(8, 0.42f, 0.40f);
+            change(1, 0.98f, 0.86f); change(2, 1.02f, 0.88f); change(3, 0.90f, 0.86f);
+        } else if (k.body == 3) { // Long bonnet, tapered tail
+            change(4, 0.84f, 0.92f); change(5, 0.86f, 0.93f); change(6, 0.86f, 0.90f); change(7, 0.70f, 0.78f); change(8, 0.52f, 0.60f);
+            change(0, 0.74f, 0.78f, 0.50f); change(1, 0.86f, 0.90f, 0.60f);
+        }
         s.wheelZ[0] = -1.38f; s.wheelZ[1] = 1.40f; s.wheelR[0] = 0.40f; s.wheelR[1] = 0.365f;
     } else if (arch == DmArchetype::ArmoredMuscle) {
         set({ { -2.38f, 0.72f, 0.36f, 0.82f, 0.44f, 0.92f, 0.70f, 0.82f, 0.94f, 0.97f },
@@ -951,6 +966,9 @@ BodyShape MakeShape(DmArchetype arch, const CarLook& k) {
               {  1.46f, 0.80f, 0.23f, 0.96f, 0.33f, 1.03f, 0.64f, 0.90f, 1.00f, 1.00f },
               {  2.12f, 0.78f, 0.25f, 0.93f, 0.35f, 0.98f, 0.62f, 0.87f, 0.94f, 0.95f },
               {  2.38f, 0.74f, 0.32f, 0.87f, 0.40f, 0.93f, 0.60f, 0.83f, 0.85f, 0.88f } });
+        if (k.body == 3) {        // Hot rod: narrow tall bonnet between round wings
+            change(4, 1.03f, 1.10f, 0.72f); change(5, 1.07f, 1.16f, 0.58f); change(6, 1.08f, 1.17f, 0.52f); change(7, 1.07f, 1.16f, 0.48f); change(8, 1.03f, 1.11f, 0.45f);
+        }
         s.wheelZ[0] = -1.42f; s.wheelZ[1] = 1.46f; s.wheelR[0] = 0.445f; s.wheelR[1] = 0.415f;
     } else {
         s.hard = true;
@@ -962,6 +980,11 @@ BodyShape MakeShape(DmArchetype arch, const CarLook& k) {
               {  1.62f, 0.90f, 0.47f, 1.12f, 0.58f, 1.22f, 0.95f, 1.08f, 1.36f, 1.44f },
               {  2.40f, 0.88f, 0.53f, 1.05f, 0.63f, 1.15f, 0.93f, 1.01f, 1.30f, 1.37f },
               {  2.66f, 0.84f, 0.62f, 0.98f, 0.70f, 1.06f, 0.92f, 0.94f, 1.16f, 1.20f } });
+        if (k.body == 2) {        // Tractor: long narrow bonnet
+            change(4, 1.40f, 1.44f, 0.98f); change(5, 1.44f, 1.50f, 0.84f); change(6, 1.42f, 1.48f, 0.78f); change(7, 1.36f, 1.40f, 0.74f);
+        } else if (k.body == 3) { // Wedge: the bonnet dives to the bumper
+            change(5, 1.33f, 1.36f); change(6, 1.13f, 1.16f); change(7, 0.98f, 1.00f);
+        }
         s.wheelZ[0] = -1.60f; s.wheelZ[1] = 1.62f; s.wheelR[0] = 0.575f; s.wheelR[1] = 0.560f;
     }
     for (int i = 0; i < s.n; ++i) {
@@ -996,6 +1019,21 @@ void BuildCarModels(VehicleModelSet& out, DmArchetype arch, const CarLook& k) {
     if (racer)      c = {  0.96f, 0.64f, 0.77f,  0.16f, 0.50f, 1.19f, -0.62f, 0.48f, 1.18f, -1.62f, 0.60f, 0.90f, 0.13f, 0.085f, 0.50f };
     else if (truck) c = {  1.02f, 0.99f, 1.37f,  0.66f, 0.88f, 1.86f, -0.72f, 0.88f, 1.88f, -0.92f, 0.99f, 1.38f, 0.05f, 0.130f, 0.52f };
     else            c = {  0.50f, 0.78f, 0.95f, -0.06f, 0.61f, 1.40f, -0.86f, 0.58f, 1.39f, -1.86f, 0.72f, 1.03f, 0.10f, 0.100f, 0.52f };
+    bool  roofTail = false;  // Estate and van: no boot, the rear equipment stands on the roof
+    float turretV  = 0.56f;  // Place of the cannon along the roof
+    if (racer) {
+        if (k.body == 1)      { c = { 0.96f, 0.64f, 0.77f,  0.14f, 0.53f, 1.27f, -1.78f, 0.52f, 1.25f, -2.14f, 0.64f, 0.90f, 0.09f, 0.085f, 0.38f }; roofTail = true; turretV = 0.24f; }
+        else if (k.body == 2)   c = { 1.24f, 0.54f, 0.72f,  0.50f, 0.38f, 1.10f, -0.34f, 0.35f, 1.09f, -1.50f, 0.32f, 0.88f, 0.17f, 0.085f, 0.46f };
+        else if (k.body == 3)   c = { -0.08f, 0.62f, 0.89f, -0.44f, 0.50f, 1.14f, -1.25f, 0.46f, 1.12f, -1.80f, 0.52f, 0.90f, 0.09f, 0.090f, 0.52f };
+    } else if (truck) {
+        if (k.body == 1)      { c = { 1.52f, 1.00f, 1.38f,  1.16f, 0.90f, 1.90f, -2.32f, 0.90f, 1.90f, -2.54f, 1.00f, 1.40f, 0.04f, 0.130f, 0.31f }; roofTail = true; turretV = 0.38f; c.panelSide = c.panelRear = true; }
+        else if (k.body == 2)   c = { 0.28f, 0.98f, 1.41f,  0.02f, 0.87f, 1.93f, -1.04f, 0.87f, 1.95f, -1.20f, 0.98f, 1.41f, 0.05f, 0.130f, 0.54f };
+        else if (k.body == 3) { c = { 1.60f, 1.02f, 1.34f,  0.10f, 0.82f, 1.96f, -0.62f, 0.82f, 1.95f, -2.46f, 1.02f, 1.40f, 0.04f, 0.110f, 0.50f }; c.panelRear = true; }
+    } else {
+        if (k.body == 1)        c = { 0.62f, 0.80f, 0.96f,  0.08f, 0.63f, 1.41f, -0.74f, 0.62f, 1.41f, -0.94f, 0.76f, 0.99f, 0.08f, 0.100f, 0.56f };
+        else if (k.body == 2) { c = { 0.50f, 0.78f, 0.95f, -0.04f, 0.66f, 1.50f, -2.00f, 0.65f, 1.52f, -2.24f, 0.77f, 1.02f, 0.07f, 0.095f, 0.40f }; roofTail = true; turretV = 0.26f; }
+        else if (k.body == 3)   c = { -0.14f, 0.74f, 1.03f, -0.36f, 0.64f, 1.31f, -1.28f, 0.60f, 1.29f, -1.78f, 0.68f, 1.05f, 0.07f, 0.120f, 0.52f };
+    }
     for (float* x : { &c.xF, &c.xRF, &c.xRR, &c.xR }) *x *= k.scaleW;
     for (float* z : { &c.zF, &c.zRF, &c.zRR, &c.zR }) *z += k.cabShift;
     for (float* y : { &c.yRF, &c.yRR }) *y = c.yF + (*y - c.yF) * (1.0f + (k.scaleH - 1.0f) * 1.5f);
@@ -1007,7 +1045,7 @@ void BuildCarModels(VehicleModelSet& out, DmArchetype arch, const CarLook& k) {
 
     // Truck bed: sloped armoured box behind the cabin
     float deckY = BodyShape::TopY(tail, 0.0f);
-    if (truck) {
+    if (truck && k.body == 0) {
         const float y0 = 1.36f, y1 = 1.70f, w0 = 1.04f * k.scaleW, w1 = 0.92f * k.scaleW;
         paint.SetColor(WHITE);
         paint.AddHexahedron({ w0, y0, -2.52f }, { -w0, y0, -2.52f }, { -w1, y1, -2.36f }, { w1, y1, -2.36f },
@@ -1017,14 +1055,29 @@ void BuildCarModels(VehicleModelSet& out, DmArchetype arch, const CarLook& k) {
         det.AddMirroredTaperedBox(w0 + 0.02f, w0 - 0.10f, 1.42f, 1.60f, -2.20f, w0 + 0.02f, w0 - 0.10f, 1.42f, 1.60f, -1.95f);
         det.AddMirroredTaperedBox(w0 + 0.02f, w0 - 0.10f, 1.42f, 1.60f, -1.62f, w0 + 0.02f, w0 - 0.10f, 1.42f, 1.60f, -1.37f);
         deckY = y1;
+    } else if (truck && k.body == 2) { // Bare chassis deck with its coupling plate
+        deckY = s.Top(0.0f, -1.9f).y;
+        det.SetColor(kDarkSteel);
+        for (int i = 0; i < 5; ++i) det.AddBox(0.0f, deckY + 0.015f, -2.42f + 0.27f * i, 1.80f * k.scaleW, 0.04f, 0.10f);
+        det.SetColor(kPlate); det.AddTube({ 0.0f, deckY + 0.02f, -1.62f }, { 0.0f, deckY + 0.09f, -1.62f }, 0.42f, 0.40f, 18, false, true);
+    } else if (!truck && !racer && k.body == 1) { // Pick-up: rails around a dark bed
+        const float w0 = 0.90f * k.scaleW, w1 = 0.78f * k.scaleW, y0 = 0.94f, y1 = 1.25f;
+        paint.SetColor(WHITE);
+        paint.AddMirroredTaperedBox(w0, w1, y0, y1 - 0.03f, -2.26f, w0, w1, y0, y1, -0.98f);
+        paint.AddTaperedBox(w0, -w0, y0, y1 - 0.03f, -2.32f, w0, -w0, y0, y1 - 0.03f, -2.24f);
+        det.SetColor(kWellDark); TopPlate(det, s, -2.24f, -1.00f, -w1, w1, 0.012f, 4, 6);
+        det.SetColor(kDarkSteel); det.AddMirroredTube({ 0.5f * (w0 + w1), y1 + 0.03f, -2.16f }, { 0.5f * (w0 + w1), y1 + 0.05f, -1.04f }, 0.026f, 0.026f, 8, true, true);
+    } else if (racer && k.body == 2) { // Twin fins on the rear wings
+        paint.SetColor(WHITE);
+        const float x = 0.70f * k.scaleW;
+        paint.AddMirroredTaperedBox(x + 0.018f, x - 0.018f, 0.80f, 1.46f, -2.28f, x + 0.018f, x - 0.018f, 0.86f, 0.96f, -1.00f);
     }
-
     // Bonnet, flanks, exhausts. The racer has its engine behind: louvres on the rear deck too
     const float hoodBack = c.zF + c.bulge + 0.04f, hoodFront = truck ? 2.36f : (racer ? 1.95f : 2.14f);
     AddHoodGear(paint, accent, det, s, k.hood, hoodBack, hoodFront, s.At(0.5f * (hoodBack + hoodFront)).wTop);
     if (racer) {
         det.SetColor(kRubber);
-        for (int i = 0; i < 5; ++i) TopPlate(det, s, -2.02f + 0.075f * i, -1.975f + 0.075f * i, -0.46f, 0.46f, 0.010f, 1, 4);
+        if (!roofTail) for (int i = 0; i < 5; ++i) TopPlate(det, s, -2.02f + 0.075f * i, -1.975f + 0.075f * i, -0.46f, 0.46f, 0.010f, 1, 4);
         for (float sd : { 1.0f, -1.0f }) { // Side air intakes
             const Vector3 p = s.Side(0.64f, -0.72f);
             det.SetColor(kWellDark); det.AddTaperedBox(sd * p.x + 0.012f, sd * p.x - 0.012f, 0.52f, 0.78f, -0.86f, sd * p.x + 0.012f, sd * p.x - 0.012f, 0.60f, 0.72f, -0.46f);
@@ -1077,9 +1130,10 @@ void BuildCarModels(VehicleModelSet& out, DmArchetype arch, const CarLook& k) {
 
     // Detachable parts
     AddFrontGear(front, k.front, nose.wMid * (racer ? 1.10f : 1.0f), nose.yBot + (truck ? 0.22f : (racer ? 0.14f : 0.20f)), zF + 0.04f, sc, k);
-    const float rearZ = truck ? -2.30f : zR + 0.20f;
-    const float rearY = truck ? deckY : s.Top(0.0f, rearZ).y;
-    AddRearGear(rearPaint, rear, k.rear, tail.wTop * (truck ? 0.90f : 1.0f), rearY, rearZ, truck ? 1.15f : 1.0f, k);
+    const CabinSurf roof{ c };
+    const float rearZ = roofTail ? c.zRR + 0.10f : (truck ? -2.30f : zR + 0.20f);
+    const float rearY = roofTail ? c.yRR + 0.01f : (truck ? deckY : s.Top(0.0f, rearZ).y);
+    AddRearGear(rearPaint, rear, k.rear, roofTail ? c.xRR : tail.wTop * (truck ? 0.90f : 1.0f), rearY, rearZ, roofTail ? 0.60f : (truck ? 1.15f : 1.0f), k);
 
     // Mirrors: stalk, painted-steel shell and glass
     const float mz = c.zF - (truck ? 0.10f : 0.24f), my = c.yF + (truck ? 0.18f : 0.12f), mx = c.xF + (truck ? 0.26f : 0.27f);
@@ -1104,17 +1158,39 @@ void BuildCarModels(VehicleModelSet& out, DmArchetype arch, const CarLook& k) {
     out.detailBody       = det.BuildModel();
     out.glassBody        = glass.BuildModel();
 
-    const CabinSurf roof{ c };
-    out.turretPivot = Vector3Add(roof.Roof(0.5f, 0.56f), { 0.0f, 0.0f, 0.0f });
-    out.mountSide   = Vector3Add(roof.Roof(0.02f, 0.56f), { racer ? 0.10f : 0.02f, 0.14f, 0.0f });
+    out.turretPivot = roof.Roof(0.5f, turretV);
+    out.mountSide   = Vector3Add(roof.Roof(0.02f, turretV), { racer ? 0.10f : 0.02f, 0.14f, 0.0f });
     out.mountRear   = truck ? Vector3{ 0.0f, deckY + 0.03f, -1.45f } : s.Top(0.0f, zR + (racer ? 0.46f : 0.44f), 0.02f);
+    if (roofTail)                 out.mountRear = Vector3Add(roof.Roof(0.5f, racer ? 0.80f : 0.76f), { 0.0f, 0.02f, 0.0f });
+    else if (truck && k.body == 3) out.mountRear = Vector3Add(roof.Rear(0.5f, 0.56f), { 0.0f, 0.03f, 0.0f });
 
     {
         const BodySlice at = s.At(truck ? -0.45f : -0.30f);
         out.mountFlank = { at.wTop + (truck ? 0.17f : 0.15f), at.yTop + (racer ? 0.10f : 0.13f), truck ? -0.45f : -0.30f };
+        out.mountFlare = { out.mountFlank.x * 0.74f, out.mountRear.y, out.mountRear.z - 0.12f };
+        if (roofTail)                             out.mountFlare = { c.xRR * 0.80f, c.yRR + 0.02f, c.zRR + 0.34f };
+        else if (racer && k.body == 2)            out.mountFlare.x = 0.48f;
+        else if (!racer && !truck && k.body == 1) out.mountFlare = { 0.84f * k.scaleW, 1.26f, -1.90f };
         const Vector3 back = roof.Roof(0.5f, 0.98f);
         out.mountTop   = { 0.0f, std::max(back.y, out.turretPivot.y - 0.05f), out.turretPivot.z - 0.74f };
         out.mountNose  = { 0.0f, nose.yBot + (truck ? 0.20f : 0.14f), zF + 0.10f };
+        // Accessories: on top of whatever is really there, scoop, ram or tail lamps
+        auto reach = [](std::initializer_list<const Builder*> from, int axis, float sign, float start, Vector3 lo, Vector3 hi) {
+            float best = start;
+            for (const Builder* b : from) for (size_t i = 0; i + 2 < b->verts.size(); i += 3) {
+                const float* p = &b->verts[i];
+                if (p[0] < lo.x || p[0] > hi.x || p[1] < lo.y || p[1] > hi.y || p[2] < lo.z || p[2] > hi.z) continue;
+                best = sign > 0.0f ? std::max(best, p[axis]) : std::min(best, p[axis]);
+            }
+            return best;
+        };
+        const float hz = zF - (truck ? 0.34f : 0.30f), hy = s.Top(0.0f, hz).y;
+        out.mountHood   = { 0.0f, reach({ &paint, &accent, &det }, 1, 1.0f, hy, { -0.20f, hy - 0.05f, hz - 0.16f }, { 0.20f, hy + 0.30f, hz + 0.16f }) - 0.01f, hz };
+        const float barTop = reach({ &front }, 1, 1.0f, 0.0f, { -0.30f, 0.0f, zF - 0.05f }, { 0.30f, 1.0f, zF + 1.2f }); // Bumper, blade or spikes
+        const float gy = std::max(0.5f * (gy0 + gy1) + (truck ? 0.04f : 0.02f), barTop + 0.03f);
+        out.mountGrille = { 0.0f, gy, reach({ &front }, 2, 1.0f, zF + 0.05f, { -0.55f, gy - 0.14f, zF - 0.2f }, { 0.55f, gy + 0.14f, zF + 1.2f }) + 0.03f };
+        const float ty = 0.5f * (tail.yLow + tail.yTop) + 0.10f;
+        out.mountTail   = { 0.0f, ty, reach({ &det, &paint }, 2, -1.0f, zR, { -0.25f, ty - 0.25f, zR - 0.6f }, { 0.25f, ty + 0.35f, zR + 0.3f }) + 0.01f };
     }
     out.frontPart.detail = front.BuildModel();
     out.frontPart.pivot  = { 0.0f, nose.yBot + 0.2f, zF + 0.05f };
@@ -1143,14 +1219,16 @@ void BuildCarModels(VehicleModelSet& out, DmArchetype arch, const CarLook& k) {
         { { -wheelX[0], s.wheelR[0], s.wheelZ[0] }, s.wheelR[0], wWid[0], false }
     }};
 
-    out.cockpitEyeOffset = { 0.0f, c.yRF - 0.06f + (k.hood == 2 ? 0.16f : 0.0f), c.zF - (truck ? 0.30f : 0.42f) };
+    out.cockpitEyeOffset = { 0.0f, c.yRF - 0.06f + (k.hood == 2 ? (!racer && !truck && k.body == 3 ? 0.42f : 0.16f) : 0.0f), c.zF - (truck ? 0.30f : 0.42f) };
     out.mirrorEyeOffset  = { 0.0f, c.yRF + 0.70f, c.zRR };
-    out.headlights[0]    = { {  lampX, lampY, lampZ + 0.06f }, 0.14f, 0.42f, false };
-    out.headlights[1]    = { { -lampX, lampY, lampZ + 0.06f }, 0.14f, 0.42f, false };
-    out.taillights[0]    = { {  tail.wTop * 0.66f, tailY, zR - 0.08f }, 0.14f, 0.40f, false };
-    out.taillights[1]    = { { -tail.wTop * 0.66f, tailY, zR - 0.08f }, 0.14f, 0.40f, false };
+    out.headlights[0]    = { {  lampX, lampY, lampZ + 0.06f } };
+    out.headlights[1]    = { { -lampX, lampY, lampZ + 0.06f } };
+    out.taillights[0]    = { {  tail.wTop * 0.66f, tailY, zR - 0.08f } };
+    out.taillights[1]    = { { -tail.wTop * 0.66f, tailY, zR - 0.08f } };
     out.exhaustPos       = { tail.wBot * (k.exhaust == 1 ? 0.42f : 0.74f), tail.yLow + 0.03f, zR - 0.12f };
     out.doorLines        = { c.zF - 0.16f, Vector3Lerp({ 0, 0, c.zF }, { 0, 0, c.zR }, c.pillarZ).z, s.At(0.0f).yLow + 0.12f, hoodBack + 0.02f };
+    const float roofTop  = std::max(c.yRF, c.yRR) + 0.03f;
+    out.flagTops         = { roofTop, c.panelRear ? roofTop : std::max(1.15f, truck ? deckY + 0.02f : 0.0f) };
 }
 
 // ============================================================================
@@ -1248,11 +1326,12 @@ void BuildWeaponModels(WeaponModelSet& out) {
         b.SetColor(kPlate); Fins(b, 0.075f, 0.120f, -0.58f, -0.28f, 0.06f, PI * 0.25f); Fins(b, 0.075f, 0.070f, 0.08f, 0.22f, 0.03f, PI * 0.25f);
         out.missile = Finish(b);
     }
-    // Micro-rocket of the orbital salvo
+    // Shell of the orbital mortar: fat, golden, red band, four fins
     {
         Builder b;
-        b.SetColor(Color{ 212, 172, 60, 255 }); Lathe(b, 0, 0, { { -0.34f, 0.040f }, { -0.30f, 0.052f }, { 0.18f, 0.052f }, { 0.30f, 0.040f }, { 0.40f, 0.008f } }, 12);
-        b.SetColor(kDarkSteel); Fins(b, 0.046f, 0.060f, -0.32f, -0.16f, 0.04f);
+        b.SetColor(Color{ 212, 172, 60, 255 }); Lathe(b, 0, 0, { { -0.20f, 0.034f }, { -0.08f, 0.070f }, { 0.14f, 0.074f }, { 0.27f, 0.050f }, { 0.36f, 0.010f } }, 14);
+        b.SetColor(Color{ 190, 40, 30, 255 });  Lathe(b, 0, 0, { { 0.06f, 0.0755f }, { 0.12f, 0.0765f } }, 14);
+        b.SetColor(kDarkSteel); Lathe(b, 0, 0, { { -0.34f, 0.026f }, { -0.20f, 0.034f } }, 10); Fins(b, 0.030f, 0.066f, -0.34f, -0.20f, 0.02f, PI * 0.25f);
         out.microRocket = Finish(b);
     }
     // Proximity mine: spiked steel shell with a sensor dome
@@ -1307,18 +1386,19 @@ void BuildWeaponModels(WeaponModelSet& out) {
             if (k == 2) { b.SetColor(kPlate); b.AddBox(0, 0.455f, -0.10f, 0.78f, 0.035f, 0.76f); b.AddBox(0, 0.30f, -0.02f, 0.03f, 0.30f, 0.70f); b.AddBox(0.37f, 0.40f, -0.10f, 0.04f, 0.10f, 0.76f); b.AddBox(-0.37f, 0.40f, -0.10f, 0.04f, 0.10f, 0.76f); }
             out.missileRail[k] = Finish(b);
         }
-        { // Orbital block of four tubes, golden
+        { // Orbital mortar: three tubes in a row, golden. It stands up on the side of the car once out
             Builder b;
             b.SetColor(Color{ 190, 146, 44, 255 });
-            for (float x : { -0.26f, 0.26f }) b.AddBox(x, 0, -0.02f, 0.03f, 0.55f, 0.92f);
-            for (float y : { -0.26f, 0.26f }) b.AddBox(0, y, -0.02f, 0.55f, 0.03f, 0.92f);
-            b.SetColor(kDarkSteel); b.AddBox(0, 0, -0.46f, 0.54f, 0.54f, 0.05f); b.AddBox(0, -0.33f, 0, 0.14f, 0.14f, 0.36f); b.AddBox(0, 0, 0.38f, 0.02f, 0.50f, 0.10f); b.AddBox(0, 0, 0.38f, 0.50f, 0.02f, 0.10f);
-            for (float x : { -0.125f, 0.125f }) for (float y : { -0.125f, 0.125f }) {
-                b.SetColor(kChrome);   b.AddTube({ x, y, 0.40f }, { x, y, 0.47f }, 0.112f, 0.112f, 14, false, false); b.AddTube({ x, y, 0.47f }, { x, y, -0.20f }, 0.098f, 0.098f, 14, false, false);
-                b.SetColor(kWellDark); b.AddTube({ x, y, -0.22f }, { x, y, -0.20f }, 0.098f, 0.098f, 14, true, true);
+            for (float x : { -0.135f, 0.135f }) b.AddBox(x, 0, -0.05f, 0.03f, 0.78f, 0.62f);
+            for (float y : { -0.385f, 0.385f }) b.AddBox(0, y, -0.05f, 0.30f, 0.03f, 0.62f);
+            b.SetColor(kDarkSteel); b.AddBox(0, 0, -0.35f, 0.28f, 0.78f, 0.05f);
+            for (float y : { -0.12f, 0.12f }) b.AddBox(0, y, 0.20f, 0.26f, 0.02f, 0.10f);
+            for (float y : { -0.24f, 0.0f, 0.24f }) {
+                b.SetColor(kChrome);   b.AddTube({ 0, y, 0.24f }, { 0, y, 0.40f }, 0.118f, 0.118f, 14, false, false); b.AddTube({ 0, y, 0.40f }, { 0, y, -0.20f }, 0.102f, 0.102f, 14, false, false);
+                b.SetColor(kHazard);   b.AddTube({ 0, y, 0.30f }, { 0, y, 0.34f }, 0.121f, 0.121f, 14, false, false);
+                b.SetColor(kWellDark); b.AddTube({ 0, y, -0.22f }, { 0, y, -0.20f }, 0.102f, 0.102f, 14, true, true);
             }
-            if (k == 2) { b.SetColor(kPlate); for (float x : { -0.295f, 0.295f }) b.AddBox(x, 0, 0.02f, 0.035f, 0.44f, 0.70f); b.AddBox(0, 0.295f, 0.02f, 0.44f, 0.035f, 0.70f); }
-            if (k == 0) { b.SetColor(kDarkSteel); b.AddTaperedBox(0.02f, -0.02f, 0.27f, 0.40f, -0.46f, 0.01f, -0.01f, 0.27f, 0.29f, 0.10f); }
+            if (k == 2) { b.SetColor(kPlate); for (float x : { -0.165f, 0.165f }) b.AddBox(x, 0, -0.05f, 0.035f, 0.64f, 0.46f); }
             out.orbitalPod[k] = Finish(b);
         }
     }

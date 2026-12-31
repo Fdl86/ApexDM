@@ -30,7 +30,6 @@
 #include <atomic>
 #include <future>
 #include <chrono>
-#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -46,7 +45,7 @@ namespace {
 
 // Command line:
 //   --deathmatch            starts directly in a match with the saved settings
-//   --city N | --seed N | --ambiance N | --car N | --look N | --bots N | --quality standard|realistic   (this run only)
+//   --city N | --seed N | --ambiance N | --car N | --look N | --body N | --paint N | --horn N | --killfx N | --accessory N | --country N | --bots N | --quality standard|realistic   (this run only)
 //   --dm-test               combat, city, AI and network checks without any window
 //   --smoke-test            same checks + shaders, saves, music and rendering, then exits
 //   --benchmark             measures every graphics level in the three cities, writes mesure_fps.txt, then exits
@@ -81,7 +80,10 @@ struct Options {
     int         ambiance   = -1;
     int         car        = -1;
     int         look       = -1;
+    int         body       = -1; // Silhouette of the car, 0..3
+    int         paint = -1, horn = -1, killFx = -1, accessory = -1, country = -1; // Locked or not
     int         weapon     = -1;
+    int         voice      = 0;     // Voice screens without any online game
     int         bots       = -1;
     int         quality    = -1;
     int         level      = -1;  // Graphics level 0..4
@@ -115,7 +117,14 @@ Options ParseOptions(int argc, char** argv) {
         else if (a == "--blackout")   { o.blackout = static_cast<float>(std::atof(v)); ++i; } // Seconds left
         else if (a == "--car")        { o.car = std::atoi(v); ++i; }
         else if (a == "--weapon")     { o.weapon = std::atoi(v); ++i; }
+        else if (a == "--voice")      { o.voice = std::atoi(v); ++i; }
         else if (a == "--look")       { o.look = std::atoi(v); ++i; }
+        else if (a == "--body")       { o.body = std::atoi(v); ++i; }
+        else if (a == "--paint")      { o.paint = std::atoi(v); ++i; }
+        else if (a == "--horn")       { o.horn = std::atoi(v); ++i; }
+        else if (a == "--killfx")     { o.killFx = std::atoi(v); ++i; }
+        else if (a == "--accessory")  { o.accessory = std::atoi(v); ++i; }
+        else if (a == "--country")    { o.country = std::atoi(v); ++i; }
         else if (a == "--bots")       { o.bots = std::atoi(v); ++i; }
         else if (a == "--quality")    { o.quality = (std::strcmp(v, "standard") == 0) ? 0 : 1; ++i; }
         else if (a == "--level")      { o.level = std::atoi(v); ++i; }
@@ -141,6 +150,7 @@ int RunEosCheck(bool clean) {
     Persistence store;
     store.Init();
     NetSession host, guest;
+    host.SetVoiceTest(); guest.SetVoiceTest(); // Sound made here: the microphone and the speakers of the PC are not used
     host.Init(store.GetSavesDir());
     guest.Init(store.GetSavesDir());
     auto waitFor = [&](float seconds, auto done) {
@@ -221,6 +231,68 @@ int RunEosCheck(bool clean) {
             std::snprintf(txt, sizeof(txt), "(%d envoyes, %d recus par l'hote, %d par l'invite, ping %d ms)", sent, atHost, atGuest, guest.GetLocalPingMs());
             report("Echange des positions", ok, txt);
         }
+        if (ok) { // The host is silent, the guest says a note
+            Settings vs;
+            vs.voiceConsent = 1; vs.voiceMode = VoiceMode::PushToTalk;
+            VoiceFrame fh, fg;
+            fh.inMatch = fg.inMatch = true;
+            int   phase = 0;
+            float loudest = 0.0f;
+            auto speak = [&](float seconds, auto done) {
+                const auto t0 = std::chrono::steady_clock::now();
+                double said = 0.0, before = 0.0;
+                while (true) {
+                    const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                    for (; said < t; said += 0.01) {
+                        int16_t note[480];
+                        for (int16_t& v : note) v = static_cast<int16_t>(9000.0 * std::sin(0.0576 * phase++));
+                        guest.SendVoiceTest(note, 480);
+                    }
+                    const float dt = static_cast<float>(t - before);
+                    before = t;
+                    host.Update(dt); guest.Update(dt);
+                    host.UpdateVoice(vs, fh, dt); guest.UpdateVoice(vs, fg, dt);
+                    loudest = std::max(loudest, host.Voice().Level(1));
+                    if (done()) return true;
+                    if (t > seconds) return false;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+            };
+            auto never = [] { return false; };
+            auto heard = [&] { return host.Voice().Speaking(1); };
+            bool voice = speak(20.0f, [&] { return host.GetVoiceState() == NetSession::VoiceState::On && guest.GetVoiceState() == NetSession::VoiceState::On && (host.VoiceFlagsOf(1) & VoiceFlagKill) && (guest.VoiceFlagsOf(0) & VoiceFlagKill); });
+            report("Salon vocal Epic", voice, voice ? "" : TextFormat("(etat hote %d, invite %d)", static_cast<int>(host.GetVoiceState()), static_cast<int>(guest.GetVoiceState())));
+            if (voice) {
+                auto silent = [&](const char* what) {
+                    speak(1.5f, never); loudest = 0.0f; speak(1.0f, never);
+                    const bool quiet = loudest < 0.001f;
+                    voice = voice && quiet;
+                    report(what, quiet, TextFormat("(niveau %.3f)", loudest));
+                };
+                silent("Voix : muette sans la touche");
+                fg.pushToTalk = true; fh.distance[1] = 10.0f;
+                loudest = 0.0f;
+                bool h = speak(5.0f, heard); speak(1.0f, never);
+                voice = voice && h; report("Voix : entendue de pres", h, TextFormat("(niveau %.3f)", loudest));
+                fh.distance[1] = 200.0f;
+                silent("Voix : muette au loin");
+                fg.pushToTalk = false;
+                silent("Voix : muette avant un kill");
+                const auto k0 = std::chrono::steady_clock::now();
+                host.Voice().OnKill(0, 1); guest.Voice().OnKill(0, 1);
+                loudest = 0.0f;
+                h = speak(2.4f, heard);
+                const double late = std::chrono::duration<double>(std::chrono::steady_clock::now() - k0).count();
+                speak(2.5f, never);
+                voice = voice && h; report("Voix : entendue de loin apres un kill", h, TextFormat("(niveau %.3f, apres %.2f s)", loudest, late));
+                silent("Voix : muette apres 2,5 s");
+                vs.voiceConsent = 2; fg.pushToTalk = true; fh.distance[1] = 5.0f;
+                speak(1.0f, never);
+                const bool out = host.GetVoiceState() == NetSession::VoiceState::None && guest.GetVoiceState() == NetSession::VoiceState::None && !guest.Voice().MicWanted();
+                voice = voice && out; report("Voix : rien sans accord", out, "");
+            }
+            ok = ok && voice;
+        }
         if (ok) {
             guest.LeaveLobby();
             ok = report("Depart d'un joueur vu par l'hote", waitFor(10.0f, [&] { return host.GetConnectedCount() == 1; }), "");
@@ -244,7 +316,10 @@ bool TestPersistence(const std::string& savesDir) {
     w.musicVolume = 65; w.musicMode = MusicMode::Manual; w.musicTrackIndex = 34;
     w.dmCitySeed = 4321; w.dmCity = DmCity::HongKong; w.dmAmbiance = DmAmbiance::Sunny; w.dmBotCount = 8; w.antialiasing = AntiAliasing::MSAA;
     ApplyGraphicsLevel(w, 2);
-    w.fpsTarget = 200; w.steadyImage = false; w.playerSpikes = false; w.showBlood = false; w.autoUpdate = false;
+    w.garage[1].look = 65535; w.garage[1].body = 2; w.garage[1].paint = 13; w.garage[1].horn = 12; w.garage[1].killFx = 11; w.garage[1].accessory = 13; w.garage[1].country = 11; w.garage[1].spikes = false;
+    w.garage[2].paint = 8;
+    w.fpsTarget = 200; w.steadyImage = false; w.showBlood = false; w.autoUpdate = false;
+    w.voiceMode = VoiceMode::Open; w.voiceConsent = 1; w.voiceOnKill = false; w.voiceVolume = 35; w.voiceSensitivity = 20;
     AssignBinding(w, static_cast<int>(GameAction::Handbrake), 0, KEY_H);
     AssignBinding(w, static_cast<int>(GameAction::Flares), 0, kMouseCode + MOUSE_BUTTON_MIDDLE);
     AssignBinding(w, static_cast<int>(GameAction::Nitro), 2, kPadCode + GAMEPAD_BUTTON_RIGHT_THUMB);
@@ -253,17 +328,22 @@ bool TestPersistence(const std::string& savesDir) {
     p.LoadSettings(r);
     bool ok = r.musicVolume == 65 && r.musicMode == MusicMode::Manual && r.musicTrackIndex == 34 && r.dmCitySeed == 4321 && r.dmCity == DmCity::HongKong && r.dmAmbiance == DmAmbiance::Sunny
            && r.dmBotCount == 8 && r.antialiasing == AntiAliasing::MSAA && GetGraphicsLevel(r) == GraphicsLevel::Medium
-           && r.fpsTarget == 200 && !r.steadyImage && !r.playerSpikes && !r.showBlood && !r.autoUpdate;
+           && r.fpsTarget == 200 && !r.steadyImage && !r.showBlood && !r.autoUpdate;
+    for (int i = 0; i < kDmArchetypeCount; ++i) ok = ok && r.garage[i] == w.garage[i];
+    ok = ok && CleanLook(w.garage[1].Full()) == w.garage[1].Full() && LookAccessory(CleanLook(kLookMask)) == 0 && LookCountry(CleanLook(kLookMask)) == 0 && LookPaint(CleanLook(kLookMask)) == 0;
+    ok = ok && r.voiceMode == VoiceMode::Open && r.voiceConsent == 1 && !r.voiceOnKill && r.voiceVolume == 35 && r.voiceSensitivity == 20;
     for (int a = 0; a < kActionCount; ++a) for (int c = 0; c < 3; ++c) ok = ok && r.binds[a].Slot(c) == w.binds[a].Slot(c);
     // A file from before 3.6: same picture as before, and its three keys
     {
         std::ofstream old(dir / "config.ini", std::ios::trunc);
-        old << "showBlood=0\nvisualQuality=1\nkeyCamera=75\nkeyHandbrake=70\nkeyReset=82\n";
+        old << "playerLook=333\nplayerPaint=4\nplayerSpikes=0\nshowBlood=0\nvisualQuality=1\nkeyCamera=75\nkeyHandbrake=70\nkeyReset=82\n";
     }
     Settings o;
     p.LoadSettings(o);
+    ok = ok && o.voiceMode == VoiceMode::Off && o.voiceConsent == 0; // The voice always waits for an answer
     ok = ok && GetGraphicsLevel(o) == GraphicsLevel::Ultra && o.fpsTarget == 0 && o.showBlood && o.Bind(GameAction::Camera).key[0] == KEY_K
             && o.Bind(GameAction::Handbrake).key[0] == KEY_F && o.Bind(GameAction::Reset).key[0] == 0;
+    for (const CarSetup& c : o.garage) ok = ok && c.look == 333 && c.paint == 4 && !c.spikes && c.body == 0; // One look for the three vehicles before 3.11
     // A 3.7 file keeps its flares key and any chosen key; a 3.8.0 file, where flares had none, gets F and B back unless they are taken
     {
         std::ofstream old(dir / "config.ini", std::ios::trunc);
@@ -277,7 +357,7 @@ bool TestPersistence(const std::string& savesDir) {
         { std::ofstream old(dir / "config.ini", std::ios::trunc); old << "controlsRev=2\nbind_flares=0,0,0\nbind_camera=" << (taken ? KEY_F : KEY_C) << ",0,0\n"; }
         Settings o3;
         p.LoadSettings(o3);
-        ok = ok && o3.Bind(GameAction::Scores).key[0] == KEY_TAB && o3.Bind(GameAction::Flares).key[0] == (taken ? 0 : KEY_F) && o3.Bind(GameAction::Camera).key[0] == (taken ? KEY_F : KEY_C);
+        ok = ok && o3.Bind(GameAction::Scores).key[0] == KEY_TAB && o3.Bind(GameAction::Horn).key[0] == KEY_H && o3.Bind(GameAction::Flares).key[0] == (taken ? 0 : KEY_F) && o3.Bind(GameAction::Camera).key[0] == (taken ? KEY_F : KEY_C);
     }
 
     PlayerProfile pw, pr;
@@ -285,8 +365,85 @@ bool TestPersistence(const std::string& savesDir) {
     p.SaveProfile(pw);
     p.LoadProfile(pr);
     ok = ok && pw.xp > 0 && pr.xp == pw.xp && pr.wins == 1 && pr.kills == 9 && pr.matches == 1;
+    // Unlocks: a new pilot only has the free ones, a level and a challenge open one each, the choice falls back otherwise
+    PlayerProfile young;
+    Settings pick;
+    CarSetup& mine = pick.garage[2];
+    mine.paint = 6; mine.horn = 1; mine.killFx = 7; mine.accessory = 3;
+    ok = ok && DropLockedPerks(pick, young) && mine.paint == 0 && mine.horn == 0 && mine.killFx == 0 && mine.accessory == 0;
+    young.xp = GetXpForLevel(2) - 1;
+    ApplyDeathmatchToProfile(young, 9, 0, 0, 25, 0, 10, 0, 0, 5);
+    int won = 0;
+    for (int i = 0; i < GetPerkTableSize(); ++i) won += (young.lastUnlocks >> i) & 1u;
+    mine.paint = 6; mine.horn = 1; mine.killFx = 7;
+    ok = ok && won == 4 && !DropLockedPerks(pick, young) && IsPerkUnlocked(PerkKind::Horn, 6, young) && !IsPerkUnlocked(PerkKind::Paint, 5, young);
+    p.SaveProfile(young); p.LoadProfile(pr);
+    ok = ok && pr.buildings == 25 && pr.rocketKills == 10 && pr.bestStreak == 5 && pr.ramKills == 0;
+    { std::ofstream old(dir / "pilot.ini", std::ios::trunc); old << "xp=10035\nmatches=40\nwins=6\nkills=300\n"; } // 3.9.0 profile
+    p.LoadProfile(pr);
+    ok = ok && GetDriverLevel(pr.xp) == 10 && IsPerkUnlocked(PerkKind::Paint, 3, pr) && IsPerkUnlocked(PerkKind::Paint, 7, pr) && !IsPerkUnlocked(PerkKind::Paint, 5, pr);
+    // Coming from before 3.11: the new rewards already earned are announced, the old ones are not
+    ok = ok && !IsPerkNew(PerkKind::Paint, 3, pr) && IsPerkNew(PerkKind::Accessory, 1, pr) && IsPerkNew(PerkKind::Horn, 8, pr) && !IsPerkNew(PerkKind::Accessory, 3, pr);
+    pr.seenPerks |= GetUnlockedPerks(pr);
+    p.SaveProfile(pr);
+    PlayerProfile seen;
+    p.LoadProfile(seen);
+    ok = ok && GetNewPerks(seen) == 0 && seen.seenPerks == pr.seenPerks;
+    // Levels: the old curve up to 16, a steady one after, 40 at the most with everything the levels give
+    ok = ok && GetXpForLevel(16) == 24375 && GetXpForLevel(20) == 36375 && GetXpForLevel(30) == 66375 && GetXpForLevel(40) == 96375 && GetDriverLevel(2000000) == kDriverLevelMax;
+    for (int lv = 2; lv <= kDriverLevelMax; ++lv) {
+        PlayerProfile at; at.xp = GetXpForLevel(lv);
+        int given = 0;
+        for (int i = 0; i < GetPerkTableSize(); ++i) given += GetPerkLevel(i) == lv ? 1 : 0;
+        ok = ok && GetDriverLevel(at.xp) == lv && GetDriverLevel(at.xp - 1) == lv - 1 && given >= 1;
+    }
     std::filesystem::remove_all(dir, ec);
     TraceLog(ok ? LOG_INFO : LOG_ERROR, "[SAVE-TEST] reglages et profil [%s]", ok ? "OK" : "FAIL");
+    return ok;
+}
+
+// Every change of city in the solo menu draws another plan, the other lines leave it alone
+bool TestCityMenu() {
+    HudAndMenus menu;
+    int changes = 0, same = 0, others = 0;
+    for (int row = 0; row < 24; ++row) {
+        const int rows[3] = { 0, row, 0 };
+        menu.SetRows(rows);
+        Settings s;
+        for (int step = 0; step < 12; ++step) {
+            const DmCity   city = s.dmCity;
+            const uint32_t seed = s.dmCitySeed;
+            ControlInput in{};
+            in.menuRight = step < 6; in.menuLeft = !in.menuRight;
+            bool click = false;
+            menu.UpdateDeathmatchMenu(in, s, click);
+            if (s.dmCity != city) { ++changes; same += s.dmCitySeed == seed ? 1 : 0; }
+            else others += s.dmCitySeed != seed ? 1 : 0;
+        }
+    }
+    // Garage: every line changes the shown vehicle only, except the copy
+    bool garageOk = true;
+    for (int row = 0; row < 11; ++row) {
+        Settings s;
+        s.dmVehicleArchetype = DmArchetype::ArmoredMuscle;
+        const Settings was = s;
+        HudAndMenus g;
+        bool click = false;
+        ControlInput down{}, right{};
+        down.menuDown = right.menuRight = true;
+        for (int i = 0; i < row; ++i) g.UpdateGarage(down, s, click);
+        g.UpdateGarage(right, s, click);
+        const bool changed = !(s.garage[1] == was.garage[1]);
+        garageOk = garageOk && s.garage[0] == was.garage[0] && s.garage[2] == was.garage[2] && changed == (row >= 1 && row <= 8) && (s.dmVehicleArchetype != DmArchetype::ArmoredMuscle) == (row == 0);
+        if (row != 9) continue;
+        s.garage[1].horn = 5;
+        ControlInput yes{}; yes.menuConfirm = true;
+        g.UpdateGarage(yes, s, click);
+        garageOk = garageOk && s.garage[0] == s.garage[1] && s.garage[2] == s.garage[1];
+    }
+    TraceLog(garageOk ? LOG_INFO : LOG_ERROR, "[GARAGE-TEST] 11 lignes [%s]", garageOk ? "OK" : "FAIL");
+    const bool ok = changes >= 12 && same == 0 && others == 0 && garageOk;
+    TraceLog(ok ? LOG_INFO : LOG_ERROR, "[CITY-MENU-TEST] %d changements de ville, %d avec le meme plan, %d plans changes par une autre ligne [%s]", changes, same, others, ok ? "OK" : "FAIL");
     return ok;
 }
 
@@ -329,6 +486,7 @@ struct RenderStage {
 const RenderStage kRenderStages[] = {
     { "menu",           AppState::Menu,           game::CameraMode::Chase,      DmCity::Neon,     DmAmbiance::CyberNight, VisualQuality::Realistic, false, false, true,  false, AntiAliasing::FXAA },
     { "preparation",    AppState::DeathmatchMenu, game::CameraMode::Chase,      DmCity::Miami,    DmAmbiance::Sunny,      VisualQuality::Realistic, false, false, true,  false, AntiAliasing::FXAA },
+    { "garage",         AppState::Garage,         game::CameraMode::Chase,      DmCity::Miami,    DmAmbiance::Sunny,      VisualQuality::Realistic, false, false, true,  false, AntiAliasing::FXAA },
     { "combat pluie",   AppState::Racing,         game::CameraMode::Chase,      DmCity::HongKong, DmAmbiance::NeonRain,   VisualQuality::Realistic, false, false, true,  true,  AntiAliasing::FXAA },
     { "cockpit cel",    AppState::Racing,         game::CameraMode::Cockpit,    DmCity::Neon,     DmAmbiance::CyberNight, VisualQuality::Realistic, true,  false, true,  false, AntiAliasing::MSAA },
     { "contours",       AppState::Racing,         game::CameraMode::ChaseClose, DmCity::Miami,    DmAmbiance::Sunny,      VisualQuality::Realistic, false, true,  true,  false, AntiAliasing::Off },
@@ -384,6 +542,8 @@ int main(int argc, char** argv) {
     persistence.Init();
     if (forPlayer) persistence.LoadSettings(settings);
     persistence.LoadProfile(profile);
+    DropLockedPerks(settings, profile);
+    if (forPlayer && !second && settings.dmCitySeed == 2083u) settings.dmCitySeed = NextCitySeed(2083u, static_cast<uint32_t>(GetRandomValue(0, 0x7FFFFFFF))); // Never played yet, or always the same city before 3.10
     if (opt.seed >= 0)     settings.dmCitySeed         = static_cast<uint32_t>(opt.seed);
     if (opt.city >= 0) {
         settings.dmCity     = static_cast<DmCity>(opt.city % kDmCityCount);
@@ -391,7 +551,13 @@ int main(int argc, char** argv) {
     }
     if (opt.ambiance >= 0) settings.dmAmbiance         = static_cast<DmAmbiance>(opt.ambiance % kDmAmbianceCount);
     if (opt.car >= 0)      settings.dmVehicleArchetype = static_cast<DmArchetype>(opt.car % kDmArchetypeCount);
-    if (opt.look >= 0)     settings.playerLook         = opt.look & 0xFFFF;
+    if (opt.look >= 0)      settings.Car().look        = opt.look & 0xFFFF;
+    if (opt.body >= 0)      settings.Car().body        = opt.body % kLookBodyCount;
+    if (opt.paint >= 0)     settings.Car().paint       = opt.paint % kPaintCount;
+    if (opt.horn >= 0)      settings.Car().horn        = opt.horn % kHornCount;
+    if (opt.killFx >= 0)    settings.Car().killFx      = opt.killFx % kKillFxCount;
+    if (opt.accessory >= 0) settings.Car().accessory   = opt.accessory % kAccessoryCount;
+    if (opt.country >= 0)   settings.Car().country     = opt.country % kCountryCount;
     if (opt.level >= 0)    ApplyGraphicsLevel(settings, opt.level);
     if (opt.mirror)        settings.chaseRearviewMirror = true;
     if (opt.cel)           settings.celShading = true;
@@ -553,21 +719,33 @@ int main(int argc, char** argv) {
         TraceLog(shadersOk ? LOG_INFO : LOG_ERROR, "[SHADER-TEST] eclairage, ciel, post-traitement [%s]", shadersOk ? "OK" : "FAIL");
         bool modelsOk = true;
         for (int k = 0; k < kDmArchetypeCount; ++k) {
-            for (int look = 0; look < 65536; look += 1637) { // 41 styles per archetype
-                const VehicleModelSet& v = vehicles.GetCar(static_cast<DmArchetype>(k), look);
+            for (int look = 0, n = 0; look < 65536; look += 1637, ++n) { // 41 styles per archetype, every silhouette in turn
+                const VehicleModelSet& v = vehicles.GetCar(static_cast<DmArchetype>(k), look | ((n % kLookBodyCount) << kLookBodyShift));
                 const Model* parts[] = { &v.primaryBody, &v.cabinPrimaryBody, &v.detailBody, &v.glassBody, &v.frontWheel, &v.rearWheel, &v.frontPart.detail };
                 for (const Model* m : parts) modelsOk = modelsOk && m->meshCount > 0 && m->meshes[0].vertexCount > 0;
             }
         }
+        // A silhouette never changes the length nor the width of the car: the hits are the same for all
+        for (int k = 0; k < kDmArchetypeCount; ++k) for (int look : { 2077, 40961 }) {
+            const BoundingBox ref = GetModelBoundingBox(vehicles.GetCar(static_cast<DmArchetype>(k), look).primaryBody);
+            for (int b = 1; b < kLookBodyCount; ++b) {
+                const BoundingBox box = GetModelBoundingBox(vehicles.GetCar(static_cast<DmArchetype>(k), look | (b << kLookBodyShift)).primaryBody);
+                const bool same = std::fabs(box.min.x - ref.min.x) < 0.03f && std::fabs(box.max.x - ref.max.x) < 0.03f && std::fabs(box.min.z - ref.min.z) < 0.03f && std::fabs(box.max.z - ref.max.z) < 0.03f;
+                if (!same) TraceLog(LOG_ERROR, "[MODEL-TEST] vehicule %d, carrosserie %d : taille differente", k, b);
+                modelsOk = modelsOk && same;
+            }
+        }
         const WeaponModelSet& w = vehicles.Weapons();
-        for (const Model* m : { &w.turretBase, &w.turretBarrel, &w.rocket, &w.missile, &w.microRocket, &w.mine, &w.rocketPod[0], &w.rocketPod[1], &w.rocketPod[2],
+        for (int a = 1; a < kAccessoryCount; ++a) modelsOk = modelsOk && w.accessory[a].meshCount > 0;
+        for (const Model* m : { &w.toast, &w.popcorn, &w.turretBase, &w.turretBarrel, &w.rocket, &w.missile, &w.microRocket, &w.mine, &w.rocketPod[0], &w.rocketPod[1], &w.rocketPod[2],
                                 &w.missileRail[0], &w.missileRail[1], &w.missileRail[2], &w.orbitalPod[0], &w.orbitalPod[1], &w.orbitalPod[2],
                                 &w.ramBlade, &w.mineRack, &w.mineHatch, &w.flareBox, &w.hotPotato, &w.vortexCore, &w.ghostCore, &w.strikeDish, &w.switchCore, &w.empCoil, &w.nitroRig, &w.weaponCrate, &w.repairKit }) modelsOk = modelsOk && m->meshCount > 0;
-        TraceLog(modelsOk ? LOG_INFO : LOG_ERROR, "[MODEL-TEST] %d vehicules x 41 styles et 28 pieces d'armement [%s]", kDmArchetypeCount, modelsOk ? "OK" : "FAIL");
+        TraceLog(modelsOk ? LOG_INFO : LOG_ERROR, "[MODEL-TEST] %d vehicules x 41 styles, 28 pieces d'armement et 13 accessoires [%s]", kDmArchetypeCount, modelsOk ? "OK" : "FAIL");
         if (!modelsOk)                                   exitCode = 12;
         if (!shadersOk)                                  exitCode = 8;
         if (!TestPersistence(persistence.GetSavesDir())) exitCode = 10;
         if (!TestMusic())                                exitCode = 28;
+        if (!TestCityMenu())                             exitCode = 29;
         if (!rulesOk)                                    exitCode = 30;
     }
 
@@ -588,6 +766,7 @@ int main(int argc, char** argv) {
     bool  humanSlot[8]  = {};
     bool  latchedFire2  = false; // Presses kept until the next physics step: never lost, never doubled
     bool  latchedFlares = false;
+    bool  latchedHorn   = false;
     bool  latchedFire1  = false, latchedNitro = false; // A quick tap counts, even between two steps
     bool  latchedReset  = false;
     bool  lobbyReady    = false;
@@ -795,6 +974,13 @@ int main(int argc, char** argv) {
     auto askSolo   = [&]() { asked = Asked::Solo; loadShown = 0.0f; ui.loadingTip = GetRandomValue(0, 14); serveAsked(); };
     auto askOnline = [&](const NetRaceConfig& cfg, int slot) { asked = Asked::Online; askedCfg = cfg; askedSlot = slot; loadShown = 0.0f; ui.loadingTip = GetRandomValue(0, 14); serveAsked(); };
 
+    // A match of this player is over or given up: the next one is played in another city. Online, everybody gets the city of the host
+    auto rollCity = [&]() {
+        if (devRun || spectate || resultsSaved || (dm.IsMultiplayer() && !net.IsHost())) return;
+        settings.dmCitySeed = NextCitySeed(dmSettings.dmCitySeed, static_cast<uint32_t>(GetRandomValue(0, 0x7FFFFFFF)));
+        saveSettings();
+    };
+
     // Decides which city to build, once per picture
     float     settle = 0.0f;       // The player may still be scrolling through the cities
     Settings  settling = settings;
@@ -805,7 +991,8 @@ int main(int argc, char** argv) {
         pollCityJob();
         if (job.emptying && !job.running && behindMenus != Behind::Setting) job.emptying = !job.next.UnloadSome(25);
         const bool menus = spectate || !city.IsGpuReady();
-        if (asked == Asked::Nothing && !menus) { if (job.running) bg::Cancel(true); if (job.ready) dropCityJob(); return; }
+        const bool ahead = !menus && appState == AppState::Results && !(dm.IsMultiplayer() && !net.IsHost()); // Built while the results are being read, taken later
+        if (asked == Asked::Nothing && !menus && !ahead) { if (job.running) bg::Cancel(true); if (job.ready) dropCityJob(); return; }
         Settings want = askedSettings();
         if (asked == Asked::Nothing && appState == AppState::Lobby && !net.IsHost() && net.IsOnlineActive()) want = WithRaceConfig(settings, net.GetRaceConfig()); // The host's city, ahead of the start
         if (want.dmCity != settling.dmCity || want.dmCitySeed != settling.dmCitySeed || want.cityDetail != settling.cityDetail) settle = 0.35f;
@@ -817,6 +1004,7 @@ int main(int argc, char** argv) {
         if (!job.running && !job.ready && !job.emptying && behindMenus != Behind::Setting && (settle <= 0.0f || asked != Asked::Nothing || !city.IsGpuReady())) startCityJob(want);
         if (!job.ready || behindMenus == Behind::Setting) return;
         if (asked != Asked::Nothing) takeCity();
+        else if (ahead) return;
         else if (behindMenus == Behind::Shown) behindMenus = Behind::Leaving; // Taken when the veil is down
         else if (behindMenus == Behind::None)  { menuVeil = std::min(1.0f, menuVeil + dt / 0.18f); if (menuVeil >= 1.0f) { takeCity(); dressMenus(); } }
         else if (behindMenus == Behind::Dressing) { takeCity(); dressMenus(); }
@@ -871,6 +1059,7 @@ int main(int argc, char** argv) {
         latchedFire2  = latchedFire2  || ctrl.fireSecondary;
         latchedFlares = latchedFlares || ctrl.useFlares;
         latchedReset  = latchedReset  || ctrl.resetCar;
+        latchedHorn   = latchedHorn   || ctrl.horn;
         accumulator += frameDt;
         while (accumulator >= kPhysics.fixedDt) {
             ControlInput stepCtrl  = ctrl;
@@ -878,6 +1067,8 @@ int main(int argc, char** argv) {
             stepCtrl.nitro         = ctrl.nitro || latchedNitro;
             stepCtrl.fireSecondary = latchedFire2;
             stepCtrl.useFlares     = latchedFlares;
+            stepCtrl.horn          = latchedHorn;
+            latchedHorn = false;
             stepCtrl.resetCar      = latchedReset;
             latchedFire1 = latchedFire2 = latchedFlares = latchedNitro = latchedReset = false;
             dm.Step(kPhysics.fixedDt, city, stepCtrl, dmSettings);
@@ -915,6 +1106,31 @@ int main(int argc, char** argv) {
         }
     };
 
+    // Voice: who is near, on which side, and the kills between two players
+    std::vector<std::pair<int, int>> kills;
+    auto updateVoice = [&](float dt, const ControlInput& ctrl, bool fighting) {
+        VoiceFrame f;
+        f.pushToTalk = ctrl.talk;
+        f.focused    = IsWindowFocused() && !IsWindowMinimized();
+        f.inMatch    = fighting;
+        dm.ConsumeKills(kills);
+        if (fighting) {
+            const Camera3D& cam = renderer.GetCamera();
+            const Vector3 right = Vector3Normalize(Vector3CrossProduct(Vector3Subtract(cam.target, cam.position), cam.up));
+            const auto& cars = dm.GetCars();
+            for (int i = 0; i < kVoiceSlots && i < static_cast<int>(cars.size()); ++i) {
+                const Vector3 d = Vector3Subtract(cars[static_cast<size_t>(i)].pos, cam.position);
+                f.distance[i] = Vector3Length(d);
+                f.side[i]     = Vector3DotProduct(d, right) / std::max(1.0f, f.distance[i]);
+            }
+        }
+        net.UpdateVoice(settings, f, dt);
+        if (!fighting) return;
+        const auto& lobby = net.GetPlayers();
+        auto human = [&](int slot) { return slot >= 0 && slot < static_cast<int>(lobby.size()) && slot < kVoiceSlots && lobby[static_cast<size_t>(slot)].connected; };
+        for (const auto& k : kills) if (human(k.first) && human(k.second)) net.Voice().OnKill(k.first, k.second);
+    };
+
     // --- Smoke test and screenshots: imposed screens
     int    stage = 0, stageFrames = 0;
     double stageStart = 0.0;
@@ -941,6 +1157,7 @@ int main(int argc, char** argv) {
     bool  benchAsked   = opt.benchmark;
     bool  measureAsked = !devRun && (!persistence.HasSettings() || oldSettings); // First launch
 
+    AppState garageFrom = AppState::Menu; // Where the Garage goes back to
     int  revealIn = 0;            // Pictures left before the second game shows itself
     bool takeFocus = true;
     bool arrived  = false;        // Until the first one has gone
@@ -956,7 +1173,7 @@ int main(int argc, char** argv) {
                 BeginDrawing();
                 ClearBackground(BLACK);
                 renderer.DrawDeathmatchWorld(dm, city, vehicles, s, cam, background);
-                if (background) { renderer.DrawGarage(vehicles, s.dmVehicleArchetype, s.FullLook(), 0.0f); ui.DrawDeathmatchMenu(s, false, renderer.GetGarageTexture()); }
+                if (background) { renderer.DrawGarage(vehicles, s.dmVehicleArchetype, s.FullLook(), 0.0f); ui.DrawDeathmatchMenu(s, false, renderer.GetGarageTexture(), profile); }
                 else            { blood.Draw(1.0f); ui.DrawDeathmatchHUD(dm, city, s, renderer.GetCamera(), false, renderer.GetMirrorTexture(), nullptr); }
                 EndDrawing();
                 dm.EndSmoothView();
@@ -1020,10 +1237,13 @@ int main(int argc, char** argv) {
         }
         startMatch(true);
         const std::string& sc = opt.screen;
-        goTo(sc == "menu" || sc == "options" ? AppState::Menu : sc == "setup" ? AppState::DeathmatchMenu
+        goTo(sc == "menu" || sc == "options" ? AppState::Menu : sc == "setup" ? AppState::DeathmatchMenu : sc == "garage" ? AppState::Garage
            : sc == "multi" ? AppState::MultiplayerMenu : sc == "browser" ? AppState::ServerBrowser : sc == "lobby" ? AppState::Lobby
            : sc == "pause" ? AppState::Paused : sc == "results" ? AppState::Results : AppState::Racing);
+
         if (sc == "options") ui.OpenOptions(opt.cam);
+        ui.ShowVoiceForShot(opt.voice); // --voice 1 = question, 2 = page, 3 = in a match
+        if (sc == "results") profile.lastUnlocks = 1u | (1u << 17); // To see the announcement
     } else if (opt.startMatch) {
         askSolo();
     }
@@ -1336,12 +1556,18 @@ int main(int argc, char** argv) {
                         audio.PlayMenuConfirm();
                         goTo(AppState::DeathmatchMenu);
                         break;
+                    case MenuAction::OpenGarage:
+                        audio.PlayMenuConfirm();
+                        garageFrom = AppState::Menu;
+                        goTo(AppState::Garage);
+                        break;
                     case MenuAction::OpenMultiplayer:
                         audio.PlayMenuConfirm();
                         net.EnsureEosInitialized(settings.playerName);
                         goTo(AppState::MultiplayerMenu);
                         break;
                     case MenuAction::SettingsChanged: if (trial.On()) stopTrial(); settingsChanged(); break;
+                    case MenuAction::VoiceChanged:    saveSettings(); break;
                     case MenuAction::MeasureGraphics: measureAsked = true; break;
                     case MenuAction::Benchmark:       benchAsked = true; break;
                     case MenuAction::NextMusicTrack:  nextMusicTrack();  break;
@@ -1356,7 +1582,12 @@ int main(int argc, char** argv) {
 
             case AppState::DeathmatchMenu: {
                 const MenuAction act = ui.UpdateDeathmatchMenu(ctrl, settings, clickSfx);
-                if (act == MenuAction::StartDeathmatch) {
+                if (act == MenuAction::OpenGarage) {
+                    audio.PlayMenuConfirm();
+                    saveSettings();
+                    garageFrom = AppState::DeathmatchMenu;
+                    goTo(AppState::Garage);
+                } else if (act == MenuAction::StartDeathmatch) {
                     audio.PlayMenuConfirm();
                     saveSettings();
                     askSolo();
@@ -1368,6 +1599,24 @@ int main(int argc, char** argv) {
                     if (spectate) dm.SetAmbiance(settings.dmAmbiance); // Another sky does not need another match
                 } else if (act == MenuAction::SettingsChanged) {
                     saveSettings();
+                }
+                break;
+            }
+
+            case AppState::Garage: {
+                const CarSetup   was = settings.Car();
+                const DmArchetype carWas = settings.dmVehicleArchetype;
+                const MenuAction act = ui.UpdateGarage(ctrl, settings, clickSfx);
+                const CarSetup&  now = settings.Car();
+                if (settings.dmVehicleArchetype == carWas && (now.horn != was.horn || (now.horn == kHornAnthem && now.country != was.country))) { // Heard, even when still locked
+                    audio.PlayHorn(HornCode(now.Full()));
+                    clickSfx = false;
+                }
+                if (act == MenuAction::ReturnToMenu) {
+                    if (DropLockedPerks(settings, profile)) ui.ShowNotice("CHOIX ENCORE VERROUILLE : RETOUR AU CLASSIQUE", 4.0f);
+                    if (GetNewPerks(profile) != 0) { profile.seenPerks |= GetUnlockedPerks(profile); if (!devRun) persistence.SaveProfile(profile); }
+                    saveSettings();
+                    goTo(garageFrom);
                 }
                 break;
             }
@@ -1393,9 +1642,11 @@ int main(int argc, char** argv) {
                             const DmCar& me = dm.GetPlayer();
                             int won = 0;
                             for (const auto& aw : dm.GetAwards()) won += aw.playerWon ? 1 : 0;
-                            ApplyDeathmatchToProfile(profile, me.rank, me.kills, me.assists, me.buildingsCollapsed, won);
+                            ApplyDeathmatchToProfile(profile, me.rank, me.kills, me.assists, me.buildingsCollapsed, won,
+                                                     dm.GetLocalKillsWith(DmWeaponKind::Rockets), dm.GetLocalKillsWith(DmWeaponKind::HomingMissiles), me.ramKills, me.bestStreak);
                             persistence.SaveProfile(profile);
                         }
+                        rollCity();
                         resultsSaved = true;
                         goTo(AppState::Results);
                     }
@@ -1405,7 +1656,8 @@ int main(int argc, char** argv) {
             case AppState::Paused: {
                 const bool mp = dm.IsMultiplayer();
                 frozen = !mp;
-                switch (ui.UpdatePauseMenu(ctrl, settings, camMode, clickSfx, mp)) {
+                switch (ui.UpdatePauseMenu(ctrl, settings, camMode, clickSfx, mp ? &net : nullptr)) {
+                    case MenuAction::VoiceChanged: saveSettings(); break;
                     case MenuAction::ResumeRace:
                         audio.PlayMenuConfirm();
                         appState = AppState::Racing;
@@ -1413,12 +1665,14 @@ int main(int argc, char** argv) {
                     case MenuAction::RestartRace:
                         if (mp) break;
                         audio.PlayMenuConfirm();
+                        rollCity();
                         askSolo();
                         break;
                     case MenuAction::SettingsChanged: if (trial.On()) stopTrial(); settingsChanged(); break;
                     case MenuAction::MeasureGraphics: measureAsked = true; break;
                     case MenuAction::NextMusicTrack:  nextMusicTrack();  break;
                     case MenuAction::ReturnToMenu:
+                        rollCity();
                         if (mp) net.LeaveLobby();
                         clickSfx = true;
                         goToMenu(AppState::Menu);
@@ -1434,9 +1688,11 @@ int main(int argc, char** argv) {
                         audio.PlayMenuConfirm();
                         askSolo();
                         break;
+
                     case MenuAction::ReturnToMenu: goToMenu(AppState::Menu); break;
                     case MenuAction::MpReturnToLobby:
                         audio.PlayMenuConfirm();
+                        net.SetHostRaceConfig(settings); // The city of the next match, sent with the return
                         net.HostReturnToLobby();
                         goToMenu(AppState::Lobby);
                         break;
@@ -1535,11 +1791,12 @@ int main(int argc, char** argv) {
                 };
                 lobbyVehicleSyncTimer = std::max(0.0f, lobbyVehicleSyncTimer - frameDt);
                 if (mySlot >= 0 && mySlot < static_cast<int>(net.GetPlayers().size()) && lobbyVehicleSyncTimer <= 0.0f &&
-                    (net.GetPlayers()[mySlot].vehicle != settings.dmVehicleArchetype || ((net.GetPlayers()[mySlot].look ^ settings.FullLook()) & kLookSpikes) != 0)) {
+                    (net.GetPlayers()[mySlot].vehicle != settings.dmVehicleArchetype || ((net.GetPlayers()[mySlot].look ^ settings.FullLook()) & ~0xFFFF) != 0)) {
                     lobbyVehicleSyncTimer = 0.4f;
                     sendMyState();
                 }
                 switch (act) {
+                    case MenuAction::VoiceChanged: saveSettings(); break;
                     case MenuAction::MpStartRace:
                         if (!net.IsHost()) break;
                         saveSettings();
@@ -1570,6 +1827,7 @@ int main(int argc, char** argv) {
                 break;
             }
         }
+        if (ctrl.cutMic && !ui.IsRebindingKey() && net.GetVoiceState() != NetSession::VoiceState::None) { net.Voice().ToggleMicCut(); clickSfx = true; }
         if (clickSfx) audio.PlayMenuClick();
 
         hitch.Mark("menu");
@@ -1631,7 +1889,8 @@ int main(int argc, char** argv) {
             if (!demoDone && (shotClock > 0.6f || opt.warp > 0.0f)) {
                 demoDone = true;
                 dm.EndSmoothView();
-                if (opt.demo == 1)      city.StartCollapse(target, -1, { 0.8f, 0.6f }, 0);
+                if (opt.demo == 32) { DmCar& o = dm.GetCarsMutable()[dm.GetLocalPlayerIndex() == 0 ? 1 : 0]; const DmCar& me = dm.GetPlayer(); const Vector3 fw = me.GetForward(); dm.PlaceForTest(o.id, { me.pos.x + fw.x * 26.0f, me.pos.y, me.pos.z + fw.z * 26.0f }, me.yaw); o.alive = true; o.invulnTimer = 0.0f; dm.ApplyDamageToCar(o, 9999.0f, me.id, DmWeaponKind::Rockets, city, { 0, 0, 1 }); } // Kill effect
+                else if (opt.demo == 1) city.StartCollapse(target, -1, { 0.8f, 0.6f }, 0);
                 else if (opt.demo >= 28) { if (opt.weapon > 0) dm.GiveWeaponForTest(static_cast<DmWeaponKind>(opt.weapon % kDmWeaponKindCount), 1); dm.StageForTest(opt.demo, city); }
                 else if (opt.demo == 2) dm.DropCraneForTest(0, 1, city);
                 else if (opt.demo == 3 && opt.cam == 1) dm.StartEventForTest(DmCityEvent::StrikeTanker, city); // Golden tanker
@@ -1651,6 +1910,11 @@ int main(int argc, char** argv) {
             if (opt.demo == 1) { // Down the avenue beside the fall
                 const float fx = 0.8f, fz = 0.6f, far = opt.cam ? 95.0f : 78.0f, sideW = opt.cam ? 30.0f : -12.0f;
                 renderer.OverrideCamera({ b.center.x + fx * far - fz * sideW, b.center.y + (opt.cam ? 40.0f : 5.0f), b.center.z + fz * far + fx * sideW }, { b.center.x + fx * 16.0f, b.center.y + 8.0f, b.center.z + fz * 16.0f });
+            }
+            if (opt.demo == 32) { // From the side, far enough to see the whole effect
+                static Vector3 at{}, eye{}; static bool seen = false;
+                if (!seen && demoDone) { seen = true; const DmCar& me = dm.GetPlayer(); const Vector3 fw = me.GetForward(); at = Vector3Add(me.pos, { fw.x * 26.0f, 7.0f, fw.z * 26.0f }); eye = Vector3Add(me.pos, { -fw.x * 6.0f, 7.0f, -fw.z * 6.0f }); }
+                if (seen) renderer.OverrideCamera(eye, at);
             }
             if (opt.demo == 2 && !dm.GetBalls().empty()) {
                 const CityCrane& c = city.GetCranes()[0];
@@ -1714,6 +1978,24 @@ int main(int argc, char** argv) {
             }
             if (opt.demo == 29) renderer.OverrideCamera({ me.pos.x + f.z * 7.0f - f.x * 6.0f, me.pos.y + 3.6f, me.pos.z - f.x * 7.0f - f.z * 6.0f }, { me.pos.x, me.pos.y + 1.6f, me.pos.z }); // Bomb on the roof
             if (opt.demo == 30 && !dm.GetVortices().empty()) { const Vector3 z = dm.GetVortices()[0].pos; renderer.OverrideCamera({ z.x - f.x * 30.0f + f.z * 5.0f, z.y + 9.0f, z.z - f.z * 30.0f - f.x * 5.0f }, { z.x, z.y + 2.5f, z.z }); }
+            if (opt.demo == 35 && opt.cam != 0) { // Mortar: 1 = the car that fires, 2 = from above, 3 = a circle in the street
+                if (opt.cam == 1) renderer.OverrideCamera({ me.pos.x - f.x * 5.0f + f.z * 6.0f, me.pos.y + 3.4f, me.pos.z - f.z * 5.0f - f.x * 6.0f }, { me.pos.x, me.pos.y + 1.8f, me.pos.z });
+                if (opt.cam == 2) renderer.OverrideCamera({ me.pos.x - f.x * 60.0f, me.pos.y + 95.0f, me.pos.z - f.z * 60.0f }, { me.pos.x + f.x * 30.0f, me.pos.y + 20.0f, me.pos.z + f.z * 30.0f });
+                if (opt.cam == 3) for (const auto& pr : dm.GetProjectiles()) if (pr.picked) {
+                    const Vector3 z = pr.goal;
+                    Vector3 eye{ z.x + 24.0f, z.y + 9.0f, z.z };
+                    float hd = 0.0f; int hb = -1;
+                    for (int k = 0; k < 24; ++k) {
+                        const float a = 2.0f * PI * static_cast<float>(k) / 24.0f;
+                        const Vector3 e{ z.x + std::cos(a) * 24.0f, z.y + 9.0f, z.z + std::sin(a) * 24.0f };
+                        if (city.BuildingAt(e, 3.0f, 1e9f) >= 0 || city.RaycastLOS(e, { z.x, z.y + 1.5f, z.z }, hd, hb)) continue;
+                        eye = e;
+                        break;
+                    }
+                    renderer.OverrideCamera(eye, { z.x, z.y + 4.0f, z.z });
+                    break;
+                }
+            }
             if (opt.demo == 24) {
                 const Vector3 q = dm.GetQuakePos();
                 renderer.OverrideCamera({ q.x + 120.0f, q.y + 75.0f, q.z + 120.0f }, { q.x, q.y + 8.0f, q.z });
@@ -1731,7 +2013,8 @@ int main(int argc, char** argv) {
         renderer.SetGrey(background || !worldShown ? 0.0f : HudAndMenus::GreyAmount(dm));
         if (!frozen) blood.Update(frameDt, dm, settings.showBlood && inMatch);
         hitch.Mark("camera");
-        audio.UpdateDeathmatch(dm, renderer.GetCamera(), settings, musicContext(), frameDt, inMatch, appState == AppState::Paused);
+        if (kMultiplayerEnabled && !devRun) updateVoice(frameDt, ctrl, inMatch && !spectate && dm.IsMultiplayer());
+        audio.UpdateDeathmatch(dm, renderer.GetCamera(), settings, musicContext(), frameDt, inMatch, appState == AppState::Paused, net.Voice().KillPartner() >= 0);
         hitch.Mark("son");
 
         // --- Draw
@@ -1755,11 +2038,12 @@ int main(int argc, char** argv) {
             if (!booted || job.running) loadShown = std::max(loadShown, part);
             ui.DrawLoadingScreen(static_cast<int>(askedSettings().dmCity), cityStep, loadShown, asked == Asked::Solo);
         } else {
-        if (appState == AppState::DeathmatchMenu && booted && !noWorld) renderer.DrawGarage(vehicles, settings.dmVehicleArchetype, settings.FullLook(), static_cast<float>(GetTime()));
+        if ((appState == AppState::DeathmatchMenu || appState == AppState::Garage) && booted && !noWorld) renderer.DrawGarage(vehicles, settings.dmVehicleArchetype, settings.FullLook(), shotMode ? opt.shotAt * 8.0f : static_cast<float>(GetTime()));
         hitch.Mark("garage");
         switch (appState) {
             case AppState::Menu:            ui.DrawMainMenu(settings, profile); break;
-            case AppState::DeathmatchMenu:  ui.DrawDeathmatchMenu(settings, input.IsGamepadConnected(), renderer.GetGarageTexture()); break;
+            case AppState::DeathmatchMenu:  ui.DrawDeathmatchMenu(settings, input.IsGamepadConnected(), renderer.GetGarageTexture(), profile); break;
+            case AppState::Garage:          ui.DrawGarage(settings, renderer.GetGarageTexture(), profile); break;
             case AppState::MultiplayerMenu: ui.DrawMultiplayerMenu(settings, net); break;
             case AppState::ServerBrowser:   ui.DrawServerBrowser(net); break;
             case AppState::Lobby:           ui.DrawLobbyMenu(settings, net); break;
@@ -1773,7 +2057,9 @@ int main(int argc, char** argv) {
                 ui.showScores = ctrl.showScores || (devRun && opt.demo == 22);
                 ui.DrawDeathmatchHUD(dm, city, hudSet, renderer.GetCamera(), input.IsGamepadConnected(),
                                      renderer.GetMirrorTexture(), dm.IsMultiplayer() ? &net : nullptr);
-                if (appState == AppState::Paused) ui.DrawPauseMenu(settings, camMode, dm.IsMultiplayer());
+                if (!devRun && dm.IsMultiplayer()) ui.DrawVoiceStatus(settings, net, true);
+                else if (devRun && opt.voice == 3) ui.DrawVoiceStatus(settings, net, true);
+                if (appState == AppState::Paused) ui.DrawPauseMenu(settings, camMode, dm.IsMultiplayer() ? &net : nullptr);
                 break;
             }
         }
@@ -1784,6 +2070,7 @@ int main(int argc, char** argv) {
             ui.DrawCityLoading(static_cast<int>(busy ? shownCity : settings.dmCity), cityStep, !busy ? 1.0f : whole, std::min(1.0f, loadBar * 2.5f));
         }
         }
+        if (!devRun && !(inMatch && dm.IsMultiplayer())) ui.DrawVoiceStatus(settings, net, false); // An open microphone is shown on every screen
         // Match to scores: a short fade hides the change of camera
         if (appState != AppState::Results) resultsClock = 0.0f;
         else resultsClock += frameDt;

@@ -34,15 +34,13 @@ public:
                              CameraMode camMode, bool attractMode);
 
     // Car on a turntable, shown by the preparation screen
-    void DrawGarage(const VehicleAssets& vehicles, DmArchetype arch, int look, float time);
+    void DrawGarage(const VehicleAssets& vehicles, DmArchetype arch, LookCode look, float time);
 
     const Camera3D&  GetCamera() const        { return camera_; }
     const Texture2D* GetGarageTexture() const { return garageRT_.id > 0 ? &garageRT_.texture : nullptr; }
     const Texture2D* GetMirrorTexture() const { return mirrorVisible_ ? &mirrorRT_.texture : nullptr; }
     bool             AreShadersReady() const  { return shaderLoaded_ && skyShaderLoaded_; }
     bool             ArePostFxReady() const   { return postShaderLoaded_ && sceneReady_ && msaaReady_; }
-    bool             IsMsaaAllocated() const  { return msaaReady_; }
-    bool             IsFxaaAllocated() const  { return aaRT_.id > 0; }
 
 private:
     RenderTexture2D garageRT_{};
@@ -77,7 +75,7 @@ private:
     int      locCarDamageFx_      = -1;
     int      locCarPaint_ = -1, locCarColB_ = -1, locCarColC_ = -1, locCarLines_ = -1;
     int      locFlashPos_ = -1, locFlashCol_ = -1;
-    int      locShadow_ = -1, locSlice_ = -1, locClip_ = -1, locBite_ = -1, locHoles_ = -1, locHoleN_ = -1, locFacade_ = -1, locReal_ = -1, locScreen_ = -1, locShVP_[2] = { -1, -1 }, locOccC_ = -1, locOccF_ = -1, locOccU_ = -1, locOccN_ = -1;
+    int      locShadow_ = -1, locSlice_ = -1, locClip_ = -1, locBite_ = -1, locHoles_ = -1, locHoleN_ = -1, locFacade_ = -1, locReal_ = -1, locScreen_ = -1, locShVP_[2] = { -1, -1 }, locOccC_ = -1, locOccF_ = -1, locOccU_ = -1, locOccN_ = -1, locGlowP_ = -1;
     Realism  real_;
     Realism::GatherParams gather_{};
     int     autoScale_ = 100;
@@ -107,12 +105,14 @@ private:
     int      locPostGrade_ = -1;
     int      locPostFx_    = -1;
     int      locPostRes_   = -1;
+    int      locPostAux_   = -1, locPostShadowTint_ = -1, locPostHighTint_ = -1, locPostGlowTex_ = -1;
     bool     postShaderLoaded_ = false;
 
     // Dedicated analytical atmospheric FX billboard shader (Gaussian halos, aviation strobes, FBM volumetric smoke)
     Shader   fxShader_{};
     int      locFxMode_    = -1;
     int      locFxTime_    = -1;
+    int      locFxSoft_ = -1, locFxScreen_ = -1, locFxLight_ = -1, locFxLightCol_ = -1, locFxZone_ = -1;
     bool     fxShaderLoaded_ = false;
 
     RenderTexture2D sceneRT_{};
@@ -128,7 +128,6 @@ private:
     unsigned int    msaaColorRbo_  = 0;
     unsigned int    msaaDepthRbo_  = 0;
     bool            msaaReady_     = false;
-    bool            msaaErrorLogged_ = false;
     AntiAliasing    allocatedAA_   = AntiAliasing::Off;
 
     Shader   skyShader_{};
@@ -191,7 +190,7 @@ private:
 
     void SetRenderFlagsUniform(bool realistic, float carGloss, float materialMode = 0.0f, float retroReflect = 0.0f) const;
     void SetCarDamageUniform(const DmCar* car) const;
-    void SetCarPaintUniform(const CarLook& look, const Vector4& lines, bool charred) const;
+    void SetCarPaintUniform(const CarLook& look, const Vector4& lines, const Vector2& flagTops, bool charred) const;
     void DrawCarShaded(const VehicleAssets& vehicles, const CarDrawState& st, bool realistic) const;
 };
 

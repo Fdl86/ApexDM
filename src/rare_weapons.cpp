@@ -133,7 +133,7 @@ void DeathmatchWorld::StrikeImpact(const DmStrikeZone& z, CityArena& arena) {
             AddParticle(ParticleKind::Fire, { at.x + std::cos(a) * R * 0.5f, at.y + 0.5f, at.z + std::sin(a) * R * 0.5f }, { std::cos(a) * sp, RngRange(rngState_, 10.0f, 24.0f), std::sin(a) * sp }, Color{ 255, 140, 46, 255 },
                         RngRange(rngState_, 0.5f, 1.1f), RngRange(rngState_, 0.7f, 1.3f), 0.4f);
         }
-        audioEvents_.strikeHit = true;
+        audioEvents_.strikeHit.Add(at);
     }
     if (scorches_.size() >= 28) scorches_.erase(scorches_.begin());
     scorches_.push_back({ { z.pos.x, z.pos.y + 0.09f, z.pos.z }, R * 0.95f, 60.0f, std::floor(RngRange(rngState_, 0.0f, 29.0f)) });
@@ -264,7 +264,7 @@ void DeathmatchWorld::PotatoBlastFx(DmCar& car) {
     car.potatoTimer = 0.0f;
     AddExplosionFx({ car.pos.x, car.pos.y + 1.0f, car.pos.z }, 13.0f, DmWeaponTint(DmWeaponKind::HotPotato), 14);
     AddShakeFrom(car.pos, 0.9f);
-    audioEvents_.explosion = true;
+    audioEvents_.explosion.Add(car.pos);
 }
 
 void DeathmatchWorld::UpdatePotatoes(CityArena& arena, float dt) {
@@ -315,7 +315,7 @@ void DeathmatchWorld::OpenVortex(int ownerId, Vector3 at) {
     if (vortices_.size() >= 4) vortices_.erase(vortices_.begin());
     vortices_.push_back({ at, ownerId, kDM.vortexSec });
     AddEmpFx({ at.x, at.y + 1.0f, at.z }, 9.0f, DmWeaponTint(DmWeaponKind::BlackHole));
-    if (Vector3Distance(GetPlayer().pos, at) < 160.0f) audioEvents_.vortexOpen = true;
+    audioEvents_.vortexOpen.Add(at);
     if (!isMultiplayer_ || !isHost_) return;
     NetDmEventPacket ev{};
     ev.kind    = static_cast<uint8_t>(DmNetEventKind::VortexOpened);
@@ -350,7 +350,7 @@ void DeathmatchWorld::UpdateVortices(CityArena& arena, float dt) {
         AddExplosionFx(at, kDM.vortexBlastRadius, DmWeaponTint(DmWeaponKind::BlackHole), 14);
         AddEmpFx(at, kDM.vortexBlastRadius * 1.3f, DmWeaponTint(DmWeaponKind::BlackHole));
         AddShakeFrom(at, 1.0f);
-        audioEvents_.explosion = true;
+        audioEvents_.explosion.Add(at);
         ApplySplashDamage(at, kDM.vortexBlastRadius, kDM.vortexDmg, kDM.vortexBldgDmg, by, DmWeaponKind::BlackHole, arena, false);
         if (matchOver_) return;
     }
@@ -366,7 +366,7 @@ void DeathmatchWorld::StartGhost(DmCar& car) {
     for (auto& pr : projectiles_) if (pr.active && pr.targetCarId == car.id) pr.targetCarId = -1;
     for (auto& c : cars_) if (c.missileLockId == car.id) { c.missileLockId = -1; c.missileLockProg = 0.0f; }
     AddEmpFx(car.pos, 6.0f, DmWeaponTint(DmWeaponKind::Ghost));
-    if (car.isPlayer || Vector3Distance(GetPlayer().pos, car.pos) < 80.0f) audioEvents_.ghostOn = true;
+    audioEvents_.ghostOn.Add(car.pos);
     if (car.id == localPlayerIdx_ && !attractMode_) PushAnnouncer("FANTOME", "INVISIBLE JUSQU'A TON PREMIER TIR", DmWeaponTint(DmWeaponKind::Ghost), 1.6f);
 }
 

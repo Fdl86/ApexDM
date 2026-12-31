@@ -1,12 +1,12 @@
 # Le contrat d'Epic ne permet pas de publier son SDK. Le depot public n'en contient donc qu'une version chiffree
-# (deps\epic_sdk.bin), que GitHub ouvre avec le secret EOS_SDK_KEY au moment de compiler.
+# (dev\epic_sdk.bin ; deps\epic_sdk.bin jusqu'a la 3.9), que GitHub ouvre avec le secret EOS_SDK_KEY au moment de compiler.
 #   dev\epic_sdk.ps1 -Pack     chiffre les fichiers utiles de deps\eos\SDK (cle creee dans src\eos_config_local.cle)
 #   dev\epic_sdk.ps1 -Unpack   recree deps\eos\SDK (cle : variable EOS_SDK_KEY, sinon le fichier)
 param([switch]$Pack, [switch]$Unpack)
 $ErrorActionPreference = 'Stop'
 $root    = Split-Path $PSScriptRoot -Parent
 $sdk     = "$root\deps\eos\SDK"
-$bin     = "$root\deps\epic_sdk.bin"
+$bin     = "$root\dev\epic_sdk.bin"
 $keyFile = "$root\src\eos_config_local.cle"
 $tmp     = "$root\.temp\epic_sdk.zip"
 New-Item -ItemType Directory -Force "$root\.temp" | Out-Null
@@ -31,7 +31,7 @@ if ($Pack) {
   $k = Get-Keys ([IO.File]::ReadAllText($keyFile))
   if (Test-Path $tmp) { Remove-Item $tmp }
   $z = [IO.Compression.ZipFile]::Open($tmp, 'Create')
-  $files = @(Get-ChildItem "$sdk\Include" -Recurse -File) + (Get-Item "$sdk\Bin\EOSSDK-Win64-Shipping.dll")
+  $files = @(Get-ChildItem "$sdk\Include" -Recurse -File) + (Get-Item "$sdk\Bin\EOSSDK-Win64-Shipping.dll", "$sdk\Bin\x64\xaudio2_9redist.dll")
   foreach ($f in $files) { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z, $f.FullName, $f.FullName.Substring($sdk.Length + 1).Replace('\', '/'), 'Optimal') }
   $z.Dispose()
   $aes = New-Aes $k; $aes.GenerateIV()
@@ -39,7 +39,7 @@ if ($Pack) {
   $body = $aes.IV + $aes.CreateEncryptor().TransformFinalBlock($plain, 0, $plain.Length)
   $hmac = New-Object Security.Cryptography.HMACSHA256 (, $k.Mac)
   [IO.File]::WriteAllBytes($bin, [byte[]]($hmac.ComputeHash([byte[]]$body) + $body))
-  "SDK Epic chiffre : deps\epic_sdk.bin, $($files.Count) fichiers, $([math]::Round((Get-Item $bin).Length / 1MB, 1)) Mo"
+  "SDK Epic chiffre : dev\epic_sdk.bin, $($files.Count) fichiers, $([math]::Round((Get-Item $bin).Length / 1MB, 1)) Mo"
 }
 elseif ($Unpack) {
   $hex = if ($env:EOS_SDK_KEY) { $env:EOS_SDK_KEY } else { [IO.File]::ReadAllText($keyFile) }
@@ -48,7 +48,7 @@ elseif ($Unpack) {
   $body = New-Object byte[] ($all.Length - 32)
   [Array]::Copy($all, 32, $body, 0, $body.Length)
   $hmac = New-Object Security.Cryptography.HMACSHA256 (, $k.Mac)
-  if ([BitConverter]::ToString($hmac.ComputeHash($body)) -ne [BitConverter]::ToString($all, 0, 32)) { throw 'EOS_SDK_KEY ne correspond pas a deps\epic_sdk.bin' }
+  if ([BitConverter]::ToString($hmac.ComputeHash($body)) -ne [BitConverter]::ToString($all, 0, 32)) { throw 'EOS_SDK_KEY ne correspond pas a dev\epic_sdk.bin' }
   $iv = New-Object byte[] 16; [Array]::Copy($body, 0, $iv, 0, 16)
   $aes = New-Aes $k; $aes.IV = $iv
   [IO.File]::WriteAllBytes($tmp, $aes.CreateDecryptor().TransformFinalBlock($body, 16, $body.Length - 16))

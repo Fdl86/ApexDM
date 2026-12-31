@@ -9,6 +9,7 @@ mine = Mine
 iem, emp, onde = Emp
 gatling, mitrailleuse, canon = Gatling
 frappe orbitale, orbitale = Orbital, Strike
+mortier, salve, obus = Mortar, SuperOrbital
 patate chaude, patate = Potato
 trou noir, vortex = BlackHole, Vortex
 fantome, invisible = Ghost
@@ -57,6 +58,14 @@ palmier, arbre = Palm, Tree
 most wanted, prime = MostWanted, Bounty
 
 # Conduite et partie
+garage, reglage de voiture = Garage, CarSetup
+recompense, debloquer = Perk
+accessoire, canard, licorne, moustache, toilettes = Accessory
+drapeau, pays = Country, flagColor
+hymne = Anthem
+klaxon = Horn
+peinture, disco = Paint, funnyPaint
+effet de kill = KillFx
 nitro = Nitro
 frolement = NearMiss
 derapage, drift = Drift
@@ -102,3 +111,15 @@ salon = Lobby
 hote = Host
 mise a jour = Update
 sauvegarde = Save
+
+# Garage
+klaxon = Horn, Honk
+peinture speciale = Paint, Finish
+effet de kill = KillFx
+debloquer, verrouille = Perk, Unlock
+
+# Voix
+voix, vocal, voip = Voice
+bip = MineBeep, MineThreat
+ville au hasard, hasard, tirage = RollCity
+micro = Mic

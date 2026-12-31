@@ -19,9 +19,9 @@ enum MpMenuRow : int {
 enum LobbyRow : int {
     LobRowLeave = 0,
     LobRowMyVehicle,
+    LobRowVoice,
     LobRowFormat,
     LobRowCity,
-    LobRowSeed,
     LobRowAmbiance,
     LobRowTime,
     LobRowKills,
@@ -606,8 +606,10 @@ Rectangle LobbyArrowRect(const LobbyLayout& L, int row, bool rightSide) {
 } // namespace
 
 MenuAction HudAndMenus::UpdateLobbyMenu(const ControlInput& input, Settings& s,
-                                        const NetSession& net, bool& outClickSfx) {
+                                        NetSession& net, bool& outClickSfx) {
     outClickSfx = false;
+    if (VoiceAsked(s, net)) return UpdateVoiceAsk(input, s, outClickSfx);
+    if (voicePanel_) return UpdateVoicePanel(input, s, &net, outClickSfx);
     const bool isHost = net.IsHost();
 
     if (input.menuBack) { outClickSfx = true; return MenuAction::MpLeaveLobby; }
@@ -647,6 +649,7 @@ MenuAction HudAndMenus::UpdateLobbyMenu(const ControlInput& input, Settings& s,
         outClickSfx = true;
         if (lobbyIdx_ == LobRowStartOrReady) return isHost ? MenuAction::MpStartRace : MenuAction::MpToggleReady;
         if (lobbyIdx_ == LobRowLeave)        return MenuAction::MpLeaveLobby;
+        if (lobbyIdx_ == LobRowVoice)        { OpenVoicePanel(); return MenuAction::None; }
         if (delta == 0) delta = 1;
     }
 
@@ -662,12 +665,9 @@ MenuAction HudAndMenus::UpdateLobbyMenu(const ControlInput& input, Settings& s,
                 s.dmFormat = static_cast<DmWinFormat>((static_cast<int>(s.dmFormat) + delta + kDmWinFormatCount) % kDmWinFormatCount);
                 break;
             case LobRowCity:
-                s.dmCity     = static_cast<DmCity>((static_cast<int>(s.dmCity) + delta + kDmCityCount) % kDmCityCount);
+                CycleCity(s, delta);
                 break;
-            case LobRowSeed:
-                s.dmCitySeed = (delta > 0) ? (s.dmCitySeed >= 99999u ? 1u : s.dmCitySeed + 1u)
-                                           : (s.dmCitySeed <= 1u ? 99999u : s.dmCitySeed - 1u);
-                break;
+
             case LobRowAmbiance:
                 s.dmAmbiance = static_cast<DmAmbiance>((static_cast<int>(s.dmAmbiance) + delta + kDmAmbianceCount) % kDmAmbianceCount);
                 break;
@@ -734,7 +734,7 @@ void HudAndMenus::DrawLobbyMenu(const Settings& s, const NetSession& net) const 
         ? players[net.GetLocalSlot()].ready : false;
 
     static const char* labels[LobRowCount] = {
-        "", "Ma voiture", "Format", "Ville", "Plan de la ville", "Ambiance", "Duree", "Limite de kills",
+        "", "Ma voiture", "Voix entre les joueurs", "Format", "Ville", "Ambiance", "Duree", "Limite de kills",
         "Degats fonctionnels", "Combattants (IA incluses)", "Niveau des IA", ""
     };
     static const char* kDiff[3] = { "FACILE", "NORMALE", "DIFFICILE" };
@@ -767,7 +767,7 @@ void HudAndMenus::DrawLobbyMenu(const Settings& s, const NetSession& net) const 
             continue;
         }
 
-        const bool editable = (i == LobRowMyVehicle) || isHost;
+        const bool editable = i == LobRowMyVehicle || (isHost && i != LobRowVoice);
 
         Color bg = sel ? Color{ modeAc.r, modeAc.g, modeAc.b, 54 }
                  : (hov ? kUi.bgRowHover : kUi.bgRow);
@@ -779,14 +779,14 @@ void HudAndMenus::DrawLobbyMenu(const Settings& s, const NetSession& net) const 
 
         DrawTextFitted(labels[i], static_cast<int>(r.x + 12.0f), static_cast<int>(cy - static_cast<float>(rowF) * 0.5f),
                        static_cast<int>(r.width * 0.38f), rowF, 10,
-                       editable ? (sel ? WHITE : kUi.textSecondary) : kUi.textMuted, sel, 1, fade);
+                       editable || i == LobRowVoice ? (sel ? WHITE : kUi.textSecondary) : kUi.textMuted, sel, 1, fade);
 
         char valBuf[72];
         switch (i) {
-            case LobRowMyVehicle: std::snprintf(valBuf, sizeof(valBuf), "%s", DmArchetypeLabel(s.dmVehicleArchetype)); break;
+            case LobRowMyVehicle: std::snprintf(valBuf, sizeof(valBuf), "%s, %s", DmArchetypeLabel(s.dmVehicleArchetype), CarBodyName(s.dmVehicleArchetype, s.Car().body)); break;
             case LobRowFormat:    std::snprintf(valBuf, sizeof(valBuf), "%s", DmWinFormatLabel(cfg.dmFormat)); break;
+            case LobRowVoice:     std::snprintf(valBuf, sizeof(valBuf), "%s", isEosLobby ? VoiceModeLabel(s.voiceMode) : "EN LIGNE SEULEMENT"); break;
             case LobRowCity:      std::snprintf(valBuf, sizeof(valBuf), "%s", DmCityLabel(cfg.dmCity)); break;
-            case LobRowSeed:      std::snprintf(valBuf, sizeof(valBuf), "#%u", cfg.dmCitySeed); break;
             case LobRowAmbiance:  std::snprintf(valBuf, sizeof(valBuf), "%s", DmAmbianceLabel(cfg.dmAmbiance)); break;
             case LobRowTime:
                 if (cfg.dmFormat == DmWinFormat::KillsOnly) std::snprintf(valBuf, sizeof(valBuf), "SANS LIMITE");
@@ -863,6 +863,8 @@ void HudAndMenus::DrawLobbyMenu(const Settings& s, const NetSession& net) const 
         DrawRectangleRounded(pr, 0.24f, 4, WithAlpha(isMe ? Color{ 24, 64, 92, 232 } : kUi.bgRow, fade));
         if (isMe) DrawRectangleRoundedLinesEx(pr, 0.24f, 4, 1.1f, WithAlpha(kUi.emerald, fade));
 
+        if (net.Voice().Speaking(p.slot)) DrawCircleV({ pr.x + pr.width - std::round(76.0f * sc) - 13.0f, pr.y + pr.height * 0.5f }, 4.0f, WithAlpha(kUi.success, fade));
+
         char pLine[80];
         std::snprintf(pLine, sizeof(pLine), "%d. %s  [%s]", p.slot + 1, p.name[0] ? p.name : "PILOTE",
                       DmArchetypeLabel(p.vehicle));
@@ -902,6 +904,8 @@ void HudAndMenus::DrawLobbyMenu(const Settings& s, const NetSession& net) const 
     DrawTextFitted(lobHelp, static_cast<int>(L.bx + 22.0f), static_cast<int>(L.by + L.bh - std::round(22.0f * sc)),
                    static_cast<int>(L.bw - 44.0f), std::clamp(static_cast<int>(std::round(12.0f * sc)), 10, 15),
                    9, kUi.textMuted, false, 0, fade);
+    if (VoiceAsked(s, net)) DrawVoiceAsk(s);
+    else if (voicePanel_)   DrawVoicePanel(s, &net);
 }
 
 } // namespace game

@@ -169,6 +169,9 @@ void InputManager::Update(float dt, float currentSpeedNorm, const Settings& sett
     out.firePrimary    = keyDown(GameAction::FirePrimary) || padDown(GameAction::FirePrimary);
     out.fireSecondary  = pressed(GameAction::FireSecondary);
     out.useFlares      = pressed(GameAction::Flares);
+    out.horn           = pressed(GameAction::Horn);
+    out.talk           = keyDown(GameAction::Talk) || padDown(GameAction::Talk);
+    out.cutMic         = pressed(GameAction::CutMic);
     if (IsKeyPressed(KEY_ONE)   || IsKeyPressed(KEY_KP_1)) out.quickChatKey = 1;
     else if (IsKeyPressed(KEY_TWO)   || IsKeyPressed(KEY_KP_2)) out.quickChatKey = 2;
     else if (IsKeyPressed(KEY_THREE) || IsKeyPressed(KEY_KP_3)) out.quickChatKey = 3;

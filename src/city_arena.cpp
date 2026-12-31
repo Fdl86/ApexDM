@@ -100,14 +100,14 @@ float CityArena::AvenueCenterCoord(int aveIdx) {
     return (static_cast<float>(aveIdx) - 3.5f) * kDM.blockSize;
 }
 
-bool CityArena::IsPlazaBlock(int bx, int bz) {
-    return (bx == 4 && bz == 4) || (bx == 2 && bz == 2) || (bx == 6 && bz == 6);
+bool CityArena::IsPlazaBlock(int bx, int bz) const {
+    for (const auto& p : plazas_) if (p[0] == bx && p[1] == bz) return true;
+    return false;
 }
 
 Vector3 CityArena::GetPlazaCenter(int idx) const {
-    if (idx == 1) return ToWorld(BlockCenterCoord(2), BlockCenterCoord(2));
-    if (idx == 2) return ToWorld(BlockCenterCoord(6), BlockCenterCoord(6));
-    return ToWorld(0.0f, 0.0f);
+    const Vector2 p = PlazaPlan(std::clamp(idx, 0, 2));
+    return ToWorld(p.x, p.y);
 }
 
 // ============================================================================
@@ -115,16 +115,92 @@ Vector3 CityArena::GetPlazaCenter(int idx) const {
 // ============================================================================
 
 Vector2 CityArena::Displace(float u, float v) const {
-    return { amp1_ * std::sin(v * freq1_ + phase_[0] + u * 0.0011f) + amp2_ * std::sin(v * freq2_ + phase_[1] - u * 0.0017f),
-             amp1_ * std::sin(u * freq1_ + phase_[2] + v * 0.0011f) + amp2_ * std::sin(u * freq2_ + phase_[3] - v * 0.0017f) };
+    Vector2 d{ amp1_ * std::sin(v * freq1_ + phase_[0] + u * 0.0011f) + amp2_ * std::sin(v * freq2_ + phase_[1] - u * 0.0017f),
+               amp1_ * std::sin(u * freq1_ + phase_[2] + v * 0.0011f) + amp2_ * std::sin(u * freq2_ + phase_[3] - v * 0.0017f) };
+    // The ring road and the outskirts swell here and shrink there; the heart of the city keeps its shape
+    const float out = SmoothStep(-190.0f, 0.0f, RingDist(u, v));
+    if (out > 0.0f) {
+        const float a = std::atan2(v, u), push = out * (bend_[0] * std::sin(2.0f * a + bendPhase_[0]) + bend_[1] * std::sin(3.0f * a + bendPhase_[1]) + bend_[2] * std::sin(5.0f * a + bendPhase_[2]));
+        d.x += push * std::cos(a); d.y += push * std::sin(a);
+    }
+    return d;
+}
+
+// Outline of the city: a general shape, then bays and headlands, drawn again for each city
+void CityArena::DrawEdge() {
+    std::fill(std::begin(edgeIn_), std::end(edgeIn_), 0.0f);
+    std::fill(std::begin(bend_), std::end(bend_), 0.0f);
+    if (straight_) return;
+    uint32_t rng = seed_ * 2971215073u + 0x2C1B3C6Du;
+    if (rng == 0u) rng = 1u;
+    for (int k = 0; k < 3; ++k) { bend_[k] = kDM.cityEdgeBend[k] * RngRange(rng, 0.45f, 1.0f); bendPhase_[k] = RngRange(rng, 0.0f, 2.0f * PI); }
+    const float lobes = 1.0f + static_cast<float>(RngNext(rng) % 3u), turn = RngRange(rng, 0.0f, 2.0f * PI), wide = RngRange(rng, 0.22f, 0.42f);
+    for (int i = 0; i < kEdgeKnots; ++i) {
+        const float a = 2.0f * PI * static_cast<float>(i) / static_cast<float>(kEdgeKnots);
+        edgeIn_[i] = 0.46f + wide * std::sin(lobes * a + turn) + RngRange(rng, -0.30f, 0.30f);
+    }
+    const int marks = 5 + static_cast<int>(RngNext(rng) % 4u); // Alternately a deep bay and a headland
+    for (int m = 0; m < marks; ++m) {
+        const int at = static_cast<int>(RngNext(rng) % static_cast<uint32_t>(kEdgeKnots)), n = 1 + static_cast<int>(RngNext(rng) % 2u);
+        for (int k = 0; k < n; ++k) edgeIn_[(at + k) % kEdgeKnots] = (m & 1) ? 0.0f : 1.0f;
+    }
+    for (int i = 0; i < kEdgeKnots; ++i) {
+        const float a = 2.0f * PI * static_cast<float>(i) / static_cast<float>(kEdgeKnots);
+        float open = 1.0f; // The beach and the quay keep their full width
+        if (city_ == DmCity::Miami)    open = std::fabs(std::remainder(a, 2.0f * PI));
+        if (city_ == DmCity::HongKong) open = std::fabs(std::remainder(a - PI * 0.5f, 2.0f * PI));
+        if (city_ == DmCity::Miami || city_ == DmCity::HongKong) open = SmoothStep(1.02f, 1.24f, open);
+        edgeIn_[i] = std::clamp(edgeIn_[i], 0.0f, 1.0f) * kDM.cityEdgeInset * open;
+    }
+}
+
+float CityArena::LimitField(float u, float v) const {
+    const float full = RoundSquareDist(u, v, kDM.arenaHalfExtent, kLimitCorner);
+    if (straight_) return full;
+    const float at = std::atan2(v, u) / (2.0f * PI) + 1.0f, x = (at - std::floor(at)) * static_cast<float>(kEdgeKnots);
+    const int   i = static_cast<int>(x) % kEdgeKnots;
+    const float t = x - std::floor(x), k = t * t * (3.0f - 2.0f * t), in = edgeIn_[i] + (edgeIn_[(i + 1) % kEdgeKnots] - edgeIn_[i]) * k;
+    return std::min(full + in, RoundSquareDist(u, v, kEdgeCore, 40.0f));
+}
+
+float CityArena::LimitDist(float u, float v) const {
+    const float d = RoundSquareDist(u, v, kDM.arenaHalfExtent, kLimitCorner);
+    if (straight_ || d < -kDM.cityEdgeInset - 60.0f) return d;
+    const float f = LimitField(u, v), gu = LimitField(u + 0.5f, v) - LimitField(u - 0.5f, v), gv = LimitField(u, v + 0.5f) - LimitField(u, v - 0.5f);
+    return f / std::max(1.0f, std::hypot(gu, gv)); // The sides of a bay lie at an angle: back to metres
+}
+
+Vector2 CityArena::LimitNormal(float u, float v) const {
+    if (straight_) return RoundSquareNormal(u, v, kDM.arenaHalfExtent, kLimitCorner);
+    const float gu = LimitField(u + 0.5f, v) - LimitField(u - 0.5f, v), gv = LimitField(u, v + 0.5f) - LimitField(u, v - 0.5f), l = std::max(0.001f, std::hypot(gu, gv));
+    return { gu / l, gv / l };
+}
+
+std::vector<Vector4> CityArena::LimitLoop(float step) const {
+    std::vector<Vector4> out;
+    const int n = static_cast<int>(3700.0f / step);
+    for (int i = 0; i < n; ++i) {
+        const float a = 2.0f * PI * static_cast<float>(i) / static_cast<float>(n), cu = std::cos(a), cv = std::sin(a);
+        float lo = 400.0f, hi = 800.0f; // Seen from the centre, the limit is met only once
+        for (int k = 0; k < 18; ++k) { const float mid = 0.5f * (lo + hi); (LimitField(cu * mid, cv * mid) < 0.0f ? lo : hi) = mid; }
+        const Vector2 m = LimitNormal(cu * lo, cv * lo);
+        out.push_back({ cu * lo, cv * lo, m.x, m.y });
+    }
+    return out;
 }
 
 float CityArena::HillY(float x, float z) const {
     if (hill_ <= 0.0f) return 0.0f;
-    const float h = 14.0f * (1.0f - SmoothStep(-460.0f, 330.0f, z))
-                  + 7.5f * std::sin(x / 112.0f + phase_[0]) * std::cos(z / 124.0f + phase_[1])
-                  + 3.6f * std::sin((x + z) / 82.0f + phase_[2]);
-    return hill_ * h * (1.0f - SmoothStep(270.0f, 385.0f, z)); // Flat harbour front
+    const Relief& r = relief_;
+    float h = r.slope * (1.0f - SmoothStep(-460.0f, 330.0f, x * r.dirX + z * r.dirZ))
+            + r.wave * std::sin(x / r.waveL + phase_[0]) * std::cos(z / (r.waveL * 1.107f) + phase_[1])
+            + r.ripple * std::sin((x + z) / r.rippleL + phase_[2]);
+    for (int k = 0; k < r.peaks; ++k) {
+        const float dx = x - r.px[k], dz = z - r.pz[k];
+        h += r.ph[k] * std::exp(-(dx * dx + dz * dz) / (2.0f * r.ps[k] * r.ps[k]));
+    }
+    if (city_ == DmCity::HongKong) h *= 1.0f - SmoothStep(270.0f, 385.0f, z); // Flat harbour front
+    return hill_ * h;
 }
 
 void CityArena::SetupTransform() {
@@ -137,6 +213,37 @@ void CityArena::SetupTransform() {
     uint32_t rng = seed_ * 747796405u + 2891336453u;
     if (rng == 0u) rng = 1u;
     for (float& p : phase_) p = RngRange(rng, 0.0f, 2.0f * PI);
+    DrawEdge();
+    relief_ = Relief{};
+    if (!straight_) {
+        uint32_t shape = seed_ * 3266489917u + 0x7F4A7C15u; // Own draw: bends and hills
+        if (shape == 0u) shape = 1u;
+        const float longer = RngRange(shape, 1.0f, 1.55f), strength = RngRange(shape, 0.72f, 1.0f) * std::min(longer, 1.12f);
+        freq1_ /= longer; amp1_ *= strength; amp2_ *= RngRange(shape, 0.55f, 1.0f); // Never tighter than the bends the cars were tuned for
+        const float kind = Rng01(shape), chance = Rng01(shape);
+        if (city_ == DmCity::Neon && chance < kDM.neonHillChance) hill_ = 1.0f;
+        if (hill_ > 0.0f) {
+            Relief& r = relief_;
+            const float dir = RngRange(shape, 0.0f, 2.0f * PI);
+            if (city_ == DmCity::Neon) { r.dirX = std::sin(dir); r.dirZ = std::cos(dir); }
+            r.slope   = RngRange(shape, 4.0f, 17.0f);
+            r.wave    = kind < 0.40f ? RngRange(shape, 6.0f, 9.0f) : RngRange(shape, 1.0f, 4.0f);
+            r.waveL   = RngRange(shape, 100.0f, 150.0f);
+            r.ripple  = RngRange(shape, 1.0f, 3.6f);
+            r.rippleL = RngRange(shape, 78.0f, 110.0f);
+            r.peaks   = kind < 0.40f ? 0 : (kind < 0.72f ? 1 : 3); // Waves, one big hill, or several
+            for (int k = 0; k < 3; ++k) {
+                const float a = RngRange(shape, 0.0f, 2.0f * PI), d = RngRange(shape, 60.0f, 330.0f);
+                r.px[k] = std::cos(a) * d; r.pz[k] = std::sin(a) * d - (city_ == DmCity::HongKong ? 90.0f : 0.0f);
+                r.ph[k] = r.peaks == 1 ? RngRange(shape, 18.0f, 27.0f) : RngRange(shape, 9.0f, 16.0f) * (k == 1 ? -1.0f : 1.0f);
+                r.ps[k] = r.peaks == 1 ? RngRange(shape, 105.0f, 150.0f) : RngRange(shape, 75.0f, 105.0f);
+            }
+            float steep = 0.001f; // The whole relief is lowered when a street would be too steep
+            for (float x = -560.0f; x <= 560.0f; x += 14.0f) for (float z = -560.0f; z <= 560.0f; z += 14.0f)
+                steep = std::max(steep, std::hypot(HillY(x + 3.0f, z) - HillY(x - 3.0f, z), HillY(x, z + 3.0f) - HillY(x, z - 3.0f)) / 6.0f);
+            hill_ = std::min(1.0f, kDM.hillMaxGrade / steep);
+        }
+    }
     shift_ = Displace(0.0f, 0.0f); // The central plaza stays at the origin
 
     map_.clear();
@@ -151,9 +258,11 @@ void CityArena::SetupTransform() {
             const float x = -kHalf + kStep * static_cast<float>(ix), z = -kHalf + kStep * static_cast<float>(iz);
             // Fixed point: q = world - displacement(q), warm-started with the neighbour
             Vector2 d = last;
-            for (int k = 0; k < (ix == 0 ? 24 : 9); ++k) {
+            for (int k = 0; k < 28; ++k) {
                 const Vector2 e = Displace(x - d.x, z - d.y);
+                const float   off = std::fabs(e.x - shift_.x - d.x) + std::fabs(e.y - shift_.y - d.y);
                 d = { e.x - shift_.x, e.y - shift_.y };
+                if (off < 0.002f) break;
             }
             last = d;
             map_[static_cast<size_t>(iz * mapDim_ + ix)] = { x - d.x, z - d.y, HillY(x, z) };
@@ -288,7 +397,15 @@ CityArena::Surface CityArena::SurfaceAt(float u, float v) const {
     }
     if (IsPlazaBlock(bx, bz)) return Surface::Plaza;
     if (diag_[bx][bz] != 0 && DiagDist(du, dv, diag_[bx][bz]) < 9.5f) return Surface::Asphalt;
-    if (city_ == DmCity::Miami && std::fabs(du) < 36.0f && std::fabs(dv) < 36.0f && ((bx * 5 + bz * 3) % 4) != 0) return Surface::Grass;
+    return BlockSurface(bx, bz, du, dv);
+}
+
+CityArena::Surface CityArena::BlockSurface(int bx, int bz, float du, float dv) const {
+    const District ds = district_[bx][bz];
+    const bool     inside = std::max(std::fabs(du), std::fabs(dv)) < 40.0f; // A pavement all around
+    if (ds == District::Park && inside) return Surface::Grass;
+    if (ds == District::Site && inside) return Surface::Dirt;
+    if (city_ == DmCity::Miami && ds != District::Industrial && std::fabs(du) < 36.0f && std::fabs(dv) < 36.0f && ((bx * 5 + bz * 3) % 4) != 0) return Surface::Grass;
     return Surface::Paving;
 }
 
@@ -303,7 +420,8 @@ void CityArena::BuildCPUOnly(uint32_t seed, DmCity city) {
     BuildStreetPattern();
     BuildCityLayout();
     ringLine_  = OutlineWorld(kDM.ringRoadRadius, kRingCorner, 24.0f);
-    limitLine_ = OutlineWorld(kDM.arenaHalfExtent, kLimitCorner, 24.0f);
+    limitLine_.clear();
+    for (const Vector4& p : LimitLoop(14.0f)) limitLine_.push_back(ToWorld(p.x, p.y));
     canalLines_.clear();
     for (const Canal& c : canals_) {
         std::vector<Vector3> line;
@@ -318,20 +436,23 @@ void CityArena::BuildStreetPattern() {
     for (auto& r : segV_) for (Infill& f : r) f = Infill::Open;
     for (auto& r : diag_) for (int8_t& d : r) d = 0;
     canals_.clear();
+    plazas_[1][0] = plazas_[1][1] = 2; plazas_[2][0] = plazas_[2][1] = 6;
+    for (auto& r : district_) for (District& d : r) d = District::Mixed;
     if (city_ == DmCity::TestGrid) return;
-    if (city_ == DmCity::Neon)  { diag_[2][6] = diag_[3][5] = diag_[5][3] = diag_[6][2] = -1; }
-    if (city_ == DmCity::Miami) {
-        diag_[3][3] = diag_[5][5] = 1;
-        canals_.push_back({ true,   360.0f, -284.0f, 541.0f });
-        canals_.push_back({ false, -120.0f,   76.0f, 353.0f });
-        canals_.push_back({ true,  -240.0f,   76.0f, 541.0f });
-    }
-    if (city_ == DmCity::HongKong) { diag_[5][3] = diag_[3][5] = -1; }
 
     uint32_t rng = seed_ * 1181783497u + 0x51ED270Bu;
     if (rng == 0u) rng = 7u;
+    PlacePlazas(rng);
+    PlaceCanals(rng);
+    PlaceDiagonals(rng);
+    PlaceDistricts();
+    // Bridges stay: a street crossing a canal is never removed
+    auto bridge = [&](bool alongU, float along, float at) {
+        for (const Canal& c : canals_) if (c.alongU != alongU && std::fabs(c.c - along) < 60.0f && at > c.lo - 14.0f && at < c.hi + 14.0f) return true;
+        return false;
+    };
     int lost[8][8] = {}; // Streets already removed around each crossroads
-    const int want = (city_ == DmCity::HongKong) ? 17 : ((city_ == DmCity::Miami) ? 9 : 14);
+    const int want = ((city_ == DmCity::HongKong) ? 13 : ((city_ == DmCity::Miami) ? 6 : 9)) + static_cast<int>(RngNext(rng) % 9u);
     int done = 0;
     for (int tries = 0; tries < 400 && done < want; ++tries) {
         const bool alongU = (RngNext(rng) & 1u) != 0u;
@@ -342,6 +463,7 @@ void CityArena::BuildStreetPattern() {
         if (f != Infill::Open) continue;
         if (i == 3 && (k == 1 || k == 6)) continue;                         // Tunnel junctions
         if ((k == 2 || k == 5 || k == 1 || k == 6) && (i == 0 || i == 6)) continue; // Slip roads and jump ramps
+        if (bridge(alongU, BlockCenterCoord(i + 1), AvenueCenterCoord(k))) continue;
         const int ax = alongU ? i : k, az = alongU ? k : i, bx = alongU ? i + 1 : k, bz = alongU ? k : i + 1;
         const bool market = roll > 0.80f;
         if (!market) {
@@ -350,8 +472,157 @@ void CityArena::BuildStreetPattern() {
         }
         if (city_ == DmCity::HongKong) f = market ? Infill::Market : (roll < 0.38f ? Infill::Stairs : (roll < 0.70f ? Infill::Buildings : Infill::Park));
         else                           f = market ? Infill::Market : (roll < 0.42f ? Infill::Park : Infill::Buildings);
+        // The way out of a square or of a diagonal avenue passes by the corner: trees there, no wall
+        const int x0 = alongU ? i + 1 : k, z0 = alongU ? k : i + 1, x1 = alongU ? x0 : x0 + 1, z1 = alongU ? z0 + 1 : z0;
+        if (f == Infill::Buildings && (IsPlazaBlock(x0, z0) || IsPlazaBlock(x1, z1) || diag_[x0][z0] != 0 || diag_[x1][z1] != 0)) f = Infill::Park;
         ++done;
     }
+}
+
+// Two squares drawn at random, far from each other. The third one is always over the crossing of the tunnels
+void CityArena::PlacePlazas(uint32_t& rng) {
+    static const int kAt[4] = { 2, 3, 5, 6 };
+    auto draw = [&](int k) { for (int& c : plazas_[k]) c = kAt[RngNext(rng) % 4u]; };
+    draw(1);
+    do draw(2); while (std::max(std::abs(plazas_[1][0] - plazas_[2][0]), std::abs(plazas_[1][1] - plazas_[2][1])) < 3);
+}
+
+bool CityArena::CanalOverBlock(int bx, int bz, bool* alongU) const {
+    const float bu = BlockCenterCoord(bx), bv = BlockCenterCoord(bz);
+    for (const Canal& c : canals_) {
+        const float across = c.alongU ? bv : bu, along = c.alongU ? bu : bv;
+        if (std::fabs(c.c - across) > 50.0f || along + 48.0f < c.lo || along - 48.0f > c.hi) continue;
+        if (alongU) *alongU = c.alongU;
+        return true;
+    }
+    return false;
+}
+
+// Kept only if it meets no square, no tunnel trench and no other canal than the one it opens into
+bool CityArena::AddCanal(Canal c) {
+    const Canal alone[1] = { c };
+    std::vector<Canal> others;
+    others.swap(canals_);
+    canals_.assign(alone, alone + 1);
+    bool ok = true;
+    for (int bx = 0; bx < 9; ++bx) for (int bz = 0; bz < 9; ++bz) {
+        const bool trench = (bz == 4 && (bx == 2 || bx == 6)) || (bx == 4 && (bz == 2 || bz == 6));
+        if ((trench || IsPlazaBlock(bx, bz)) && CanalOverBlock(bx, bz)) ok = false;
+    }
+    canals_.swap(others);
+    for (const Canal& o : canals_) {
+        if (o.alongU == c.alongU) { if (std::fabs(o.c - c.c) < 60.0f && c.lo < o.hi + 20.0f && c.hi > o.lo - 20.0f) ok = false; continue; }
+        if (c.c < o.lo - 20.0f || c.c > o.hi + 20.0f || o.c < c.lo - 20.0f || o.c > c.hi + 20.0f) continue;
+        const float end = c.join > 0 ? c.hi : c.lo;
+        if (c.join == 0 || std::fabs(end - o.c) > 9.0f || c.c < o.lo + 14.0f || c.c > o.hi - 14.0f) ok = false; // Crosses it, or misses it
+    }
+    if (ok) canals_.push_back(c);
+    return ok;
+}
+
+// Always in the middle of the blocks, with a bridge at every avenue. Miami opens them on the sea, Neon City closes them
+void CityArena::PlaceCanals(uint32_t& rng) {
+    if (city_ == DmCity::HongKong || hill_ > 0.0f) return;
+    const bool  miami = (city_ == DmCity::Miami);
+    if (!miami && Rng01(rng) > kDM.neonCanalChance) return;
+    const float kIn = 44.0f, sea = kDM.arenaHalfExtent + 1.0f;
+    const bool  alongU = miami || (RngNext(rng) & 1u) != 0u;
+    const float side = (RngNext(rng) & 1u) ? 1.0f : -1.0f;
+    const int   from = 1 + static_cast<int>(RngNext(rng) % 3u), to = 5 + static_cast<int>(RngNext(rng) % 3u);
+    const Canal main{ alongU, side * 360.0f, BlockCenterCoord(from) - kIn, miami ? sea : BlockCenterCoord(to) + kIn, 0 };
+    AddCanal(main);
+    for (int k = 0; k < 2; ++k) { // Side canals flowing into it
+        static const float kAt[4] = { -240.0f, -120.0f, 120.0f, 240.0f };
+        const float at = kAt[RngNext(rng) % 4u], roll = Rng01(rng), start = (RngNext(rng) & 1u) ? 76.0f : 196.0f;
+        if (roll > (k == 0 ? 0.80f : 0.35f) || at < main.lo + 30.0f || at > main.hi - 30.0f) continue;
+        if (side > 0.0f) AddCanal({ !alongU, at, start, 353.0f, 1 });
+        else             AddCanal({ !alongU, at, -353.0f, -start, -1 });
+    }
+    // Another one on its own, further inside
+    const float at = ((RngNext(rng) & 1u) ? 240.0f : -240.0f), lo = (RngNext(rng) & 1u) ? 76.0f : 196.0f, roll = Rng01(rng);
+    const bool  flip = !miami && (RngNext(rng) & 1u) != 0u;
+    if (roll < 0.70f) {
+        if (miami)     AddCanal({ true, at, lo, sea, 0 });
+        else if (flip) AddCanal({ alongU, at, -404.0f, -lo, 0 });
+        else           AddCanal({ alongU, at, lo, 404.0f, 0 });
+    }
+    const float mid = (RngNext(rng) & 1u) ? 120.0f : -120.0f;
+    if (Rng01(rng) < 0.40f) { if (RngNext(rng) & 1u) AddCanal({ true, mid, 76.0f, 284.0f, 0 }); else AddCanal({ true, mid, -284.0f, -76.0f, 0 }); }
+}
+
+// One to three avenues cutting through the blocks from corner to corner
+void CityArena::PlaceDiagonals(uint32_t& rng) {
+    auto ok = [&](int bx, int bz) {
+        if (bx < 1 || bx > 7 || bz < 1 || bz > 7 || diag_[bx][bz] != 0 || IsPlazaBlock(bx, bz) || CanalOverBlock(bx, bz)) return false;
+        if ((bx == 1 || bx == 7) && bz != 2 && bz != 6) return false; // Bends of the ring road, slip roads
+        if ((bz == 1 || bz == 7) && bx != 2 && bx != 6) return false;
+        return !((bz == 4 && (bx == 2 || bx == 6)) || (bx == 4 && (bz == 2 || bz == 6)));
+    };
+    const int lines = 1 + static_cast<int>(RngNext(rng) % 3u);
+    int done = 0, blocks = 0;
+    for (int tries = 0; tries < 120 && done < lines && blocks < 8; ++tries) {
+        const int bx = 1 + static_cast<int>(RngNext(rng) % 7u), bz = 1 + static_cast<int>(RngNext(rng) % 7u), dir = (RngNext(rng) & 1u) ? 1 : -1;
+        const int most = 2 + static_cast<int>(RngNext(rng) % 4u);
+        int n = 0;
+        while (n < most && ok(bx + n, bz + n * dir)) ++n;
+        if (n < 2) continue;
+        for (int k = 0; k < n; ++k) diag_[bx + k][bz + k * dir] = static_cast<int8_t>(dir);
+        ++done; blocks += n;
+    }
+}
+
+// Every block takes the character of the closest centre, then the parks and the building sites take their few blocks
+void CityArena::PlaceDistricts() {
+    uint32_t rng = seed_ * 2166136261u + 0xD157A1C7u + static_cast<uint32_t>(city_) * 7919u; // Own draw
+    if (rng == 0u) rng = 1u;
+    struct Centre { float x, z; District kind; };
+    std::vector<Centre> all;
+    auto add = [&](District kind, float r0, float r1) {
+        Centre best{};
+        float  gap = -1.0f;
+        for (int t = 0; t < 10; ++t) { // Far from the other centres
+            const float a = RngRange(rng, 0.0f, 2.0f * PI), r = RngRange(rng, r0, r1);
+            const Centre c{ 4.0f + std::cos(a) * r, 4.0f + std::sin(a) * r, kind };
+            float d = 99.0f;
+            for (const Centre& o : all) d = std::min(d, std::hypot(o.x - c.x, o.z - c.z));
+            if (d > gap) { gap = d; best = c; }
+        }
+        all.push_back(best);
+    };
+    add(District::Business, 0.6f, 2.2f);
+    add(District::OldTown, 1.5f, 3.2f);
+    add(District::Industrial, 2.8f, 3.8f);
+    add(District::Business, 2.4f, 3.6f);
+    add((RngNext(rng) & 1u) ? District::OldTown : District::Business, 2.0f, 3.8f);
+    if (RngNext(rng) % 3u == 0u) add(District::Industrial, 3.0f, 4.0f);
+    auto reserved = [&](int bx, int bz) { return (city_ == DmCity::Miami && bx == 8) || (city_ == DmCity::HongKong && bz == 8); };
+    for (int bx = 0; bx < 9; ++bx) for (int bz = 0; bz < 9; ++bz) {
+        if (reserved(bx, bz)) continue; // Beach, port
+        float best = 99.0f;
+        for (const Centre& c : all) {
+            const float d = std::hypot(c.x - static_cast<float>(bx), c.z - static_cast<float>(bz));
+            if (d < best) { best = d; district_[bx][bz] = c.kind; }
+        }
+    }
+    auto patch = [&](District kind, int want) { // A few blocks side by side
+        for (int t = 0; t < 60; ++t) {
+            int bx = 1 + static_cast<int>(RngNext(rng) % 7u), bz = 1 + static_cast<int>(RngNext(rng) % 7u), n = 0;
+            auto free = [&](int x, int z) {
+                return x >= 0 && x < 9 && z >= 0 && z < 9 && !reserved(x, z) && !IsPlazaBlock(x, z) && district_[x][z] != District::Park && district_[x][z] != District::Site;
+            };
+            if (!free(bx, bz)) continue;
+            for (int step = 0; step < 14 && n < want; ++step) {
+                if (free(bx, bz)) { district_[bx][bz] = kind; ++n; }
+                const uint32_t q = RngNext(rng) % 4u;
+                const int x = bx + (q == 0 ? 1 : (q == 1 ? -1 : 0)), z = bz + (q == 2 ? 1 : (q == 3 ? -1 : 0));
+                if (free(x, z) || (x >= 0 && x < 9 && z >= 0 && z < 9 && district_[x][z] == kind)) { bx = x; bz = z; }
+            }
+            return;
+        }
+    };
+    patch(District::Park, 2 + static_cast<int>(RngNext(rng) % 3u));
+    if (RngNext(rng) & 1u) patch(District::Park, 1 + static_cast<int>(RngNext(rng) % 2u));
+    patch(District::Site, 2 + static_cast<int>(RngNext(rng) % 2u));
 }
 
 void CityArena::BuildCityLayout() {
@@ -386,6 +657,7 @@ void CityArena::BuildCityLayout() {
         const int bx = static_cast<int>((site.x + 540.0f) / kDM.blockSize), bz = static_cast<int>((site.z + 540.0f) / kDM.blockSize);
         const float bu = BlockCenterCoord(bx), bv = BlockCenterCoord(bz);
         if (!under && diag_[bx][bz] != 0 && DiagDist(site.x - bu, site.z - bv, diag_[bx][bz]) < 20.0f) site.z = 2.0f * bv - site.z; // Leaves the diagonal avenue free
+        if (!under && IsPlazaBlock(bx, bz)) site.z = bv; // On the edge of the square, away from its springboards and exits
         for (int k = 0; k < n; ++k) {
             ExplosiveProp ep{};
             ep.id   = pId++;
@@ -411,12 +683,12 @@ void CityArena::BuildCityLayout() {
 
     // --- Breakable light props of the plazas and main crossroads ---
     for (int p = 0; p < 3; ++p) {
-        const float pu = (p == 0) ? 0.0f : (p == 1 ? -240.0f : 240.0f);
+        const Vector2 at = PlazaPlan(p);
         for (int i = 0; i < 8; ++i) {
             const float a = static_cast<float>(i) * (2.0f * PI / 8.0f) + PI / 8.0f;
             CityLightProp lp{};
             lp.kind    = (i % 2 == 0) ? CityLightPropKind::StreetLamp : CityLightPropKind::NeonBollard;
-            lp.pos     = ToWorld(pu + std::cos(a) * 32.0f, pu + std::sin(a) * 32.0f);
+            lp.pos     = ToWorld(at.x + std::cos(a) * 32.0f, at.y + std::sin(a) * 32.0f);
             lp.yaw     = -a;
             lp.neonCol = kNeonPalette[(p + i) % 5];
             lightProps_.push_back(lp);
@@ -424,7 +696,7 @@ void CityArena::BuildCityLayout() {
     }
     for (int ix = 1; ix <= 6; ++ix) {
         for (int iz = 1; iz <= 6; ++iz) {
-            if (((ix + iz) & 1) != 0) continue;
+            if (((ix + iz) & 1) != 0 || diag_[ix + 1][iz] < 0) continue; // Not in the mouth of a diagonal avenue
             CityLightProp lp{};
             lp.kind    = ((ix * 3 + iz) % 4 == 0) ? CityLightPropKind::RoadSign : CityLightPropKind::StreetLamp;
             lp.pos     = ToWorld(AvenueCenterCoord(ix) + 13.5f, AvenueCenterCoord(iz) - 13.5f);
@@ -446,9 +718,10 @@ void CityArena::BuildCityLayout() {
         pd.level    = level;
         pads_.push_back(pd);
     };
+    const Vector2 sqA = PlazaPlan(1), sqB = PlazaPlan(2);
     const Vector3 wpPositions[14] = {
         {   18.0f, 0.0f,    0.0f }, {  -18.0f, 0.0f,    0.0f },
-        { -240.0f, 0.0f, -240.0f }, {  240.0f, 0.0f,  240.0f },
+        { sqA.x, 0.0f, sqA.y }, { sqB.x, 0.0f, sqB.y },
         { -180.0f, 0.0f,   60.0f }, {  180.0f, 0.0f,  -60.0f },
         {  -60.0f, 0.0f, -180.0f }, {   60.0f, 0.0f,  180.0f },
         {  -rRing, yRing,   0.0f }, {   rRing, yRing,   0.0f },
@@ -457,7 +730,7 @@ void CityArena::BuildCityLayout() {
     };
     for (int i = 0; i < 14; ++i) addPad(wpPositions[i], CityPadKind::Weapon, (i >= 8 && i <= 11) ? 1 : (i >= 12 ? -1 : 0));
     const Vector3 rpPositions[6] = {
-        {    0.0f, 0.0f,  18.0f }, { -240.0f, 0.0f, -262.0f }, {  240.0f, 0.0f,  262.0f },
+        {    0.0f, 0.0f,  18.0f }, { sqA.x, 0.0f, sqA.y - 22.0f }, { sqB.x, 0.0f, sqB.y + 22.0f },
         { -300.0f, 0.0f,  -60.0f }, {  300.0f, 0.0f,   60.0f }, {  140.0f, yTun,    0.0f }
     };
     for (int i = 0; i < 6; ++i) addPad(rpPositions[i], CityPadKind::Repair, (i == 5) ? -1 : 0);
@@ -488,9 +761,10 @@ void CityArena::BuildRoadStructures() {
     ramps_.push_back({ {   0.0f, 0.0f,  tTop }, {   0.0f, yTun,  tFlat }, kDM.tunnelHalfWidth, false });
 
     // 6 construction kickers (2 per plaza)
-    for (float c : { 0.0f, -240.0f, 240.0f }) {
-        ramps_.push_back({ { c - 16.0f, 0.0f, c - 38.0f }, { c, 2.6f, c - 38.0f }, 4.0f, true });
-        ramps_.push_back({ { c + 16.0f, 0.0f, c + 38.0f }, { c, 2.6f, c + 38.0f }, 4.0f, true });
+    for (int k = 0; k < 3; ++k) {
+        const Vector2 c = PlazaPlan(k);
+        ramps_.push_back({ { c.x - 16.0f, 0.0f, c.y - 38.0f }, { c.x, 2.6f, c.y - 38.0f }, 4.0f, true });
+        ramps_.push_back({ { c.x + 16.0f, 0.0f, c.y + 38.0f }, { c.x, 2.6f, c.y + 38.0f }, 4.0f, true });
     }
     // Earth under the kickers (thin slices, always below the driving surface)
     for (const auto& rm : ramps_) {
@@ -560,15 +834,19 @@ void CityArena::BuildRoadStructures() {
             const float lo = std::max(c.lo, BlockCenterCoord(k) - 46.5f);
             const float hi = std::min(c.hi, BlockCenterCoord(k) + (k == 8 ? 61.0f : 46.5f));
             if (hi - lo < 4.0f) continue;
-            const bool joinHi = !c.alongU && k == 7; // Mouth of the side canal
+            const bool joinHi = c.join > 0 && hi > c.hi - 0.5f, joinLo = c.join < 0 && lo < c.lo + 0.5f; // Opens into another canal
             for (float s : { -1.0f, 1.0f }) {
-                // Leaves the mouth of the side canal open
-                const bool mouth = c.alongU && c.c > 300.0f && s < 0.0f && lo < -120.0f && hi > -120.0f;
                 const float l0 = c.c + s * kCanalHalf, l1 = c.c + s * (kCanalHalf + 0.8f);
-                if (mouth) { wall(lo, -120.0f - kCanalHalf, l0, l1); wall(-120.0f + kCanalHalf, hi, l0, l1); }
-                else       wall(lo, joinHi ? 360.0f - kCanalHalf : hi, l0, l1);
+                float from = joinLo ? lo - 1.0f : lo;
+                const float to = joinHi ? hi - 1.0f : hi;
+                for (const Canal& o : canals_) { // Leaves the mouth of the side canals open (never two in the same block)
+                    if (o.join == 0 || o.alongU == c.alongU || o.c < lo || o.c > hi || std::fabs((o.join > 0 ? o.hi : o.lo) - (c.c + s * 7.0f)) > 1.0f) continue;
+                    wall(from, o.c - kCanalHalf, l0, l1);
+                    from = o.c + kCanalHalf;
+                }
+                wall(from, to, l0, l1);
             }
-            wall(lo - 0.7f, lo, c.c - kCanalHalf - 0.8f, c.c + kCanalHalf + 0.8f);
+            if (!joinLo) wall(lo - 0.7f, lo, c.c - kCanalHalf - 0.8f, c.c + kCanalHalf + 0.8f);
             if (k != 8 && !joinHi) wall(hi, hi + 0.7f, c.c - kCanalHalf - 0.8f, c.c + kCanalHalf + 0.8f);
         }
     }
@@ -611,9 +889,10 @@ bool CityArena::TryPlaceBuilding(CityBuilding b, float u, float v, float cu, flo
             if (RelativeY(p) > -1.0f && b.DistanceTo(p.x, p.z) < 4.6f) ok = false; // Petrol station or tanker park
         }
         for (size_t i = 0; i < buildings_.size() && ok; ++i) ok = !BuildingsOverlap(b, buildings_[i], rigid ? 0.4f : 1.2f);
+        if (rigid && hi - lo > 0.6f) return false; // Containers have no stone base
         if (ok) {
             b.id       = static_cast<int>(buildings_.size());
-            b.center.y = 0.35f * lo + 0.65f * hi; // Built on a stone base when the street climbs
+            b.center.y = rigid ? lo : 0.35f * lo + 0.65f * hi; // Built on a stone base when the street climbs
             b.maxHp    = rigid ? 45.0f : ((b.height >= kDM.buildingTallThreshH) ? kDM.buildingTallHp : kDM.buildingMedHp);
             b.hp       = b.maxHp;
             buildings_.push_back(b);
@@ -658,18 +937,42 @@ void CityArena::PlaceBuildings() {
                 b.height = (roll > (slim ? 0.70f : 0.52f)) ? 45.0f + 43.0f * hk : 19.0f + 21.0f * hk;
                 break;
         }
+        b.district = district_[curX][curZ];
+        const bool miami = city_ == DmCity::Miami, port = city_ == DmCity::HongKong;
+        switch (b.district) {
+            case District::Business: // Towers, the highest of the city
+                if (roll < 0.14f) break;
+                b.style  = miami ? CityStyle::Condo : (port ? CityStyle::HarbourTower : CityStyle::Neon);
+                b.height = miami ? 46.0f + 46.0f * hk : (port ? 64.0f + 50.0f * hk : 48.0f + 52.0f * hk);
+                break;
+            case District::OldTown:  // Low houses, a taller one here and there
+                b.style  = miami ? CityStyle::Deco : (port ? CityStyle::Tenement : CityStyle::Neon);
+                b.height = (miami ? 11.5f : (port ? 20.0f : 14.0f)) + 12.0f * hk;
+                if (!miami && roll > 0.84f) { b.height = 48.0f + 26.0f * hk; if (port) b.style = CityStyle::HarbourTower; }
+                break;
+            case District::Industrial: b.style = CityStyle::Warehouse; b.height = 9.0f + 7.5f * hk; break;
+            case District::Park:
+                b.style  = miami ? CityStyle::Deco : (port ? CityStyle::Tenement : CityStyle::Neon);
+                b.height = 11.5f + 3.0f * hk;
+                break;
+            case District::Site:     b.style = CityStyle::Skeleton;  b.height = 15.0f + 28.0f * hk; break;
+            default: break;
+        }
         TryPlaceBuilding(b, cu + du, cv + dv, cu, cv, maxU, maxV);
     };
 
     struct Lot { float u, v, hu, hv; };
-    static const std::vector<Lot> kPlans[6] = {
+    static const std::vector<Lot> kPlans[9] = {
         { { -23, -23, 17, 17 }, { 23, -23, 17, 17 }, { -23, 23, 17, 17 }, { 23, 23, 17, 17 } },
         { { -17, -15, 26, 27 }, { 32, -26, 12, 17 }, { 32, 10, 12, 15 }, { -30, 33, 13, 10 }, { 8, 34, 20, 9 } }, // One giant and its neighbours
         { { -27, 0, 16, 42 }, { 27, 0, 16, 42 } },                                                                // Two long bars, alley between them
         { { 0, -34, 42, 10 }, { -34, 8, 10, 28 }, { 34, 8, 10, 28 }, { 0, 34, 18, 9 } },                          // Courtyard
         { { -30, -30, 12, 12 }, { 0, -30, 12, 12 }, { 30, -30, 12, 12 }, { -30, 0, 12, 12 }, { 30, 0, 12, 12 },   // Narrow lanes
           { -30, 30, 12, 12 }, { 0, 30, 12, 12 }, { 30, 30, 12, 12 } },
-        { { -20, -28, 23, 15 }, { 28, -14, 14, 28 }, { -26, 16, 16, 24 }, { 16, 32, 22, 11 } }                    // Pinwheel
+        { { -20, -28, 23, 15 }, { 28, -14, 14, 28 }, { -26, 16, 16, 24 }, { 16, 32, 22, 11 } },                   // Pinwheel
+        { { -25, -22, 20, 22 }, { 25, -26, 18, 18 }, { 23, 21, 21, 20 }, { -27, 27, 15, 14 } },                   // Sheds around a yard
+        { { -26, -27, 10, 9 }, { 27, 26, 9, 10 } },                                                               // Two pavilions in a park
+        { { -24, -24, 17, 16 }, { 25, -20, 14, 20 }, { 12, 28, 18, 12 } }                                         // Building site
     };
     for (int bx = 0; bx < kDM.gridBlocks; ++bx) {
         for (int bz = 0; bz < kDM.gridBlocks; ++bz) {
@@ -696,11 +999,30 @@ void CityArena::PlaceBuildings() {
                 continue;
             }
             const bool trenchX = (bz == 4) && (bx == 2 || bx == 6), trenchZ = (bx == 4) && (bz == 2 || bz == 6);
+            const District ds = district_[bx][bz];
+            // Containers left in the yards: small covers to fight around
+            auto stacks = [&](int count) {
+                for (int k = 0; k < count; ++k) {
+                    CityBuilding b{};
+                    b.blockX = bx; b.blockZ = bz; b.district = ds;
+                    b.style  = CityStyle::Containers;
+                    b.halfW  = 12.2f; b.halfD = 3.75f;
+                    b.height = 2.6f * static_cast<float>(1 + RngNext(rng) % (ds == District::Site ? 2u : 3u));
+                    b.seed   = RngNext(rng);
+                    b.neonColor = kNeonPalette[b.seed % 5u];
+                    b.yaw    = (RngNext(rng) & 1u) ? PI * 0.5f : 0.0f;
+                    const float du = RngRange(rng, -33.0f, 33.0f), dv = RngRange(rng, -33.0f, 33.0f);
+                    TryPlaceBuilding(b, cu + du, cv + dv, cu, cv, 45.5f, 45.5f);
+                }
+            };
+            const int yard = ds == District::Industrial ? 7 : (ds == District::Site ? 5 : 0);
             if (trenchX || trenchZ) { // Blocks cut in half by a tunnel trench keep their buildings on both banks
                 for (int k = 0; k < 4; ++k) {
                     const float along = (k % 2 == 0) ? -23.0f : 23.0f, across = (k < 2) ? -30.0f : 30.0f, hl = RngRange(rng, 14.0f, 20.0f);
+                    if (ds == District::Park && k % 2 != 0) continue;
                     build(cu, cv, trenchX ? along : across, trenchX ? across : along, trenchX ? hl : 14.0f, trenchX ? 14.0f : hl, 0.0f, 45.5f, 45.5f);
                 }
+                stacks(yard);
                 continue;
             }
             if (diag_[bx][bz] != 0) { // Wedges on both sides of the diagonal avenue
@@ -709,16 +1031,19 @@ void CityArena::PlaceBuildings() {
                     const Vector2 n{ s * r, -s * r * d };          // Away from the avenue
                     const Vector2 t{ r, r * d };                   // Along it
                     const Lot parts[4] = { { 0, 23, 21, 10 }, { 0, 44, 9, 8 }, { -33, 21, 9, 8 }, { 33, 21, 9, 8 } };
-                    for (const Lot& p : parts) build(cu, cv, t.x * p.u + n.x * p.v, t.y * p.u + n.y * p.v, p.hv, p.hu, yaw, 45.5f, 45.5f);
+                    for (const Lot& p : parts) if (ds != District::Park || p.v > 40.0f) build(cu, cv, t.x * p.u + n.x * p.v, t.y * p.u + n.y * p.v, p.hv, p.hu, yaw, 45.5f, 45.5f);
                 }
+                stacks(yard);
                 continue;
             }
-            const bool canalU = (city_ == DmCity::Miami) && ((bz == 7 && bx >= 2) || (bz == 2 && bx >= 5)), canalV = (city_ == DmCity::Miami) && bx == 3 && bz >= 5;
-            if (canalU || canalV) { // Villas with their back to the water
+            bool canalU = false;
+            if (CanalOverBlock(bx, bz, &canalU)) { // Villas with their back to the water
                 for (int k = 0; k < 6; ++k) {
                     const float along = -30.0f + 30.0f * static_cast<float>(k % 3), across = (k < 3) ? -28.0f : 28.0f, hl = RngRange(rng, 10.0f, 13.5f);
+                    if (ds == District::Park && k % 3 != (k < 3 ? 0 : 2)) continue;
                     build(cu, cv, canalU ? along : across, canalU ? across : along, canalU ? hl : 13.0f, canalU ? 13.0f : hl, 0.0f, 45.5f, 45.5f);
                 }
+                stacks(yard);
                 continue;
             }
             uint32_t pick = RngNext(rng) % 100u;
@@ -726,6 +1051,11 @@ void CityArena::PlaceBuildings() {
             int plan = (pick < 24) ? 0 : (pick < 46) ? 1 : (pick < 58) ? 2 : (pick < 72) ? 3 : (pick < 82) ? 4 : 5;
             if (city_ == DmCity::HongKong) plan = (pick < 34) ? 4 : (pick < 60) ? 0 : (pick < 78) ? 1 : (pick < 90) ? 5 : 2;
             if (city_ == DmCity::TestGrid) plan = (pick < 70) ? 0 : 2;
+            if (ds == District::Business)   plan = (pick < 45) ? 0 : (pick < 80) ? 1 : 5;
+            if (ds == District::OldTown)    plan = (pick < 50) ? 4 : (pick < 78) ? 3 : 5;
+            if (ds == District::Industrial) plan = (pick < 68) ? 6 : 2;
+            if (ds == District::Park)       plan = 7;
+            if (ds == District::Site)       plan = 8;
             const float jitter = (city_ == DmCity::TestGrid) ? 0.0f : (city_ == DmCity::Miami ? 0.05f : 0.10f);
             for (const Lot& l : kPlans[plan]) {
                 float du = l.u, dv = l.v, hw = l.hu * RngRange(rng, 0.84f, 1.0f), hd = l.hv * RngRange(rng, 0.84f, 1.0f);
@@ -733,6 +1063,7 @@ void CityArena::PlaceBuildings() {
                 if (turn & 2u) { du = -du; dv = -dv; }
                 build(cu, cv, du, dv, hw, hd, RngRange(rng, -jitter, jitter), 45.5f, 45.5f);
             }
+            stacks(yard);
         }
     }
 
@@ -759,11 +1090,15 @@ void CityArena::PlaceStreetFurniture() {
         Color{ 255, 190, 116, 255 }, Color{ 150, 214, 255, 255 }, Color{ 255, 120, 190, 255 }, Color{ 255, 206, 140, 255 }
     };
     const bool miami = (city_ == DmCity::Miami), hongKong = (city_ == DmCity::HongKong);
+    auto onDiagonal = [&](float u, float v) { // Nothing stands in the way of the cars there
+        const int bx = std::clamp(static_cast<int>((u + 540.0f) / kDM.blockSize), 0, 8), bz = std::clamp(static_cast<int>((v + 540.0f) / kDM.blockSize), 0, 8);
+        return diag_[bx][bz] != 0 && DiagDist(u - BlockCenterCoord(bx), v - BlockCenterCoord(bz), diag_[bx][bz]) < 10.4f;
+    };
     uint32_t rng = seed_ * 1597334677u + 0x3C6EF372u;
     if (rng == 0u) rng = 0xA5A5A5A5u;
     auto place = [&](CityLightPropKind kind, float u, float v, float yaw, Color c, float room) {
         if (LimitDist(u, v) > -6.0f || InTrench(u, v, 3.5f) || InCanal(u, v, 1.6f) || OnSlipRoad(u, v, 2.0f)) return;
-        if (std::fabs(EvalPlanSurface(u, v, 0.0f).y) > 0.3f) return;
+        if (std::fabs(EvalPlanSurface(u, v, 0.0f).y) > 0.3f || onDiagonal(u, v)) return;
         for (const auto& rm : ramps_) { // Tunnel mouths and kickers stay clear
             if (rm.startPos.y > 1.0f) continue;
             const float x0 = std::min(rm.startPos.x, rm.endPos.x) - rm.halfWidth - 2.0f, x1 = std::max(rm.startPos.x, rm.endPos.x) + rm.halfWidth + 2.0f;
@@ -782,6 +1117,8 @@ void CityArena::PlaceStreetFurniture() {
         lp.neonCol = c;
         lightProps_.push_back(lp);
     };
+    auto beside = [&](int a, int k, int s, int axis) { const int o = a + (s > 0 ? 1 : 0); return axis == 0 ? district_[o][k] : district_[k][o]; }; // Block along this side of the avenue
+    auto bare   = [](District d) { return d == District::Industrial || d == District::Site; };
     for (int a = 0; a < 8; ++a) {
         const float av = AvenueCenterCoord(a);
         for (int k = 0; k < kDM.gridBlocks; ++k) {
@@ -797,8 +1134,8 @@ void CityArena::PlaceStreetFurniture() {
                                                         : (blossom ? CityLightPropKind::Blossom : CityLightPropKind::Tree));
                     const Color col = miami ? kLampColors[0] : kLampColors[static_cast<size_t>((a + k) % 4)];
                     const float off = lamp ? 12.9f : 13.7f;
-                    place(kind, av + side * off, along, s > 0 ? PI : 0.0f, col, 1.0f);
-                    place(kind, along, av + side * off, s > 0 ? PI * 0.5f : -PI * 0.5f, col, 1.0f);
+                    if (lamp || !bare(beside(a, k, s, 0))) place(kind, av + side * off, along, s > 0 ? PI : 0.0f, col, 1.0f);
+                    if (lamp || !bare(beside(a, k, s, 1))) place(kind, along, av + side * off, s > 0 ? PI * 0.5f : -PI * 0.5f, col, 1.0f);
                 }
             }
         }
@@ -848,12 +1185,22 @@ void CityArena::PlaceStreetFurniture() {
     for (int bx = 0; bx < kDM.gridBlocks; ++bx) {
         for (int bz = 0; bz < kDM.gridBlocks; ++bz) {
             if (IsPlazaBlock(bx, bz) || (miami && bx == 8) || (hongKong && bz == 8)) continue;
-            for (int k = 0; k < 13; ++k) {
+            const District ds = district_[bx][bz];
+            const CityLightPropKind tree = miami ? CityLightPropKind::Palm : CityLightPropKind::Tree;
+            for (int k = 0; k < (ds == District::Park ? 40 : (ds == District::OldTown ? 18 : 13)); ++k) {
                 const float u = BlockCenterCoord(bx) + RngRange(rng, -43.0f, 43.0f), v = BlockCenterCoord(bz) + RngRange(rng, -43.0f, 43.0f);
                 const float roll = Rng01(rng), yaw = static_cast<float>(RngNext(rng) % 4u) * PI * 0.5f;
-                const CityLightPropKind kind = roll < 0.26f ? (miami ? CityLightPropKind::Palm : CityLightPropKind::Stall) : roll < 0.44f ? CityLightPropKind::Vending
+                CityLightPropKind kind = roll < 0.26f ? (miami ? CityLightPropKind::Palm : CityLightPropKind::Stall) : roll < 0.44f ? CityLightPropKind::Vending
                                              : roll < 0.62f ? CityLightPropKind::Bench : roll < 0.72f ? CityLightPropKind::Bin
                                              : roll < 0.88f ? (miami ? CityLightPropKind::Palm : CityLightPropKind::Tree) : (miami ? CityLightPropKind::Parasol : CityLightPropKind::Blossom);
+                switch (ds) {
+                    case District::Business:   kind = roll < 0.42f ? tree : roll < 0.66f ? CityLightPropKind::Bench : roll < 0.84f ? CityLightPropKind::Posters : CityLightPropKind::Vending; break;
+                    case District::OldTown:    if (roll < 0.62f) kind = roll < 0.24f ? CityLightPropKind::Cafe : roll < 0.46f ? CityLightPropKind::Stall : CityLightPropKind::Scooter; break;
+                    case District::Park:       kind = roll < 0.55f ? tree : roll < 0.78f ? (miami ? CityLightPropKind::Tree : CityLightPropKind::Blossom) : roll < 0.95f ? CityLightPropKind::Bench : CityLightPropKind::Stall; break;
+                    case District::Industrial: kind = roll < 0.45f ? CityLightPropKind::ParkedVan : roll < 0.80f ? CityLightPropKind::Bin : CityLightPropKind::RoadSign; break;
+                    case District::Site:       kind = roll < 0.30f ? CityLightPropKind::ParkedVan : roll < 0.65f ? CityLightPropKind::RoadSign : roll < 0.85f ? CityLightPropKind::NeonBollard : CityLightPropKind::Bin; break;
+                    default: break;
+                }
                 const Color col = (kind == CityLightPropKind::Vending) ? Color{ 120, 214, 255, 255 } : Color{ 255, 168, 84, 255 };
                 place(kind, u, v, yaw, col, kind == CityLightPropKind::Stall ? 2.6f : 1.6f);
             }
@@ -875,6 +1222,8 @@ void CityArena::PlaceStreetFurniture() {
         else if (roll < 0.73f) { kind = CityLightPropKind::Posters; off = 13.6f; }
         else if (roll < 0.82f) { off = 12.6f; }
         else continue;
+        const District ds = beside(a, k, s, axis);
+        if (bare(ds) && (kind == CityLightPropKind::Cafe || kind == CityLightPropKind::Posters || kind == CityLightPropKind::Scooter)) { kind = CityLightPropKind::ParkedVan; off = 11.9f; room = 1.4f; yaw = axis == 0 ? 0.0f : PI * 0.5f; }
         if (axis == 0) place(kind, av + side * off, along, yaw, paint, room);
         else           place(kind, along, av + side * off, yaw, paint, room);
     }
@@ -952,10 +1301,10 @@ void CityArena::BuildNavGraph() {
 
     // 2. Plaza centers and diagonal avenues
     for (int p = 0; p < 3; ++p) {
-        const int i0 = (p == 0) ? 3 : (p == 1 ? 1 : 5);
-        const int id = addNode({ BlockCenterCoord(i0 + 1), 0.0f, BlockCenterCoord(i0 + 1) }, 0, true);
-        connect(id, g[i0][i0]);     connect(id, g[i0 + 1][i0]);
-        connect(id, g[i0][i0 + 1]); connect(id, g[i0 + 1][i0 + 1]);
+        const int x0 = plazas_[p][0] - 1, z0 = plazas_[p][1] - 1;
+        const int id = addNode({ BlockCenterCoord(x0 + 1), 0.0f, BlockCenterCoord(z0 + 1) }, 0, true);
+        connect(id, g[x0][z0]);     connect(id, g[x0 + 1][z0]);
+        connect(id, g[x0][z0 + 1]); connect(id, g[x0 + 1][z0 + 1]);
     }
     for (int bx = 1; bx < 8; ++bx) {
         for (int bz = 1; bz < 8; ++bz) {
@@ -1195,7 +1544,7 @@ void CityArena::ClampToRoads(float& u, float& v, float relY, float radius, bool&
     // 1. City limit
     const float over = LimitDist(u, v) + radius;
     if (over > 0.0f) {
-        const Vector2 n = RoundSquareNormal(u, v, kDM.arenaHalfExtent, kLimitCorner);
+        const Vector2 n = LimitNormal(u, v);
         u -= n.x * over; v -= n.y * over;
         hit = true;
     }
@@ -1515,8 +1864,11 @@ void CityArena::PlaceCranes() {
     uint32_t rng = seed_ ^ 0xC4A9E001u;
     if (rng == 0u) rng = 1u;
     const size_t first = RngNext(rng) % std::max<size_t>(1, buildings_.size());
-    for (size_t k = 0; k < buildings_.size() && cranes_.size() < 6; ++k) {
-        const CityBuilding& b = buildings_[(first + k * 37) % buildings_.size()];
+    const size_t stride = buildings_.size() % 37u == 0u ? 41u : 37u; // Goes through all of them, whatever their number
+    for (size_t n = 0; n < 2 * buildings_.size() && cranes_.size() < 6; ++n) { // The building sites first
+        const size_t k = n % buildings_.size();
+        const CityBuilding& b = buildings_[(first + k * stride) % buildings_.size()];
+        if ((b.style == CityStyle::Skeleton) != (n < buildings_.size()) || b.style == CityStyle::Warehouse) continue;
         if (b.style == CityStyle::Containers || b.height < 20.0f || b.height > 52.0f) continue;
         const Vector2 p = ToPlan(b.center.x, b.center.z);
         for (int axis = 0; axis < 2; ++axis) {
@@ -1531,6 +1883,7 @@ void CityArena::PlaceCranes() {
                 ok = SurfaceAt(u, v) == Surface::Asphalt && !OnRingDeck(u, v, 6.0f) && !OnSlipRoad(u, v, 6.0f) && !InTrench(u, v, 6.0f) && !InCanal(u, v, 8.0f) &&
                      std::fabs(EvalPlanSurface(u, v, 0.0f).y) < 0.3f;
             }
+            if (ok) { const Vector3 foot = ToWorld(q.x, q.y); ok = !SampleGroundAndWalls(foot, kDM.craneBallRadius + 1.5f, foot.y).hitWall; } // The ball needs room to land
             for (const CityCrane& o : cranes_) ok = ok && std::hypot(o.plan.x - q.x, o.plan.y - q.y) > 170.0f;
             if (!ok) continue;
             CityCrane c{};

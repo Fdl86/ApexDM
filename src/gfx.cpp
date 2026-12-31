@@ -679,6 +679,7 @@ void SetLitMatrix(int loc, const Matrix& m) {
     if (loc < 0 || static_cast<size_t>(loc) >= gSlotOf.size() || gSlotOf[static_cast<size_t>(loc)] < 0) return;
     Slot& s = gSlots[static_cast<size_t>(gSlotOf[static_cast<size_t>(loc)])];
     const float16 f = MatrixToFloatV(m);
+    if (s.version && s.matrix && s.data.size() == sizeof(f.v) && std::memcmp(s.data.data(), f.v, sizeof(f.v)) == 0) return;
     s.count = 1; s.matrix = true;
     s.data.assign(reinterpret_cast<const uint8_t*>(f.v), reinterpret_cast<const uint8_t*>(f.v) + sizeof(f.v));
     s.version = ++gVersion;

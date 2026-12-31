@@ -1,3 +1,4 @@
+#include "audio.h"
 #include "autoscale.h"
 #include "city_buildings.h"
 #include "city_mesh.h"
@@ -20,6 +21,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
+#include <atomic>
+#include <thread>
 #include <vector>
 
 namespace game {
@@ -75,33 +78,32 @@ struct Rig {
     }
 };
 
-void TestCity() {
-    int bad = 0, minB = 999, maxB = 0;
-    bool same = true;
-    for (int k = 0; k < 15; ++k) {
-        static const uint32_t kSeeds[5] = { 1u, 42u, 2077u, 31337u, 99999u };
-        const uint32_t seed = kSeeds[k / 3];
-        CityArena a, b;
-        a.BuildCPUOnly(seed, static_cast<DmCity>(k % 3));
-        b.BuildCPUOnly(seed, static_cast<DmCity>(k % 3));
-        const CityArenaValidation v = a.Validate();
-        if (v.hasNaN || !v.navConnected || !v.ringReachable || !v.tunnelsReachable || v.weaponPadCount != 14 ||
-            v.repairPadCount != 6 || v.plazaCount != 3 || v.explosiveCount < 24) ++bad;
-        minB = std::min(minB, v.buildingCount);
-        maxB = std::max(maxB, v.buildingCount);
-        if (a.GetBuildings().size() != b.GetBuildings().size()) { same = false; continue; }
-        for (size_t i = 0; i < a.GetBuildings().size(); ++i) {
-            if (std::memcmp(&a.GetBuildings()[i].center, &b.GetBuildings()[i].center, sizeof(Vector3)) != 0) same = false;
-        }
-    }
-    Check(bad == 0 && same && minB >= 120, "VILLE", "3 villes x 5 plans, immeubles=%d..%d, invalides=%d, deterministe=%d", minB, maxB, bad, same ? 1 : 0);
+// One city examined from end to end: every road segment driven, every pad and tank in a free place
+struct CityReport {
+    bool     valid = false, same = false, roof = false, under = false, deck = false;
+    int      buildings = 0, segs = 0, walls = 0, jumps = 0, pads = 0, props = 0, districts = 0;
+    float    grade = 0.0f;
+    size_t   canals = 0;
+    Vector2  firstBad{ 0, 0 };
+};
 
-    // Every road segment can really be driven: no wall, no gap, from one node to the next
-    for (const DmCity city : { DmCity::Neon, DmCity::Miami, DmCity::HongKong, DmCity::TestGrid }) {
-    CityArena a;
-    a.BuildCPUOnly(city == DmCity::Miami ? 42u : 2077u, city);
-    int walls = 0, jumps = 0, segs = 0;
-    Vector3 firstBad{ 0, 0, 0 };
+CityReport SurveyCity(uint32_t seed, DmCity city) {
+    CityReport r{};
+    CityArena a, twin;
+    a.BuildCPUOnly(seed, city);
+    twin.BuildCPUOnly(seed, city);
+    const CityArenaValidation v = a.Validate();
+    r.valid = !v.hasNaN && v.navConnected && v.ringReachable && v.tunnelsReachable && v.weaponPadCount == 14 && v.repairPadCount == 6 && v.plazaCount == 3 && v.explosiveCount >= 24;
+    r.buildings = v.buildingCount;
+    r.canals = a.GetCanalLines().size();
+    r.same = a.GetBuildings().size() == twin.GetBuildings().size() && a.GetLightProps().size() == twin.GetLightProps().size() && a.GetNavNodes().size() == twin.GetNavNodes().size();
+    for (size_t i = 0; r.same && i < a.GetBuildings().size(); ++i) {
+        const CityBuilding &p = a.GetBuildings()[i], &q = twin.GetBuildings()[i];
+        r.same = std::memcmp(&p.center, &q.center, sizeof(Vector3)) == 0 && p.height == q.height && p.halfW == q.halfW && p.style == q.style;
+    }
+    unsigned int seen = 0;
+    for (int bx = 0; bx < 9; ++bx) for (int bz = 0; bz < 9; ++bz) seen |= 1u << static_cast<int>(a.DistrictOf(bx, bz));
+    for (int k = 1; k <= 5; ++k) r.districts += (seen >> k) & 1u;
     for (const auto& n : a.GetNavNodes()) {
         for (int nb : n.neighbors) {
             const Vector3 to = a.GetNavNodes()[static_cast<size_t>(nb)].pos;
@@ -115,36 +117,59 @@ void TestCity() {
                 const CityArenaSample s = a.SampleGroundAndWalls(p, kDM.carRadius, y);
                 if (s.hitWall) wall = true;
                 if (std::fabs(s.groundY - y) > 0.45f) jump = true;
-                if ((wall || jump) && walls + jumps == 0) firstBad = p;
+                if ((wall || jump) && r.walls + r.jumps == 0) r.firstBad = a.ToPlan(p.x, p.z);
                 y = s.groundY;
             }
             if (std::fabs(y - to.y) > 0.5f) jump = true;
-            ++segs;
-            if (wall) ++walls;
-            if (jump) ++jumps;
+            if (n.level == 0 && std::fabs(n.relY) < 0.1f && len > 8.0f) r.grade = std::max(r.grade, std::fabs(to.y - n.pos.y) / len * (a.GetNavNodes()[static_cast<size_t>(nb)].relY == 0.0f ? 1.0f : 0.0f));
+            ++r.segs;
+            if (wall) ++r.walls;
+            if (jump) ++r.jumps;
         }
     }
-    Check(walls == 0 && jumps == 0, "ROUTES", "%s : %d troncons, bloques=%d, trous=%d (premier: %.0f %.1f %.0f)",
-          DmCityLabel(city), segs, walls, jumps, firstBad.x, firstBad.y, firstBad.z);
-
-    int padBad = 0;
     for (const auto& pd : a.GetPads()) {
         const CityArenaSample s = a.SampleGroundAndWalls(pd.pos, kDM.carRadius, pd.pos.y);
-        if (s.hitWall || std::fabs(s.groundY - pd.pos.y) > 0.3f) ++padBad;
+        if (s.hitWall || s.inWater || std::fabs(s.groundY - pd.pos.y) > 0.3f) ++r.pads;
     }
-    int propBad = 0;
     for (const auto& ep : a.GetExplosiveProps()) {
         if (a.RelativeY(ep.pos) < -1.0f) continue; // Underground parking
-        for (const auto& b : a.GetBuildings()) {
-            if (b.DistanceTo(ep.pos.x, ep.pos.z) < ep.radius) ++propBad;
-        }
+        if (a.GroundKindAt(ep.pos.x, ep.pos.z) != CityArena::Ground::Street) ++r.props;
+        for (const auto& b : a.GetBuildings()) if (b.DistanceTo(ep.pos.x, ep.pos.z) < ep.radius) ++r.props;
     }
     float hd = 0.0f; int hb = -1;
-    const bool roof  = a.RaycastLOS(a.ToWorld(60, 0, 1), a.ToWorld(60, 0, -6), hd, hb);
-    const bool under = a.RaycastLOS(a.ToWorld(30, 0, -5), a.ToWorld(-30, 0, -5), hd, hb);
-    const bool deck  = a.RaycastLOS(a.ToWorld(60, 420, 1), a.ToWorld(60, 420, 14), hd, hb);
-    Check(padBad == 0 && propBad == 0 && roof && !under && deck, "PLACEMENT", "%s : pads=%d props=%d plafond=%d tunnel libre=%d rocade=%d",
-          DmCityLabel(city), padBad, propBad, roof ? 1 : 0, under ? 0 : 1, deck ? 1 : 0);
+    r.roof  = a.RaycastLOS(a.ToWorld(60, 0, 1), a.ToWorld(60, 0, -6), hd, hb);
+    r.under = a.RaycastLOS(a.ToWorld(30, 0, -5), a.ToWorld(-30, 0, -5), hd, hb);
+    r.deck  = a.RaycastLOS(a.ToWorld(60, 420, 1), a.ToWorld(60, 420, 14), hd, hb);
+    return r;
+}
+
+// The plan is drawn again at every match: many of them are examined, on all the cores. APEX_VILLES=n for more
+void TestCity() {
+    const char* more = std::getenv("APEX_VILLES");
+    const int   plans = std::max(1, more ? std::atoi(more) : 40);
+    for (const DmCity city : { DmCity::Neon, DmCity::Miami, DmCity::HongKong, DmCity::TestGrid }) {
+        const int n = city == DmCity::TestGrid ? 1 : plans;
+        auto seedOf = [](int k) { static const uint32_t kFixed[5] = { 2077u, 42u, 1u, 31337u, 99999u }; return k < 5 ? kFixed[k] : 1u + (static_cast<uint32_t>(k) * 2654435761u) % 99999u; };
+        std::vector<CityReport> all(static_cast<size_t>(n));
+        std::atomic<int> next{ 0 };
+        std::vector<std::thread> workers;
+        const unsigned int cores = std::clamp(std::thread::hardware_concurrency() / 2u, 1u, 8u);
+        for (unsigned int w = 0; w < cores; ++w) workers.emplace_back([&]() { for (int i = next++; i < n; i = next++) all[static_cast<size_t>(i)] = SurveyCity(seedOf(i), city); });
+        for (std::thread& w : workers) w.join();
+        int bad = 0, unlike = 0, walls = 0, jumps = 0, segs = 0, pads = 0, props = 0, rays = 0, few = 9, wet = 0, hilly = 0, minB = 9999, maxB = 0, firstBad = -1;
+        float grade = 0.0f;
+        for (int i = 0; i < n; ++i) {
+            const CityReport& r = all[static_cast<size_t>(i)];
+            bad += r.valid ? 0 : 1; unlike += r.same ? 0 : 1; walls += r.walls; jumps += r.jumps; segs += r.segs; pads += r.pads; props += r.props;
+            rays += (r.roof && !r.under && r.deck) ? 0 : 1; few = std::min(few, r.districts); wet += r.canals > 0 ? 1 : 0; hilly += r.grade > 0.02f ? 1 : 0;
+            minB = std::min(minB, r.buildings); maxB = std::max(maxB, r.buildings); grade = std::max(grade, r.grade);
+            if (firstBad < 0 && (!r.valid || !r.same || r.walls + r.jumps + r.pads + r.props > 0)) firstBad = i;
+        }
+        Check(bad == 0 && unlike == 0 && minB >= 120 && (city == DmCity::TestGrid || few == 5), "VILLE", "%s : %d plans, immeubles=%d..%d, invalides=%d, differents d'un PC a l'autre=%d, quartiers>=%d, avec canaux=%d, en pente=%d (%.0f %%)",
+              DmCityLabel(city), n, minB, maxB, bad, unlike, few, wet, hilly, grade * 100.0f);
+        const Vector2 at = firstBad < 0 ? Vector2{ 0, 0 } : all[static_cast<size_t>(firstBad)].firstBad;
+        Check(walls == 0 && jumps == 0, "ROUTES", "%s : %d troncons, bloques=%d, trous=%d (premier: ville %u, plan %.0f %.0f)", DmCityLabel(city), segs, walls, jumps, firstBad < 0 ? 0u : seedOf(firstBad), at.x, at.y);
+        Check(pads == 0 && props == 0 && rays == 0, "PLACEMENT", "%s : pads=%d props=%d plafonds, tunnels et rocades=%d", DmCityLabel(city), pads, props, rays);
     }
 }
 
@@ -188,9 +213,15 @@ void TestDriving(Rig& r) {
 
 // Reckless driving into every wall of the three cities: no jump, nobody thrown out or killed by a wall, nobody stuck for long
 void TestWalls() {
-    for (DmCity city : { DmCity::Neon, DmCity::Miami, DmCity::HongKong }) {
+    struct Result { float worst = 0.0f, worstPinned = 0.0f; Vector2 p{ 0, 0 }, q{ 0, 0 }; float y = 0.0f, qy = 0.0f; int jumps = 0, deaths = 0, pinned = 0; };
+    static const uint32_t kSeeds[6] = { 2077u, 42u, 31337u, 555u, 8128u, 60013u };
+    const char* only = std::getenv("APEX_VILLE"); // One seed to look at closely
+    Result all[3][6];
+    auto run = [&](int which, int plan) {
+        const DmCity city = static_cast<DmCity>(which);
+        Result& res = all[which][plan];
         CityArena a;
-        a.BuildCPUOnly(2077u, city);
+        a.BuildCPUOnly(only ? static_cast<uint32_t>(std::atoi(only)) : kSeeds[plan], city);
         Settings st = TestSettings();
         st.dmCity = city;
         DeathmatchWorld dm;
@@ -201,7 +232,7 @@ void TestWalls() {
         float worst = 0.0f, worstPinned = 0.0f;
         Vector3 at{}, pinnedAt{};
         int jumps = 0, deaths = 0, pinned = 0;
-        constexpr int kRuns = 260;
+        constexpr int kRuns = 140;
         for (int run = 0; run < kRuns; ++run) {
             const auto& n = nodes[RngNext(rng) % nodes.size()];
             c.alive = true; c.hp = c.maxHp; c.invulnTimer = 0.0f;
@@ -226,9 +257,20 @@ void TestWalls() {
                 if (still > 3.0f) { ++pinned; still = 0.0f; }
             }
         }
-        const Vector2 p = a.ToPlan(at.x, at.z), q = a.ToPlan(pinnedAt.x, pinnedAt.z);
-        Check(jumps == 0 && deaths == 0 && pinned == 0, "MURS", "%s : %d essais, sauts=%d (pire %.1f m en %.0f %.1f %.0f), morts=%d, coinces=%d (pire %.1f s en %.0f %.1f %.0f)",
-              DmCityLabel(city), kRuns, jumps, worst, p.x, a.RelativeY(at), p.y, deaths, pinned, worstPinned, q.x, a.RelativeY(pinnedAt), q.y);
+        res = { worst, worstPinned, a.ToPlan(at.x, at.z), a.ToPlan(pinnedAt.x, pinnedAt.z), a.RelativeY(at), a.RelativeY(pinnedAt), jumps, deaths, pinned };
+    };
+    std::vector<std::thread> workers;
+    std::atomic<int> next{ 0 };
+    for (int w = 0; w < 6; ++w) workers.emplace_back([&]() { for (int i = next++; i < 18; i = next++) run(i / 6, i % 6); });
+    for (std::thread& w : workers) w.join();
+    for (int c = 0; c < 3; ++c) {
+        int jumps = 0, deaths = 0, pinned = 0;
+        for (int k = 0; k < 6; ++k) {
+            const Result& r = all[c][k];
+            jumps += r.jumps; deaths += r.deaths; pinned += r.pinned;
+            if (r.jumps + r.deaths + r.pinned > 0) std::printf("    ville %u : sauts=%d (pire %.1f m en %.0f %.1f %.0f), morts=%d, coinces=%d (pire %.1f s en %.0f %.1f %.0f)\n", kSeeds[k], r.jumps, r.worst, r.p.x, r.y, r.p.y, r.deaths, r.pinned, r.worstPinned, r.q.x, r.qy, r.q.y);
+        }
+        Check(jumps == 0 && deaths == 0 && pinned == 0, "MURS", "%s : 6 plans x 140 essais, sauts=%d, morts=%d, coinces=%d", DmCityLabel(static_cast<DmCity>(c)), jumps, deaths, pinned);
     }
 }
 
@@ -561,6 +603,92 @@ void TestWeapons(Rig& r) {
     r.Car(1).hp = 60.0f;
     r.Run(0.1f);
     Check(ownerSafe && r.Car(0).mineKills == 1 && r.Car(1).deaths == 1, "MINE", "poseur intact=%d, kills mine=%d", ownerSafe ? 1 : 0, r.Car(0).mineKills);
+
+    // Warning beep: only for the mine of another car, on the way of the player and close in time
+    r.Reset();
+    r.Place(1, { -60.0f, 0.0f, -100.0f }, 0.0f);
+    r.Car(1).secondaryWeapon = DmWeaponKind::Mines;
+    r.Car(1).secondaryAmmo = 1;
+    r.dm.FireSecondary(r.Car(1), r.arena, false);
+    const Vector3 trap = r.dm.GetMines().empty() ? Vector3{ 0, 0, 0 } : r.dm.GetMines()[0].pos;
+    r.Car(0).invulnTimer = 0.0f;
+    auto threat = [&](float side, float back, float vz) { r.Car(0).pos = { trap.x + side, trap.y, trap.z - back }; r.Car(0).vel = { 0.0f, 0.0f, vz }; return r.dm.GetMineThreat(); };
+    const float ahead = threat(0.0f, 30.0f, 20.0f), away = threat(0.0f, 30.0f, -20.0f), aside = threat(8.0f, 30.0f, 20.0f), late = threat(0.0f, 100.0f, 20.0f);
+    Check(ahead > 1.0f && ahead < 1.6f && away > 90.0f && aside > 90.0f && late > 90.0f, "ALERTE MINE", "devant %.1f s, dos tourne %.0f, a cote %.0f, trop loin %.0f", ahead, away, aside, late);
+
+    // Sounds: close = full and sharp, far = faint and muffled, then nothing; and on the right side
+    const Vector3 ear{ 0, 0, 0 }, right{ 1, 0, 0 };
+    const SoundMix hereS = MixSound({ 0, 0, 10 }, kDM.reachBlast, ear, right), midS = MixSound({ 100, 0, 0 }, kDM.reachBlast, ear, right), farS = MixSound({ -200, 0, 0 }, kDM.reachBlast, ear, right), goneS = MixSound({ 0, 0, 270 }, kDM.reachBlast, ear, right);
+    DmSoundAt spots; spots.Add({ 0, 0, 0 }); spots.Add({ 1, 0, 0 }); spots.Add({ 50, 0, 0 });
+    Check(hereS.gain > 0.99f && hereS.dull < 0.01f && midS.gain < 0.6f && midS.gain > farS.gain && farS.gain > 0.0f && farS.gain < 0.1f && farS.dull > 0.95f && goneS.gain <= 0.0f &&
+          midS.pan < 0.15f && farS.pan > 0.85f && std::fabs(hereS.pan - 0.5f) < 0.01f && spots.count == 2,
+          "SON PLACE", "10 m %.2f, 100 m %.2f, 200 m %.2f (sourd %.2f), 270 m %.2f", hereS.gain, midS.gain, farS.gain, farS.dull, goneS.gain);
+}
+
+// Voice: nothing leaves the microphone without the consent of the player, nor when it is cut, nor out of the window
+void TestVoice() {
+    constexpr uint32_t kRate = 48000, kBlock = 480;
+    constexpr float    kStep = 0.01f;
+    struct Out { float mic = 0.0f; bool open = false; int flags = 0; };
+    Settings s;
+    s.voiceConsent = 1; s.voiceMode = VoiceMode::Open;
+    VoiceFrame f;
+    f.localSlot = 0; f.connected = true; f.inMatch = true;
+    f.flags[1] = VoiceFlagOn | VoiceFlagKill; f.flags[2] = VoiceFlagOn | VoiceFlagTalk; f.distance[1] = 300.0f; f.distance[2] = 10.0f;
+    auto run = [&](VoiceChat& v, const Settings& set, const VoiceFrame& fr, float sec) { // Somebody speaks loud during all this time: what is left at the end
+        Out o;
+        std::vector<int16_t> block(kBlock);
+        for (float t = 0.0f; t < sec; t += kStep) {
+            v.Update(set, fr, kStep);
+            for (uint32_t i = 0; i < kBlock; ++i) block[i] = (i / 24) % 2 ? 9000 : -9000;
+            v.FilterMic(block.data(), kBlock, kRate, 1);
+        }
+        for (int16_t x : block) o.mic = std::max(o.mic, std::fabs(static_cast<float>(x)));
+        o.open = v.MicOpen(); o.flags = v.LocalFlags();
+        return o;
+    };
+    auto fresh = [&](const Settings& set, const VoiceFrame& fr) { VoiceChat v; return run(v, set, fr, 1.0f); };
+    auto silent = [](const Out& o) { return o.mic == 0.0f && !o.open && !(o.flags & VoiceFlagTalk); };
+
+    VoiceFrame held = f; held.pushToTalk = true;
+    Settings never = s;   never.voiceConsent = 0;
+    Settings refused = s; refused.voiceConsent = 2;
+    Settings off = s;     off.voiceMode = VoiceMode::Off;
+    Settings key = s;     key.voiceMode = VoiceMode::PushToTalk;
+    VoiceFrame away = held; away.focused = false;
+    VoiceChat cut; cut.ToggleMicCut();
+    const bool closed = silent(fresh(never, held)) && silent(fresh(refused, held)) && silent(fresh(off, held)) && silent(fresh(key, f)) && silent(fresh(s, away)) && silent(run(cut, s, held, 1.0f));
+    const Out opened = fresh(s, f), keyed = fresh(key, held);
+    Check(closed && opened.mic > 8000.0f && opened.open && keyed.mic > 8000.0f && keyed.open, "VOIX : MICRO FERME", "sans accord, refus, coupee, touche lachee, hors fenetre, micro coupe : ferme=%d ; ouvert %.0f, touche %.0f", closed ? 1 : 0, opened.mic, keyed.mic);
+
+    // Consent taken back while speaking: quiet within half a second
+    VoiceChat back;
+    run(back, s, f, 1.0f);
+    const Out after = run(back, off, f, 0.5f);
+
+    // A kill opens both microphones, without distance and for 2.5 s, only if both agreed
+    VoiceChat k;
+    run(k, key, f, 0.2f);
+    k.OnKill(1, 0);
+    const Out during = run(k, key, f, 1.0f);
+    const bool heard = k.KillPartner() == 1 && k.TargetGain(1) > 1.0f;
+    const Out later = run(k, key, f, 2.2f);
+    Settings noKill = key; noKill.voiceOnKill = false;
+    VoiceFrame theyRefuse = f; theyRefuse.flags[1] = VoiceFlagOn;
+    VoiceChat a, b, c, d;
+    run(a, noKill, f, 0.1f);     a.OnKill(1, 0);
+    run(b, key, theyRefuse, 0.1f); b.OnKill(0, 1);
+    run(c, key, f, 0.1f);        c.OnKill(1, 2);  // Two others
+    run(d, key, f, 0.1f);        d.ToggleMuted(1); d.OnKill(0, 1);
+    const bool none = a.KillPartner() < 0 && b.KillPartner() < 0 && c.KillPartner() < 0 && d.KillPartner() < 0;
+    Check(silent(after) && during.mic > 8000.0f && heard && later.mic == 0.0f && k.KillPartner() < 0 && none, "VOIX : KILL", "accord repris %.0f, pendant %.0f, apres 2,5 s %.0f, refus respectes=%d", after.mic, during.mic, later.mic, none ? 1 : 0);
+
+    VoiceChat p;
+    p.Update(s, f, kStep);
+    const float close = p.TargetGain(2), quiet = p.TargetGain(1);
+    f.distance[2] = 95.0f;
+    p.Update(s, f, kStep);
+    Check(close > 0.99f && quiet == 0.0f && p.TargetGain(2) == 0.0f && VoiceDistanceGain(50.0f) > 0.4f && VoiceDistanceGain(50.0f) < 0.7f, "VOIX : DISTANCE", "10 m %.2f, 50 m %.2f, 95 m %.2f", close, VoiceDistanceGain(50.0f), p.TargetGain(2));
 }
 
 // Random starts: places really differ from one match to the next, and every car drives away from its own
@@ -1015,13 +1143,37 @@ void TestSwitch(Rig& r) {
     Check(moved && credited && feed == "SWITCH" && kept, "SWITCH", "places echangees, PV gardes=%d, le missile tue l'autre et compte pour moi=%d (%s), personne de libre : garde=%d", moved, credited, feed.c_str(), kept);
 }
 
+// First city whose street at (-60, -170) is long, open and almost straight: what the online duels below need
+uint32_t OpenStreetSeed(DmCity city) {
+    static uint32_t found = 0u;
+    for (uint32_t seed = 777u; found == 0u && seed < 1777u; ++seed) {
+        CityArena a;
+        a.BuildCPUOnly(seed, city);
+        const Vector3 o = a.ToWorld(-60.0f, -170.0f), far = a.ToWorld(-60.0f, -70.0f);
+        bool ok = true;
+        auto free = [&](float x, float z) {
+            const float y = a.TerrainY(x, z);
+            const Vector2 p = a.ToPlan(x, z);
+            const CityArenaSample s = a.SampleGroundAndWalls({ x, y, z }, kDM.carRadius, y);
+            return !s.hitWall && !s.inWater && std::fabs(s.groundY - y) < 0.3f && a.SurfaceAt(p.x, p.y) == CityArena::Surface::Asphalt;
+        };
+        for (float d = -5.0f; ok && d <= 75.0f; d += 1.0f) ok = free(o.x, o.z + d) && std::fabs(a.TerrainY(o.x, o.z + d) - o.y) < 2.0f;
+        for (float d = -155.0f; ok && d <= -145.0f; d += 1.0f) ok = free(o.x, o.z + d);
+        for (float t = 0.0f; ok && t <= 1.0f; t += 0.01f) ok = free(o.x + (far.x - o.x) * t, o.z + (far.z - o.z) * t);
+        if (ok) found = seed;
+    }
+    return found == 0u ? 777u : found;
+}
+
 void TestSwitchOnline() {
+    const uint32_t openSeed = OpenStreetSeed(DmCity::HongKong);
     CityArena ha, ca;
-    ha.BuildCPUOnly(777u, DmCity::HongKong);
-    ca.BuildCPUOnly(777u, DmCity::HongKong);
+    ha.BuildCPUOnly(openSeed, DmCity::HongKong);
+    ca.BuildCPUOnly(openSeed, DmCity::HongKong);
     Settings set = TestSettings(6);
-    set.dmCitySeed = 777u;
+    set.dmCitySeed = openSeed;
     std::vector<NetLobbyPlayer> lp(2);
+    lp[1].look = MakeLook(77, false, 2, 13, 8, 7, 13, 11);
     for (int i = 0; i < 2; ++i) { auto& l = lp[static_cast<size_t>(i)]; l.slot = i; l.connected = true; l.isHost = i == 0; std::snprintf(l.name, sizeof(l.name), i == 0 ? "HOTE" : "CLIENT"); }
     DeathmatchWorld host, client;
     host.SetupMultiplayerMatch(ha, set, 0, lp, true);
@@ -1062,6 +1214,25 @@ void TestSwitchOnline() {
         if (swapped >= 0 && err < 8.0f) ++good;
         run(150);
     }
+    // Horn of the client: heard once by the host, with the right sound, and nothing for a second press too early
+    for (DeathmatchWorld* w : { &host, &client }) { DmCar& c = w->GetCarsMutable()[1]; w->PlaceForTest(1, Vector3Add(w->GetCars()[0].pos, { 8.0f, 0.0f, 0.0f }), 0.0f); c.alive = true; c.hp = c.maxHp; }
+    run(12); // The new place of the client reaches the host
+    host.AudioEvents().Clear(); client.AudioEvents().Clear();
+    client.Honk(client.GetPlayerMutable()); run(2);
+    const DmSoundAt &hh = host.AudioEvents().horn, &hc = client.AudioEvents().horn;
+    const bool heard = hh.count == 1 && hh.what[0] == HornCode(lp[1].look) && Vector3Distance(hh.at[0], host.GetPlayer().pos) < 30.0f && hc.count == 1 && hc.what[0] == HornCode(lp[1].look);
+    host.AudioEvents().Clear();
+    client.Honk(client.GetPlayerMutable()); run(2);
+    const bool calm = host.AudioEvents().horn.count == 0;
+    // Its kill effect: the three rings of the supernova on both machines, counted for the client only
+    for (DeathmatchWorld* w : { &host, &client }) w->GetCarsMutable()[2].invulnTimer = 0.0f;
+    for (DeathmatchWorld* w : { &host, &client }) { DmCar& c = w->GetCarsMutable()[2]; c.alive = true; c.hp = c.maxHp; c.potatoTimer = c.swapTimer = 0.0f; c.swapBy = -1; } // Not one of the cars just exchanged: its loss would go to the switch
+    host.ApplyDamageToCar(host.GetCarsMutable()[2], 9999.0f, 1, DmWeaponKind::Rockets, ha, { 0, 0, 1 }); run(1);
+    int rings[2] = {};
+    for (int i = 0; i < 2; ++i) for (const auto& s : (i ? client : host).GetShockwaves()) rings[i] += std::fabs(s.maxRadius - 34.0f) < 0.1f;
+    const bool sameLook = host.GetCars()[1].look == lp[1].look && client.GetCars()[1].look == lp[1].look;
+    Check(heard && calm && rings[0] == 1 && rings[1] == 1 && sameLook && client.GetLocalKillsWith(DmWeaponKind::Rockets) == 1 && host.GetLocalKillsWith(DmWeaponKind::Rockets) == 0, "KLAXON ET EFFET EN LIGNE",
+          "klaxon entendu=%d, sans repetition=%d, effet de kill hote=%d client=%d, meme voiture=%d, kill compte=%d", heard, calm, rings[0], rings[1], sameLook, client.GetLocalKillsWith(DmWeaponKind::Rockets));
     // The client sends a missile of the host back: same decision on both sides
     auto put = [&](int id, Vector3 p) { for (DeathmatchWorld* w : { &host, &client }) { DmCar& c = w->GetCarsMutable()[static_cast<size_t>(id)]; w->PlaceForTest(id, p, 0.0f); c.alive = true; c.hp = c.maxHp; c.invulnTimer = 0.0f; c.flaresCooldown = 0.0f; c.netHasTarget = false; } };
     host.ClearTrafficForTest(); client.ClearTrafficForTest();
@@ -1560,7 +1731,7 @@ void TestCityLife(Rig& r) {
     int on[2] = {}, fly[2] = {}, pts[2] = {}, hidden = 0;
     float mult = 0.0f;
     for (int pass = 0; pass < 2; ++pass) {
-        r.set.playerSpikes = pass == 0;
+        r.set.Car().spikes = pass == 0;
         r.Reset();
         r.Place(0, { -60.0f, 0.0f, -130.0f }, 0.0f);
         r.Car(0).look = r.set.FullLook();
@@ -1570,7 +1741,7 @@ void TestCityLife(Rig& r) {
         pts[pass] = r.Car(0).score;
         if (pass == 0) mult = r.Car(0).GetPointsMult();
     }
-    r.set.playerSpikes = true;
+    r.set.Car().spikes = true;
     r.Reset();
     for (int k = 0; k < 8; ++k) r.dm.ImpaleForTest(k, 0);
     r.Run(0.1f);
@@ -1922,7 +2093,7 @@ void TestRareWeapons() {
         for (const auto& o : r.dm.GetWreckOrbs()) left = left || (o.weapon == DmWeaponKind::OrbitalStrike && o.ammo == 1);
         r.arena.ResetDynamicState(); r.Reset();
         r.dm.StartEventForTest(DmCityEvent::OrbitalDrop, r.arena);
-        Check(loot && got && left && r.dm.GetOrbitalWeapon() == DmWeaponKind::SuperOrbital, "FRAPPE ORBITALE", "portee par le convoi, ramassee, laissee par l'epave ; le largage donne toujours la salve");
+        Check(loot && got && left && r.dm.GetOrbitalWeapon() == DmWeaponKind::SuperOrbital, "FRAPPE ORBITALE", "portee par le convoi, ramassee, laissee par l'epave ; le largage donne toujours le mortier");
         uint32_t s = 4711u; int n[kDmWeaponKindCount]{};
         for (int k = 0; k < 20000; ++k) ++n[static_cast<int>(r.dm.RollPadForTest(s))];
         Check(n[6] == 0 && n[8] == 0 && n[0] == 0 && n[9] > 600 && n[9] < 1000 && n[10] > 420 && n[10] < 780 && n[11] > 420 && n[11] < 780, "BORNES", "patate %.1f %%, trou noir %.1f %%, fantome %.1f %%, aucune super-arme", n[9] / 200.0f, n[10] / 200.0f, n[11] / 200.0f);
@@ -2039,12 +2210,122 @@ void TestRareWeapons() {
     }
 }
 
+// Orbital mortar: targets, damage, ways out, then whole matches of bots
+void TestMortar() {
+    Rig r;
+    auto clear = [&] {
+        r.arena.ResetDynamicState(); r.Reset(); r.dm.ClearTrafficForTest();
+        for (auto& c : r.dm.GetCarsMutable()) { c.alive = c.id == 0; c.respawnTimer = 999.0f; }
+    };
+    const Vector3 o = r.arena.ToWorld(-60.0f, -170.0f);
+    auto put = [&](int id, float dz) { DmCar& c = r.Car(id); r.Place(id, { o.x, r.arena.TerrainY(o.x, o.z + dz), o.z + dz }, 0.0f); c.alive = true; c.hp = c.maxHp; c.respawnTimer = 0.0f; c.flaresCooldown = 0.0f; };
+    auto arm = [&] { DmCar& c = r.Car(0); c.secondaryWeapon = DmWeaponKind::SuperOrbital; c.secondaryAmmo = 1; c.secondaryCd = 0.0f; };
+    const float whole = kDM.mortarRiseSec + kDM.mortarFollowSec + kDM.mortarFrozenSec;
+    { // Three cars seen, one hidden, one just back, one too far
+        clear();
+        put(0, 0.0f); put(1, 60.0f); put(2, 110.0f); put(3, 160.0f); put(4, 30.0f); put(5, 275.0f);
+        r.Car(4).ghostTimer = 60.0f;
+        arm();
+        r.dm.FireSecondary(r.Car(0), r.arena);
+        int got[6]{}, shots = 0;
+        float first = 0.0f, last = 0.0f;
+        size_t before = 0;
+        std::vector<int> seen;
+        for (float t = 0.0f; t < whole + 2.0f; t += kDt) {
+            r.dm.Step(kDt, r.arena, ControlInput{}, r.set);
+            for (const auto& pr : r.dm.GetProjectiles()) if (pr.picked && std::find(seen.begin(), seen.end(), pr.shell) == seen.end()) { seen.push_back(pr.shell); if (pr.targetCarId >= 0) ++got[pr.targetCarId]; }
+            const size_t now = r.dm.GetProjectiles().size();
+            if (now > before) { ++shots; if (shots == 1) first = t; last = t; }
+            before = now;
+        }
+        Check(shots == 6 && std::fabs(last - first - 5.0f * kDM.mortarInterval) < 0.05f && got[1] == 2 && got[2] == 2 && got[3] == 2 && !r.Car(1).alive && !r.Car(2).alive && !r.Car(3).alive && r.Car(0).kills == 3 && r.Car(4).hp == r.Car(4).maxHp && r.Car(5).hp == r.Car(5).maxHp && r.Car(0).hp == r.Car(0).maxHp,
+              "MORTIER", "%d obus en %.2f s, cibles %d %d %d, fantome %d, trop loin %d, %d kills", shots, last - first, got[1], got[2], got[3], got[4], got[5], r.Car(0).kills);
+    }
+    { // Nobody around, or under the ground: kept
+        clear();
+        put(0, 0.0f); put(5, 275.0f); arm();
+        r.dm.FireSecondary(r.Car(0), r.arena);
+        const bool far = r.Car(0).secondaryAmmo == 1 && r.Car(0).mortarLeft == 0;
+        put(1, 60.0f);
+        r.Place(0, r.arena.ToWorld(0.0f, -100.0f, kDM.tunnelY), 0.0f); r.Car(0).secondaryCd = 0.0f;
+        r.dm.FireSecondary(r.Car(0), r.arena);
+        Check(far && r.Car(0).secondaryAmmo == 1 && r.Car(0).mortarLeft == 0, "MORTIER", "garde quand personne n'est a portee, et sous terre");
+    }
+    // One car after which the six shells go: what saves it
+    auto chase = [&](float speed, float brakeAt, float flaresAt, float aside, DmArchetype arch) {
+        clear();
+        put(0, 0.0f); put(1, 20.0f);
+        DmCar& c = r.Car(1);
+        c.archetype = arch; c.maxHp = c.hp = kDM.archetypes[static_cast<int>(arch)].maxHp;
+        r.dm.StartMortarForTest(0);
+        r.Car(0).mortarLeft = 1; // A single shell
+        float z = 20.0f, v = speed;
+        bool  pressed = false;
+        for (float t = 0.0f; t < whole + 0.1f; t += kDt) {
+            if (brakeAt >= 0.0f && t > whole - brakeAt) v = std::max(0.0f, v - 32.0f * kDt);
+            z += v * kDt;
+            const float off = t > whole - 0.1f ? aside : 0.0f;
+            if (c.alive) { c.pos = { o.x + off, r.arena.TerrainY(o.x, o.z + z), o.z + z }; c.vel = { 0.0f, 0.0f, v }; c.impulse = { 0, 0, 0 }; }
+            if (flaresAt >= 0.0f && !pressed && t > whole - flaresAt) { pressed = true; r.dm.DeployFlares(c); }
+            r.dm.StepProjectilesForTest(r.arena, kDt);
+            if (t < 0.02f) r.dm.UpdateCarForTest(0, ControlInput{}, r.arena, kDt); // Fires it
+        }
+        return c.alive ? c.maxHp - c.hp : 9999.0f;
+    };
+    const float straight = chase(40.0f, -1.0f, -1.0f, 0.0f, DmArchetype::Juggernaut), brakes = chase(40.0f, 0.65f, -1.0f, 0.0f, DmArchetype::Interceptor);
+    const float flares = chase(25.0f, -1.0f, 0.5f, 0.0f, DmArchetype::Interceptor), late = chase(0.0f, -1.0f, 0.15f, 0.0f, DmArchetype::Interceptor);
+    const float near = chase(0.0f, -1.0f, -1.0f, 7.5f, DmArchetype::Juggernaut), out = chase(0.0f, -1.0f, -1.0f, 11.0f, DmArchetype::Juggernaut);
+    Check(straight > 9000.0f && brakes < 65.0f && flares == 0.0f && late < 1.0f && near > 25.0f && near < 55.0f && out == 0.0f && r.Car(0).hp == r.Car(0).maxHp, "MORTIER",
+          "tout droit : Juggernaut detruit ; freinage a fond : -%.0f PV ; leurres : -%.0f, au dernier moment -%.0f ; a 7,5 m : -%.0f ; a 11 m : -%.0f ; rien au tireur", brakes, flares, late, near, out);
+    { // Matches of bots: shells stopped by a tower, cars destroyed by a salvo
+        constexpr int kRuns = 14;
+        std::atomic<int> shells{ 0 }, tower{ 0 }, kills[3]{}, salvos[3]{};
+        auto work = [&](int diff) {
+            CityArena a;
+            for (int k = 0; k < kRuns; ++k) {
+                Settings s = TestSettings(12); s.dmMatchSeed = 500u + static_cast<uint32_t>(k); s.difficulty = static_cast<decltype(s.difficulty)>(diff);
+                if (k % 5 == 0) a.BuildCPUOnly(2077u + static_cast<uint32_t>(k), static_cast<DmCity>((k / 5 + diff) % kDmCityCount)); else a.ResetDynamicState();
+                DeathmatchWorld w; w.SetupMatch(a, s, true);
+                for (int i = 0; i < 720; ++i) w.Step(kDt, a, ControlInput{}, s);
+                int by = -1;
+                for (const auto& c : w.GetCars()) if (c.alive && a.RelativeY(c.pos) > -3.0f && w.PickMortarForTest(c.id, a) >= 0) { by = c.id; break; }
+                if (by < 0) continue;
+                w.StartMortarForTest(by); ++salvos[diff];
+                std::vector<DmProjectile> prev;
+                std::vector<bool> alive;
+                for (const auto& c : w.GetCars()) alive.push_back(c.alive);
+                for (int i = 0; i < 480; ++i) {
+                    w.Step(kDt, a, ControlInput{}, s);
+                    for (const auto& p : prev) {
+                        bool still = false;
+                        for (const auto& q : w.GetProjectiles()) still = still || q.id == p.id;
+                        if (still) continue;
+                        ++shells;
+                        if (Vector3Distance(p.pos, p.goal) > 8.0f) ++tower;
+
+                        for (const auto& c : w.GetCars()) if (alive[static_cast<size_t>(c.id)] && !c.alive && c.id != by && std::hypot(c.pos.x - p.goal.x, c.pos.z - p.goal.z) < kDM.mortarSplashRadius + 2.0f) ++kills[diff];
+                    }
+                    prev.clear();
+                    for (const auto& q : w.GetProjectiles()) if (q.shell >= 0 && q.picked) prev.push_back(q);
+                    for (const auto& c : w.GetCars()) alive[static_cast<size_t>(c.id)] = c.alive;
+                }
+            }
+        };
+        std::vector<std::thread> th;
+        for (int d = 0; d < 3; ++d) th.emplace_back(work, d);
+        for (auto& t : th) t.join();
+        const float per[3] = { static_cast<float>(kills[0]) / std::max(1, salvos[0].load()), static_cast<float>(kills[1]) / std::max(1, salvos[1].load()), static_cast<float>(kills[2]) / std::max(1, salvos[2].load()) };
+        Check(shells >= 200 && tower * 4 < shells && per[0] > 0.5f && per[0] < 5.0f && per[2] > 0.3f, "MORTIER", "%d obus de bots, %d arretes par un immeuble ; voitures detruites par salve : facile %.1f, normal %.1f, difficile %.1f", shells.load(), tower.load(), per[0], per[1], per[2]);
+    }
+}
+
 // Same weapons on two machines
 void TestRareOnline() {
+    const uint32_t openSeed = OpenStreetSeed(DmCity::HongKong);
     CityArena ha, ca;
-    ha.BuildCPUOnly(777u, DmCity::HongKong); ca.BuildCPUOnly(777u, DmCity::HongKong);
+    ha.BuildCPUOnly(openSeed, DmCity::HongKong); ca.BuildCPUOnly(openSeed, DmCity::HongKong);
     Settings set = TestSettings(6);
-    set.dmCitySeed = 777u;
+    set.dmCitySeed = openSeed;
     std::vector<NetLobbyPlayer> lp(2);
     for (int i = 0; i < 2; ++i) { auto& l = lp[static_cast<size_t>(i)]; l.slot = i; l.connected = true; l.isHost = i == 0; std::snprintf(l.name, sizeof(l.name), i == 0 ? "HOTE" : "CLIENT"); }
     DeathmatchWorld host, client;
@@ -2088,6 +2369,30 @@ void TestRareOnline() {
     int  down = 0;
     for (size_t i = 0; i < ha.GetBuildings().size(); ++i) { const bool h = ha.GetBuildings()[i].state != CityBuildingState::Intact, c = ca.GetBuildings()[i].state != CityBuildingState::Intact; ruins = ruins && h == c; down += h; }
     Check(same && err < 0.002f && late < 0.05f && ruins && host.GetStrike().empty() && client.GetStrike().empty() && client.GetPlayer().secondaryAmmo == 0, "FRAPPE EN LIGNE", "tiree par le client : %d cercles identiques, decalage %.3f s, memes %d immeubles tombes", static_cast<int>(a.size()), late, down);
+    // Mortar fired by the client: same shells on the same places, then the flares of the host
+    both([&](DeathmatchWorld& w) { w.GetCarsMutable()[2].alive = false; w.GetCarsMutable()[2].respawnTimer = 999.0f; });
+    put(0, o); put(1, { o.x, ha.TerrainY(o.x, o.z + 60.0f), o.z + 60.0f });
+    run(12);
+    arm(1, DmWeaponKind::SuperOrbital);
+    client.FireSecondary(client.GetPlayerMutable(), ca, true);
+    float gap = 0.0f, lag = 0.0f;
+    int   pairs = 0, fell = 0, lost = 0;
+    bool  used = false;
+    std::vector<int> was6;
+    for (int i = 0; i < 520; ++i) {
+        run(1);
+        host.GetPlayerMutable().hp = host.GetPlayer().maxHp; // Only the places are looked at
+        std::vector<int> now6;
+        for (const auto& h : host.GetProjectiles()) {
+            if (h.frozen) now6.push_back(h.shell);
+            for (const auto& c : client.GetProjectiles()) if (h.shell >= 0 && h.shell == c.shell && h.frozen && c.frozen) { ++pairs; gap = std::max(gap, Vector3Distance(h.goal, c.goal)); lag = std::max(lag, std::fabs(h.clock - c.clock)); lost += h.targetCarId < 0 && c.targetCarId < 0; }
+        }
+        for (int k : was6) if (std::find(now6.begin(), now6.end(), k) == now6.end()) ++fell;
+        was6 = now6;
+        if (!used && !now6.empty()) { used = true; host.DeployFlares(host.GetPlayerMutable(), true); }
+    }
+    Check(pairs > 200 && gap < 0.01f && lag < 0.06f && fell == 6 && lost > 20 && client.GetProjectiles().empty() && client.GetPlayer().secondaryAmmo == 0, "MORTIER EN LIGNE", "tire par le client : %d obus, ecart %.3f m et %.3f s, leurres de l'hote vus des deux cotes=%d", fell, gap, lag, lost > 20);
+    both([&](DeathmatchWorld& w) { DmCar& c = w.GetCarsMutable()[2]; c.alive = true; c.hp = c.maxHp; c.respawnTimer = 0.0f; c.empTimer = 60.0f; });
     // Potato thrown by the client on the host, who hands it to the bot
     auto street = [&](float dz) { return Vector3{ o.x, ha.TerrainY(o.x, o.z + dz), o.z + dz }; };
     put(0, street(0.0f)); put(1, street(30.0f)); put(2, street(-150.0f));
@@ -2100,11 +2405,13 @@ void TestRareOnline() {
     put(2, street(3.9f));
     run(6);
     const bool moved = host.GetCars()[2].potatoTimer > 0.0f && client.GetCars()[2].potatoTimer > 0.0f && host.GetCars()[0].potatoTimer <= 0.0f && client.GetCars()[0].potatoTimer <= 0.0f;
+    const float was[4] = { host.GetCars()[0].potatoTimer, host.GetCars()[2].potatoTimer, client.GetCars()[0].potatoTimer, client.GetCars()[2].potatoTimer };
     put(0, street(60.0f));
     const float keep = host.GetCars()[2].potatoTimer; (void)keep;
+    both([&](DeathmatchWorld& w) { w.GetCarsMutable()[2].potatoTimer = std::min(w.GetCarsMutable()[2].potatoTimer, 0.5f); }); // Before the bot drives back to somebody
     const int kills = host.GetCars()[1].kills;
     run(960);
-    Check(th > 7.5f && std::fabs(th - tc) < 0.1f && moved && host.GetCars()[1].kills == kills + 1 && client.GetCars()[2].potatoTimer <= 0.0f, "PATATE EN LIGNE", "collee a %.1f s des deux cotes, refilee, kill au client", th);
+    Check(th > 7.5f && std::fabs(th - tc) < 0.1f && moved && host.GetCars()[1].kills == kills + 1 && client.GetCars()[2].potatoTimer <= 0.0f, "PATATE EN LIGNE", "ville %u, collee a %.1f / %.1f s, refilee=%d (hote %.1f %.1f, client %.1f %.1f), kills du client=%d", openSeed, th, tc, moved, was[0], was[1], was[2], was[3], host.GetCars()[1].kills - kills);
     // Black hole opened by the host: the client pulls its own car
     put(0, street(0.0f)); put(1, street(52.0f)); put(2, street(-150.0f));
     run(10);
@@ -2140,10 +2447,11 @@ void TestRareOnline() {
 
 bool RunDeathmatchTests(bool quick) {
     g_failed = 0;
-    const char* only = std::getenv("DM_PART"); // Development: 1 = rules, 2 = network and display, 3 = whole matches, 4 = ruins and rare weapons, 5 = sight and carriers, several at the same time
+    const char* only = std::getenv("DM_PART"); // Development: 1 = rules, 2 = network and display, 3 = whole matches, 4 = ruins and rare weapons, 5 = sight and carriers, 6 = mortar, several at the same time
     const int part = only ? std::atoi(only) : 0;
     if (part <= 1) {
     TestCity();
+    TestVoice();
     TestSpawns();
     {
         Rig r;
@@ -2175,6 +2483,7 @@ bool RunDeathmatchTests(bool quick) {
     TestRareWeapons();
     TestRareOnline();
     }
+    if (part == 0 || part == 6) TestMortar();
     if (part == 0 || part == 5) {
     TestSight();
     TestCarriers();

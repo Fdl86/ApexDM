@@ -21,9 +21,6 @@ struct WheelSpec {
 
 struct VehicleLightAnchor {
     Vector3 localPos;
-    float   coreRadius;
-    float   haloRadius;
-    bool    isYellow;   // true = rally yellow / amber, false = xenon / red
 };
 
 enum class VehicleMaterialLayer : int {
@@ -89,10 +86,15 @@ struct VehicleModelSet {
     Vector3 mountSide{ 0.6f, 1.5f, 0.0f };   // Launchers, mirrored on both sides of the roof
     Vector3 mountRear{ 0.0f, 1.0f, -1.9f };  // Mines, nitro and coil on the boot
     Vector3 mountFlank{ 1.0f, 1.0f, -0.2f }; // Rocket tubes, on both shoulders
+    Vector3 mountFlare{ 0.7f, 1.0f, -2.0f }; // Flare ejectors, on both sides of the tail
     Vector3 mountTop{ 0.0f, 1.4f, -0.6f };   // Missile launcher, behind the cannon
     Vector3 mountNose{ 0.0f, 0.5f, 2.2f };   // Blade of the nitro ram
+    Vector3 mountHood{ 0.0f, 1.0f, 1.8f };   // Accessories of the Garage: end of the bonnet, grille (in front of the ram), back of the car
+    Vector3 mountGrille{ 0.0f, 0.6f, 2.6f };
+    Vector3 mountTail{ 0.0f, 0.7f, -2.5f };
     Vector3 exhaustPos{ 0.5f, 0.4f, -2.4f };
     Vector4 doorLines{ 0.4f, -0.8f, 0.4f, 1.0f }; // Door front z, door rear z, sill y, bonnet rear z
+    Vector2 flagTops{ 1.25f, 1.15f }; // Flag paint: top of the sides, top of the tail
 };
 
 // Models shared by every car
@@ -103,12 +105,13 @@ struct WeaponModelSet {
     Model hotPotato{}, vortexCore{}, ghostCore{}, strikeDish{};
     Model switchCore{}, empCoil{}, nitroRig{}, ramBlade{}, mineRack{}, mineHatch{}, flareBox{};
     Model weaponCrate{}, repairKit{};
+    Model accessory[kAccessoryCount]{}, toast{}, popcorn{};  // 0 = none
 };
 
 // What a car looks like right now
 struct CarDrawState {
     DmArchetype  arch = DmArchetype::ArmoredMuscle;
-    int          look = 0;
+    LookCode     look = 0;
     Matrix       world{};
     float        wheelSpin = 0.0f, steerAngle = 0.0f, turretYaw = 0.0f, turretSpin = 0.0f;
     float        recoil    = 0.0f;               // 0..1 just after a shot
@@ -116,6 +119,7 @@ struct CarDrawState {
     int          ammo      = 0;                  // Rounds still visible in the launcher
     float        deploy    = 0.0f;               // 0 folded away .. 1 ready
     float        launchKick = 0.0f, launcherYaw = 0.0f, launcherRise = 0.0f, hatch = 0.0f;
+    float        time      = 0.0f, sinceKill = 99.0f; // Accessories that move
     bool         cockpit   = false;              // Seen from inside: no roof, no turret
     bool         charred   = false;
     bool         farAway   = false;
@@ -128,12 +132,12 @@ public:
     void ApplyShader(Shader shader);
 
     // Models of one car, sculpted the first time they are needed (needs the GL context)
-    const VehicleModelSet& GetCar(DmArchetype arch, int look) const;
+    const VehicleModelSet& GetCar(DmArchetype arch, LookCode look) const;
     const WeaponModelSet&  Weapons() const { return weapons_; }
 
     void DrawCar(const CarDrawState& st, VehicleLayerHook hook = nullptr, void* hookUserData = nullptr) const;
     void DrawCarInk(const CarDrawState& st, Shader inkShader) const; // Inverted hull outline
-    void DrawDetachedPart(DmArchetype arch, int look, DetachedPartKind kind, const Matrix& world,
+    void DrawDetachedPart(DmArchetype arch, LookCode look, DetachedPartKind kind, const Matrix& world,
                           VehicleLayerHook hook = nullptr, void* hookUserData = nullptr) const;
     void DrawConvoyTruck(const Matrix& world) const;
     void DrawCivilian(bool isVan, const Matrix& world, Color bodyColor) const;

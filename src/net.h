@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.h"
+#include "voice.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -36,7 +37,7 @@ struct NetLobbyPlayer {
     bool        isHost      = false;
     bool        ready       = false;
     DmArchetype vehicle     = DmArchetype::ArmoredMuscle;
-    int         look = 0;
+    LookCode    look = 0;
     int         pingMs      = 0;
     char        name[16]    = {};
 };
@@ -73,8 +74,11 @@ enum class DmNetEventKind : uint8_t {
     CarsSwapped       = 15, // Switch: actorId = who used it, victimId = the other; flags 0 = new place of the first, 1 = of the second; pos, targetId = yaw * 1000, points = speed * 100
     StrikeZone        = 16, // Orbital strike, one event for each circle: actorId = who fired it, targetId = number (0 raises the alarm), points = ms before the impact, pos
     PotatoMoved       = 17, // actorId = who threw it, victimId = car carrying it, assistId = who had it (255 = just thrown), targetId = ms left (0 = it blows up)
-    VortexOpened      = 18  // actorId, pos
+    VortexOpened      = 18, // actorId, pos
+    MortarShell       = 19  // actorId = who fired it, targetId = number of the shell, victimId = car it is after (255 = none), assistId: 0 = target picked, 1 = place of the impact fixed; pos = that place
 };
+
+constexpr uint8_t kNetFireLast = 15; // Highest weaponKind on the wire: the horn
 
 struct NetDmFirePacket {
     uint8_t shooterId    = 0;
@@ -246,7 +250,7 @@ public:
 
     // Lobby updates
     void SetHostRaceConfig(const Settings& hostSettings);
-    void SetLocalLobbyState(bool ready, DmArchetype vehicle, int look, const char* name);
+    void SetLocalLobbyState(bool ready, DmArchetype vehicle, LookCode look, const char* name);
     bool HostStartRace(uint32_t matchTag);
     void HostReturnToLobby();
 
@@ -275,9 +279,19 @@ public:
     bool ConsumeDmTraffic(NetDmTrafficPacket& outPkt);
     void ConsumeDmPeds(std::vector<NetDmPedPacket>& outPackets);
 
+    // Voice, in Epic lobbies only. To call at every picture; frame.connected and frame.flags are filled here
+    enum class VoiceState : int { None, Joining, On, NoMic, NotAllowed, Failed }; // None: no online lobby, or voice off
+    void       UpdateVoice(const Settings& s, VoiceFrame frame, float dt);
+    VoiceChat& Voice()                    { return voice_; }
+    const VoiceChat& Voice() const        { return voice_; }
+    VoiceState GetVoiceState() const      { return voiceState_; }
+    uint8_t    VoiceFlagsOf(int slot) const { return slot >= 0 && slot < kVoiceSlots ? voiceFlags_[slot] : 0; }
+    bool       VoiceInputActive() const;   // The SDK holds the microphone of the PC
+    void       SetVoiceTest()             { voiceTest_ = true; } // Sound handed over by the test, never the microphone nor the speakers
+    void       SendVoiceTest(const int16_t* samples, uint32_t frames); // 48 kHz mono, 10 ms
+
     // Status getters
     bool         IsEosDllAvailable() const;
-    bool         HasEosCredentials() const { return creds_.IsValid(); }
     bool         IsEosLoggedIn() const;
     NetBackend   GetBackend() const        { return backend_; }
     NetRole      GetRole() const           { return role_; }
@@ -323,6 +337,14 @@ private:
     bool                          dmTrafficPending_ = false;
     NetDmTrafficPacket            latestDmTraffic_{};
     std::vector<NetDmPedPacket>   incomingPeds_;
+
+    VoiceChat  voice_;
+    VoiceState voiceState_ = VoiceState::None;
+    bool       voiceTest_  = false;
+    uint8_t    voiceFlags_[kVoiceSlots] = {}; // As told by the host, or by each client to the host
+    uint8_t    voiceTold_  = 0;
+    float      voiceTellIn_ = 0.0f;
+    void       HostBroadcastVoice();
 
     float lobbySyncAccum_ = 0.0f;
     float pingAccum_      = 0.0f;

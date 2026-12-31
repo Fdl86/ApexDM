@@ -147,6 +147,11 @@ void Persistence::LoadSettings(Settings& s) const {
         else if (key == "musicMode")    s.musicMode    = static_cast<MusicMode>(std::clamp(iv, 0, kMusicModeCount - 1));
         else if (key == "musicTrackIndex") s.musicTrackIndex = std::clamp(iv, 0, kMusicTrackCount - 1);
         else if (key == "muted")   s.muted        = (iv != 0);
+        else if (key == "voiceMode")    s.voiceMode    = static_cast<VoiceMode>(std::clamp(iv, 0, 2));
+        else if (key == "voiceConsent") s.voiceConsent = std::clamp(iv, 0, 2);
+        else if (key == "voiceOnKill")  s.voiceOnKill  = (iv != 0);
+        else if (key == "voiceVolume")  s.voiceVolume  = std::clamp(iv, 0, 100);
+        else if (key == "voiceSensitivity") s.voiceSensitivity = std::clamp(iv, 0, 100);
         else if (key == "fullscreen") s.fullscreen = (iv != 0);
         else if (key == "cameraMode") s.cameraMode = static_cast<CameraMode>(std::clamp(iv, 0, kCameraModeCount - 1));
         else if (key == "visualQuality") s.visualQuality = (iv == 0) ? VisualQuality::Standard : VisualQuality::Realistic;
@@ -189,10 +194,27 @@ void Persistence::LoadSettings(Settings& s) const {
         else if (key == "steadyImage")  s.steadyImage  = (iv != 0);
         else if (key == "autoScale")    { if (iv != 0) s.fpsTarget = -1; } // Up to 3.8.1
         else if (key == "fpsTarget")    s.fpsTarget    = std::find(std::begin(kFpsTargets), std::end(kFpsTargets), iv) != std::end(kFpsTargets) ? iv : 0;
-        else if (key == "playerSpikes") s.playerSpikes = (iv != 0);
+        // Up to 3.10 there was only one look: the three vehicles get it
+        else if (key == "playerSpikes") { for (CarSetup& c : s.garage) c.spikes = (iv != 0); }
+        else if (key == "playerPaint")  { for (CarSetup& c : s.garage) c.paint  = std::clamp(iv, 0, kPaintCount - 1); }
+        else if (key == "playerHorn")   { for (CarSetup& c : s.garage) c.horn   = std::clamp(iv, 0, kHornCount - 1); }
+        else if (key == "playerKillFx") { for (CarSetup& c : s.garage) c.killFx = std::clamp(iv, 0, kKillFxCount - 1); }
+        else if (key == "playerBody")   { for (CarSetup& c : s.garage) c.body   = std::clamp(iv, 0, kLookBodyCount - 1); }
+        else if (key == "playerLook")   { for (CarSetup& c : s.garage) c.look   = std::clamp(iv, 0, 65535); }
+        else if (key.size() == 7 && key.rfind("garage", 0) == 0 && key[6] >= '0' && key[6] < '0' + kDmArchetypeCount) {
+            CarSetup c{};
+            int spikes = 1;
+            if (std::sscanf(val.c_str(), "%d,%d,%d,%d,%d,%d,%d,%d", &c.look, &c.body, &c.paint, &c.horn, &c.killFx, &c.accessory, &c.country, &spikes) == 8) {
+                c.look      = std::clamp(c.look, 0, 65535);                c.body    = std::clamp(c.body, 0, kLookBodyCount - 1);
+                c.paint     = std::clamp(c.paint, 0, kPaintCount - 1);     c.horn    = std::clamp(c.horn, 0, kHornCount - 1);
+                c.killFx    = std::clamp(c.killFx, 0, kKillFxCount - 1);   c.country = std::clamp(c.country, 0, kCountryCount - 1);
+                c.accessory = std::clamp(c.accessory, 0, kAccessoryCount - 1); c.spikes = spikes != 0;
+                s.garage[key[6] - '0'] = c;
+            }
+        }
         else if (key == "blood")        s.showBlood    = (iv != 0); // "showBlood", off by default up to 3.8.1, is no longer read
         else if (key == "autoUpdate")   s.autoUpdate   = (iv != 0);
-        else if (key == "playerLook")      s.playerLook       = std::clamp(iv, 0, 65535);
+
         else if (key == "showDriverNames") s.showDriverNames = (iv != 0);
         else if (key == "showFps")         s.showFps         = (iv != 0);
         else if (key == "vsync")           s.vsync           = (iv != 0);
@@ -210,6 +232,7 @@ void Persistence::LoadSettings(Settings& s) const {
         else if (key == "dmKillLimit")        s.dmKillLimit        = (iv == 10 || iv == 25) ? iv : 15;
         else if (key == "dmBotCount")         s.dmBotCount         = (iv == 6 || iv == 8 || iv == 12) ? iv : 10;
         else if (key == "dmCitySeed")         s.dmCitySeed         = static_cast<uint32_t>(std::clamp(iv, 1, 99999));
+
         else if (key == "dmCity")             s.dmCity             = static_cast<DmCity>(std::clamp(iv, 0, kDmCityCount - 1));
         else if (key == "dmAmbiance")         s.dmAmbiance         = static_cast<DmAmbiance>(std::clamp(iv, 0, kDmAmbianceCount - 1));
         else if (key == "dmVehicleArchetype") s.dmVehicleArchetype = static_cast<DmArchetype>(std::clamp(iv, 0, kDmArchetypeCount - 1));
@@ -237,16 +260,17 @@ void Persistence::LoadSettings(Settings& s) const {
         if (f.key[0] == 0 && f.key[1] == 0 && !used(def.key[0])) f.key[0] = def.key[0];
         if (f.pad == 0 && !used(def.pad)) f.pad = def.pad;
     }
-    // The table of scores got its key after 3.8.1: same rule
-    if (hasBinds && controlsRev < 4) {
-        ControlBinding& t = s.binds[static_cast<int>(GameAction::Scores)];
-        const ControlBinding& def = kActions[static_cast<int>(GameAction::Scores)].def;
+    // The table of scores got its key after 3.8.1, the horn after 3.9.0, the voice after both: same rule
+    if (hasBinds) for (const auto& late : { std::pair<GameAction, int>{ GameAction::Scores, 4 }, { GameAction::Horn, 5 }, { GameAction::Talk, 6 }, { GameAction::CutMic, 6 } }) {
+        if (controlsRev >= late.second) continue;
+        ControlBinding& t = s.binds[static_cast<int>(late.first)];
+        const ControlBinding& def = kActions[static_cast<int>(late.first)].def;
         auto used = [&](int code) {
             for (const ControlBinding& b : s.binds) if (b.key[0] == code || b.key[1] == code || b.pad == code) return true;
             return false;
         };
         if (!used(def.key[0])) t.key[0] = def.key[0];
-        if (!used(def.pad))    t.pad    = def.pad;
+        if (def.pad && !used(def.pad)) t.pad = def.pad;
     }
     EnforceStyleRules(s);
 }
@@ -277,6 +301,11 @@ void Persistence::SaveSettings(const Settings& s) const {
     out << "musicMode="       << static_cast<int>(clean.musicMode) << "\n";
     out << "musicTrackIndex=" << clean.musicTrackIndex << "\n";
     out << "muted="           << (clean.muted ? 1 : 0) << "\n";
+    out << "voiceMode="       << static_cast<int>(clean.voiceMode) << "\n";
+    out << "voiceConsent="    << clean.voiceConsent << "\n";
+    out << "voiceOnKill="     << (clean.voiceOnKill ? 1 : 0) << "\n";
+    out << "voiceVolume="     << clean.voiceVolume << "\n";
+    out << "voiceSensitivity=" << clean.voiceSensitivity << "\n";
     out << "fullscreen="    << (clean.fullscreen ? 1 : 0) << "\n";
     out << "cameraMode="    << static_cast<int>(clean.cameraMode) << "\n";
     out << "visualQuality=" << static_cast<int>(clean.visualQuality) << "\n";
@@ -289,7 +318,7 @@ void Persistence::SaveSettings(const Settings& s) const {
     out << "kbSteerSensitivity="  << clean.kbSteerSensitivity << "\n";
     out << "gpSteerSensitivity="  << clean.gpSteerSensitivity << "\n";
     out << "gpStickDeadzone="     << clean.gpStickDeadzone << "\n";
-    out << "controlsRev=4\n";
+    out << "controlsRev=6\n";
     for (int a = 0; a < kActionCount; ++a) {
         const ControlBinding& b = clean.binds[a];
         out << "bind_" << kActions[a].id << "=" << b.key[0] << "," << b.key[1] << "," << b.pad << "\n";
@@ -301,10 +330,13 @@ void Persistence::SaveSettings(const Settings& s) const {
     out << "lightMode="    << (clean.lightMode ? 1 : 0) << "\n";
     out << "steadyImage="  << (clean.steadyImage ? 1 : 0) << "\n";
     out << "fpsTarget="    << clean.fpsTarget << "\n";
-    out << "playerSpikes=" << (clean.playerSpikes ? 1 : 0) << "\n";
+    for (int i = 0; i < kDmArchetypeCount; ++i) { // Style, body, paint, horn, kill effect, accessory, country, spikes
+        const CarSetup& c = clean.garage[i];
+        out << "garage" << i << "=" << c.look << "," << c.body << "," << c.paint << "," << c.horn << "," << c.killFx << "," << c.accessory << "," << c.country << "," << (c.spikes ? 1 : 0) << "\n";
+    }
     out << "blood="        << (clean.showBlood ? 1 : 0) << "\n";
     out << "autoUpdate="   << (clean.autoUpdate ? 1 : 0) << "\n";
-    out << "playerLook="          << clean.playerLook << "\n";
+
     out << "showDriverNames=" << (clean.showDriverNames ? 1 : 0) << "\n";
     out << "showFps="         << (clean.showFps ? 1 : 0) << "\n";
     out << "vsync="           << (clean.vsync ? 1 : 0) << "\n";
@@ -317,6 +349,7 @@ void Persistence::SaveSettings(const Settings& s) const {
     out << "dmKillLimit="        << clean.dmKillLimit << "\n";
     out << "dmBotCount="         << clean.dmBotCount << "\n";
     out << "dmCitySeed="         << clean.dmCitySeed << "\n";
+
     out << "dmCity="             << static_cast<int>(clean.dmCity) << "\n";
     out << "dmAmbiance="         << static_cast<int>(clean.dmAmbiance) << "\n";
     out << "dmVehicleArchetype=" << static_cast<int>(clean.dmVehicleArchetype) << "\n";
@@ -332,6 +365,12 @@ void Persistence::SaveProfile(const PlayerProfile& p) const {
     out << "matches=" << p.matches << "\n";
     out << "wins="    << p.wins << "\n";
     out << "kills="   << p.kills << "\n";
+    out << "buildings="    << p.buildings << "\n";
+    out << "rocketKills="  << p.rocketKills << "\n";
+    out << "missileKills=" << p.missileKills << "\n";
+    out << "ramKills="     << p.ramKills << "\n";
+    out << "bestStreak="   << p.bestStreak << "\n";
+    out << "seen="         << p.seenPerks << "\n";
     gWriter.Put(fs::path(savesDir_) / "pilot.ini", out.str());
 }
 
@@ -343,17 +382,24 @@ void Persistence::LoadProfile(PlayerProfile& p) const {
     if (legacy) in.open(fs::path(savesDir_) / "profile.ini");
     if (!in.is_open()) return;
 
+    p.seenPerks = kPerksBefore311; // What came with 3.11 is new for an older profile
     std::string line;
     while (std::getline(in, line)) {
         auto eq = line.find('=');
         if (eq == std::string::npos) continue;
         const std::string key = Trim(line.substr(0, eq));
         const int iv = std::max(0, std::atoi(Trim(line.substr(eq + 1)).c_str()));
+        if (key == "seen") { p.seenPerks = std::strtoull(line.c_str() + eq + 1, nullptr, 10); continue; }
         if (key == "xp")           p.xp = iv;
         else if (legacy)           continue; // Only the experience is carried over
         else if (key == "matches") p.matches = iv;
         else if (key == "wins")    p.wins = iv;
         else if (key == "kills")   p.kills = iv;
+        else if (key == "buildings")    p.buildings = iv;
+        else if (key == "rocketKills")  p.rocketKills = iv;
+        else if (key == "missileKills") p.missileKills = iv;
+        else if (key == "ramKills")     p.ramKills = iv;
+        else if (key == "bestStreak")   p.bestStreak = iv;
     }
 }
 

@@ -540,7 +540,7 @@ void DeathmatchWorld::DropCrane(int craneId, int carId, float heading, CityArena
     b.speed   = 26.0f;
     b.hitMask = 0u;
     EmitSparks({ b.pos.x, b.pos.y + 2.4f, b.pos.z }, 16, Color{ 255, 214, 120, 255 });
-    if (Vector3Distance(GetPlayer().pos, b.pos) < 140.0f) audioEvents_.ballDrop = true;
+    audioEvents_.ballDrop.Add(b.pos);
     if (carId == localPlayerIdx_ && !attractMode_ && announcerTimer_ <= 0.0f) PushAnnouncer("BOULE LACHEE !", "ATTENTION, ELLE ROULE", Color{ 255, 186, 42, 255 }, 1.6f);
     if (isMultiplayer_ && isHost_) {
         NetDmEventPacket ev{};
@@ -578,7 +578,7 @@ void DeathmatchWorld::UpdateCranes(CityArena& arena, float dt) {
                 b.state = DmWreckingBall::State::Rolling;
                 b.timer = 5.5f;
                 AddShakeFrom(b.pos, 0.9f);
-                if (Vector3Distance(GetPlayer().pos, b.pos) < 160.0f) audioEvents_.ballHit = true;
+                audioEvents_.ballHit.Add(b.pos);
                 FrightenPeds(b.pos, 45.0f);
                 for (int k = 0; k < 26; ++k) {
                     const float a = 2.0f * PI * static_cast<float>(k) / 26.0f;
@@ -609,9 +609,9 @@ void DeathmatchWorld::UpdateCranes(CityArena& arena, float dt) {
                 Vector3 v{ std::sin(b.heading), 0.0f, std::cos(b.heading) };
                 const float into = v.x * n.x + v.z * n.z;
                 if (into < 0.0f) { v.x -= 2.0f * into * n.x; v.z -= 2.0f * into * n.z; b.heading = std::atan2(v.x, v.z); b.speed *= 1.0f + 0.55f * into; }
-                next = Vector3{ b.pos.x, b.pos.y - R, b.pos.z };
+                next = Vector3{ b.pos.x + n.x * 4.0f * dt, b.pos.y - R, b.pos.z + n.z * 4.0f * dt }; // Never held inside a wall
                 EmitSparks({ b.pos.x - n.x * R, b.pos.y, b.pos.z - n.z * R }, 8, Color{ 255, 214, 120, 255 });
-                audioEvents_.ballHit = audioEvents_.ballHit || Vector3Distance(GetPlayer().pos, b.pos) < 120.0f;
+                audioEvents_.ballHit.Add(b.pos);
             }
             const Vector3 at{ next.x, std::max(s.groundY, arena.TerrainY(next.x, next.z) - 8.0f) + R, next.z };
             b.vel  = Vector3Scale(Vector3Subtract(at, b.pos), 1.0f / dt);
@@ -675,13 +675,13 @@ void DeathmatchWorld::UpdateTanker(DmTrafficUnit& u, CityArena& arena, float dt)
         if (u.respawnTimer > 0.0f || overtimeActive_) return;
         PlaceTrafficUnit(u, arena, 110.0f);
         u.life = kDM.tankerLife;
-        audioEvents_.tankerHorn = true;
+        audioEvents_.tankerCall = true;
         if (!attractMode_) PushAnnouncer("CITERNE FOLLE !", "FAITES-LA SAUTER AU BON ENDROIT", Color{ 255, 138, 32, 255 }, 3.0f);
         return;
     }
     u.life -= dt;
     if (u.life <= 0.0f && Vector3Distance(GetPlayer().pos, u.pos) > 60.0f) { u.alive = false; u.respawnTimer = kDM.tankerPeriodSec - kDM.tankerLife; }
-    if (RngNext(rngState_) % 1400u == 0u && Vector3Distance(GetPlayer().pos, u.pos) < 120.0f) audioEvents_.tankerHorn = true;
+    if (RngNext(rngState_) % 1400u == 0u) audioEvents_.tankerHorn.Add(u.pos);
 }
 
 void DeathmatchWorld::ExplodeTanker(DmTrafficUnit& u, int byCarId, CityArena& arena) {
@@ -696,7 +696,8 @@ void DeathmatchWorld::ExplodeTanker(DmTrafficUnit& u, int byCarId, CityArena& ar
         AddExplosionFx({ at.x + std::cos(a) * r, at.y + 0.5f, at.z + std::sin(a) * r }, 10.0f, Color{ 255, 108, 30, 255 }, 4);
     }
     AddShakeFrom(at, 1.0f);
-    audioEvents_.explosion = audioEvents_.chainExplosion = true;
+    audioEvents_.explosion.Add(at);
+    audioEvents_.chainExplosion.Add(at);
     if (!IsAuthority()) return;
     if (isMultiplayer_) {
         NetDmEventPacket ev{};
@@ -744,7 +745,7 @@ void DeathmatchWorld::UpdateCollapse(CityArena& arena, int idx, float dt) {
             }
             b.fallDir = { d.x, d.z };
         }
-        if (near) audioEvents_.buildingTremble = true;
+        audioEvents_.buildingTremble.Add(b.center);
         if (isMultiplayer_ && isHost_) {
             NetDmEventPacket ev{};
             ev.kind     = static_cast<uint8_t>(DmNetEventKind::BuildingCollapsed);
@@ -792,7 +793,7 @@ void DeathmatchWorld::UpdateCollapse(CityArena& arena, int idx, float dt) {
         return;
     }
     if (was < 0.0f) {
-        if (near) audioEvents_.buildingCollapse = true;
+        audioEvents_.buildingCollapse.Add(b.center);
         if (GetPlayer().id == b.lastAttackerId) {
             postFx_.hitstopTimer = kDM.hitstopCollapseSec;
             const bool chain = b.chainDepth > 0;
@@ -811,7 +812,7 @@ void DeathmatchWorld::UpdateCollapse(CityArena& arena, int idx, float dt) {
         const Vector3 p = b.PointToWorld(b.halfW * (k < 3 ? u : side), 2.2f, b.halfD * (k < 3 ? side : u));
         AddExplosionFx(p, 10.0f, Color{ 255, 170, 66, 255 }, 3);
         AddShakeFrom(b.center, 0.5f + 0.08f * static_cast<float>(k));
-        if ((k & 1) == 0) audioEvents_.chainExplosion = true;
+        if ((k & 1) == 0) audioEvents_.chainExplosion.Add(p);
     }
     if (near && particles_.size() < (fxHigh_ ? 1450u : 950u)) {
         // 2. Glass rain while the facades bend

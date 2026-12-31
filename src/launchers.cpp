@@ -51,7 +51,7 @@ Vector3 DeathmatchWorld::LauncherMouth(const DmCar& car, DmWeaponKind weapon, in
             l = { x * std::cos(a) + z * std::sin(a), s.topY + 0.75f, s.topZ - x * std::sin(a) + z * std::cos(a) };
             break;
         }
-        case DmWeaponKind::SuperOrbital:   l = { sd * (s.side.x + 0.14f + (((round >> 1) & 1) ? 0.13f : -0.13f)), s.side.y + 0.2f + (((round >> 1) & 2) ? 0.13f : -0.13f), s.side.z + 0.35f }; break;
+        case DmWeaponKind::SuperOrbital:   l = { sd * (s.side.x + 0.14f), s.side.y + 0.62f, s.side.z - 0.24f * static_cast<float>((round >> 1) - 1) }; break; // Upright tubes, one behind the other
         case DmWeaponKind::Mines:          l = { 0.0f, s.rearY + 0.15f, s.rearZ - 0.45f }; break;
         case DmWeaponKind::OrbitalStrike:
         case DmWeaponKind::HotPotato:
@@ -71,7 +71,7 @@ void DeathmatchWorld::UpdateLauncher(DmCar& car, CityArena& arena, float dt) {
     }
     car.launchKick = std::max(0.0f, car.launchKick - 4.5f * dt);
     // The launcher stays out as long as it is still at work
-    const bool busy = car.superSalvoLeft > 0 || car.nitroRamTimer > 0.0f || car.empCharge > 0.0f || car.launchKick > 0.0f || car.secondaryCd > 0.0f;
+    const bool busy = car.mortarLeft > 0 || car.nitroRamTimer > 0.0f || car.empCharge > 0.0f || car.launchKick > 0.0f || car.secondaryCd > 0.0f;
     DmWeaponKind want = (car.secondaryWeapon != DmWeaponKind::None && car.secondaryAmmo > 0) ? car.secondaryWeapon : DmWeaponKind::None;
     if (want == DmWeaponKind::None && busy) want = car.mountWeapon;
     if (want != car.mountWeapon) {
@@ -102,23 +102,23 @@ void DeathmatchWorld::LaunchFx(DmCar& car, DmProjectile& pr, int round) {
     const Color hot = homing ? Color{ 255, 120, 200, 255 } : (sup ? Color{ 255, 220, 90, 255 } : Color{ 255, 170, 70, 255 });
     const Vector3 back = Vector3Subtract(at, Vector3Scale(d, 1.3f));
     auto rnd = [&](float lo, float hi) { return RngRange(rngState_, lo, hi); };
-    AddParticle(ParticleKind::Glow, at, car.vel, hot, sup ? 0.9f : 1.5f, 0.14f, 0.8f);
-    for (int i = 0; i < (sup ? 2 : 5); ++i) {
+    AddParticle(ParticleKind::Glow, at, car.vel, hot, 1.5f, 0.14f, 0.8f);
+    for (int i = 0; i < (sup ? 3 : 5); ++i) {
         AddParticle(ParticleKind::Fire, back, { car.vel.x * 0.6f - d.x * rnd(4.0f, 13.0f) + rnd(-1.6f, 1.6f), rnd(-0.5f, 2.2f), car.vel.z * 0.6f - d.z * rnd(4.0f, 13.0f) + rnd(-1.6f, 1.6f) },
                     hot, rnd(0.22f, 0.45f), rnd(0.10f, 0.22f), 1.0f);
     }
-    for (int i = 0; i < (sup ? 2 : 8); ++i) {
+    for (int i = 0; i < (sup ? 5 : 8); ++i) {
         const unsigned char g = static_cast<unsigned char>(rnd(150.0f, 205.0f));
         AddParticle(ParticleKind::Smoke, back, { car.vel.x * 0.35f - d.x * rnd(1.0f, 9.0f) + rnd(-2.2f, 2.2f), rnd(0.3f, 2.4f), car.vel.z * 0.35f - d.z * rnd(1.0f, 9.0f) + rnd(-2.2f, 2.2f) },
                     Color{ g, g, g, 150 }, rnd(0.35f, 0.70f), rnd(0.7f, 1.5f), 2.2f);
     }
-    if (car.id == localPlayerIdx_) AddShakeFrom(car.pos, sup ? 0.12f : 0.26f);
+    if (car.id == localPlayerIdx_) AddShakeFrom(car.pos, sup ? 0.20f : 0.26f);
 }
 
 // Thick coloured trail that hangs in the street for two to three seconds, one puff every few metres
 void DeathmatchWorld::TrailFx(DmProjectile& pr, Vector3 nextPos, float dt) {
     const bool homing = pr.kind == DmWeaponKind::HomingMissiles, sup = pr.kind == DmWeaponKind::SuperOrbital;
-    const float gap = (sup ? 5.5f : 2.3f) * (particles_.size() > 650 ? 2.0f : 1.0f);
+    const float gap = (sup ? 3.6f : 2.3f) * (particles_.size() > 650 ? 2.0f : 1.0f);
     const Vector3 a = pr.DrawPos(), dir = pr.DrawDir();
     pr.trail += Vector3Distance(pr.pos, nextPos);
     pr.age   += dt;
@@ -129,11 +129,11 @@ void DeathmatchWorld::TrailFx(DmProjectile& pr, Vector3 nextPos, float dt) {
     const Vector3 at = Vector3Subtract(a, Vector3Scale(dir, 1.7f + pr.trail));
     const Color smoke = homing ? Color{ 226, 158, 200, 175 } : (sup ? Color{ 214, 196, 140, 140 } : Color{ 222, 176, 134, 175 });
     const Color glow  = homing ? Color{ 255, 70, 180, 190 } : (sup ? Color{ 255, 206, 70, 150 } : Color{ 255, 140, 46, 190 });
-    AddParticle(ParticleKind::Smoke, at, { rnd(-0.4f, 0.4f), rnd(0.1f, 0.7f), rnd(-0.4f, 0.4f) }, smoke, sup ? 0.26f : 0.42f, rnd(2.0f, 2.9f) * (sup ? 0.6f : 1.0f), 2.8f);
-    AddParticle(ParticleKind::Glow,  at, { 0, 0, 0 }, glow, sup ? 0.34f : 0.62f, sup ? 0.30f : 0.65f, 0.5f);
+    AddParticle(ParticleKind::Smoke, at, { rnd(-0.4f, 0.4f), rnd(0.1f, 0.7f), rnd(-0.4f, 0.4f) }, smoke, 0.42f, rnd(2.0f, 2.9f) * (sup ? 0.7f : 1.0f), 2.8f);
+    AddParticle(ParticleKind::Glow,  at, { 0, 0, 0 }, glow, sup ? 0.50f : 0.62f, sup ? 0.40f : 0.65f, 0.5f);
 }
 
-// Rocket: orange ball and chunks. Missile: pink flash, a ring high above the street and falling embers. Orbital: short golden bursts
+// Rocket: orange ball and chunks. Missile: pink flash, a ring high above the street and falling embers. Mortar: golden ball, ring on the ground and earth thrown up
 void DeathmatchWorld::ProjectileBlastFx(const DmProjectile& pr, float radius) {
     auto rnd = [&](float lo, float hi) { return RngRange(rngState_, lo, hi); };
     if (pr.kind == DmWeaponKind::HomingMissiles) {
@@ -149,7 +149,16 @@ void DeathmatchWorld::ProjectileBlastFx(const DmProjectile& pr, float radius) {
         }
         for (int i = 0; i < 6; ++i) AddParticle(ParticleKind::Glow, { pr.pos.x + rnd(-1.5f, 1.5f), pr.pos.y + rnd(0.4f, 2.6f), pr.pos.z + rnd(-1.5f, 1.5f) }, { 0, rnd(1.0f, 4.0f), 0 }, Color{ 255, 80, 190, 210 }, rnd(1.2f, 2.4f), rnd(0.25f, 0.5f), 0.8f);
     } else if (pr.kind == DmWeaponKind::SuperOrbital) {
-        AddExplosionFx(pr.pos, radius * 0.8f, Color{ 255, 224, 52, 255 }, 5);
+        AddExplosionFx(pr.pos, radius * 1.25f, Color{ 255, 206, 62, 255 }, 10);
+        DmShockwave ring{};
+        ring.pos = { pr.pos.x, pr.pos.y + 0.8f, pr.pos.z };
+        ring.radius = 1.0f; ring.maxRadius = radius * 1.4f; ring.color = Color{ 255, 190, 60, 255 };
+        ring.life = ring.maxLife = 0.55f;
+        shockwaves_.push_back(ring);
+        for (int i = 0; i < 12; ++i) {
+            const float a = rnd(0.0f, 2.0f * PI), sp = rnd(3.0f, 9.0f);
+            AddParticle(ParticleKind::Smoke, { pr.pos.x, pr.pos.y + 0.5f, pr.pos.z }, { std::cos(a) * sp, rnd(8.0f, 20.0f), std::sin(a) * sp }, Color{ 118, 104, 84, 190 }, rnd(0.8f, 1.5f), rnd(0.8f, 1.5f), 2.0f);
+        }
     } else {
         AddExplosionFx(pr.pos, radius * 1.15f, Color{ 255, 132, 36, 255 }, 18);
         for (int i = 0; i < 9; ++i) { // Burning chunks drawing arcs

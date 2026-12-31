@@ -54,7 +54,7 @@ void DeathmatchWorld::StartCityEvent(DmCityEvent e, Vector3 at) {
             break;
         case DmCityEvent::StrikeTanker:
             if (!IsAuthority()) for (auto& u : traffic_) if (u.isTanker && u.carrier) u.respawnTimer = 0.0f; // The next traffic packets bring it
-            audioEvents_.tankerHorn = true;
+            audioEvents_.tankerCall = true;
             if (tell) PushAnnouncer("CITERNE EN OR !", "ELLE PORTE LA FRAPPE ORBITALE", Color{ 255, 214, 52, 255 }, 3.2f);
             break;
         case DmCityEvent::TankerLoot: // The explosion itself has its own event
@@ -216,7 +216,8 @@ void DeathmatchWorld::ConvoyBlast(Vector3 at) {
         AddExplosionFx({ at.x + std::cos(a) * 5.0f, at.y + 0.6f, at.z + std::sin(a) * 5.0f }, 9.0f, Color{ 255, 190, 60, 255 }, 5);
     }
     AddShakeFrom(at, 0.9f);
-    audioEvents_.explosion = audioEvents_.chainExplosion = true;
+    audioEvents_.explosion.Add(at);
+    audioEvents_.chainExplosion.Add(at);
 }
 
 void DeathmatchWorld::ExplodeConvoy(int byCarId, CityArena& arena) {

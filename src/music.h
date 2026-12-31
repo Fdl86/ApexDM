@@ -85,9 +85,6 @@ public:
     void RenderStereo(float* outL, float* outR, int frames, int sampleRate, float volumeScale);
 
     int   GetCurrentTrackIndex() const { return currentTrack_; }
-    bool  IsCrossfading() const { return crossfading_; }
-    void  SetIntensityBoost(float boost01) { intensityBoost_ = boost01 < 0.0f ? 0.0f : (boost01 > 1.0f ? 1.0f : boost01); }
-    float GetIntensityBoost() const { return intensityBoost_; }
 
 private:
     enum class SongSection : int {

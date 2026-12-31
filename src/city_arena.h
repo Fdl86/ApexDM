@@ -24,8 +24,13 @@ enum class CityStyle : uint8_t {
     Condo      = 2, // Miami: white towers and their balconies
     Tenement   = 3, // Hong Kong: old flats above the shops
     HarbourTower = 4, // Hong Kong: thin towers
-    Containers = 5  // Hong Kong: stacks of the port
+    Containers = 5, // Stacks of the port and of the industrial blocks
+    Warehouse  = 6, // Industrial blocks: metal sheds
+    Skeleton   = 7  // Building sites: concrete frames
 };
+
+// Character of a block: heights, layout, colours and street furniture
+enum class District : uint8_t { Mixed = 0, Business, OldTown, Industrial, Park, Site };
 
 // Hole in a wall: position along the wall, height, side (0 +X, 1 -X, 2 +Z, 3 -Z), radius
 struct FacadeHole { float u, y, side, r; };
@@ -39,6 +44,7 @@ struct CityBuilding {
     float             cosY           = 1.0f;
     float             sinY           = 0.0f;
     CityStyle         style          = CityStyle::Neon;
+    District          district       = District::Mixed;
     float             halfW          = 16.0f;
     float             halfD          = 16.0f;
     float             height         = 36.0f;
@@ -260,10 +266,14 @@ public:
     float   StreetYaw(float u, float v) const;                 // Direction taken by the +v streets
     bool    InsideArena(Vector3 p, float margin = 0.0f) const;
     bool    HasHills() const { return hill_ > 0.0f; }
-    std::vector<Vector3> OutlineWorld(float half, float corner, float step) const; // Rounded square of the plan (ring road, city limit)
+    std::vector<Vector3> OutlineWorld(float half, float corner, float step) const; // Rounded square of the plan (ring road)
+    float   LimitDist(float u, float v) const;                 // Signed distance to the city limit, below 0 inside. It is drawn for each city
+    Vector2 LimitNormal(float u, float v) const;               // Its outward direction
+    std::vector<Vector4> LimitLoop(float step) const;          // Points of the limit in the plan (x, y) and outward direction (z, w)
     // What lies on the ground at a point of the plan
-    enum class Surface : uint8_t { Void, Asphalt, Paving, Plaza, Sand, Grass, Stairs };
+    enum class Surface : uint8_t { Void, Asphalt, Paving, Plaza, Sand, Grass, Stairs, Dirt };
     Surface SurfaceAt(float u, float v) const;
+    Surface BlockSurface(int bx, int bz, float du, float dv) const; // Inside a block, diagonal avenue left aside
 
     // Height of the surface a body located at pos would rest on
     float GroundHeightAt(Vector3 pos) const;
@@ -289,9 +299,9 @@ public:
     uint32_t GetSeed() const { return seed_; }
     DmCity   GetCity() const { return city_; }
     bool     IsGpuReady() const { return gpuReady_; }
-    float    GetHalfExtent() const { return kDM.arenaHalfExtent; }
     Vector3  GetPlazaCenter(int idx) const;
-    int      GetPlazaCount() const { return 3; }
+    Vector2  PlazaPlan(int idx) const { return { BlockCenterCoord(plazas_[idx][0]), BlockCenterCoord(plazas_[idx][1]) }; }
+    District DistrictOf(int bx, int bz) const { return district_[bx][bz]; }
 
     std::vector<CityBuilding>&       GetBuildings()       { return buildings_; }
     const std::vector<CityBuilding>& GetBuildings() const { return buildings_; }
@@ -315,7 +325,6 @@ public:
     const std::vector<CityScreen>& GetScreens() const { return screens_; }
     const Model& GetStreetPropModel(CityLightPropKind k, bool distant = false) const; // distant: simplified copy
     const Model& GetSkyCarModel() const          { return skyCarModel_; }
-    const Model& GetRubbleModel() const          { return rubbleModel_; }
     const Model& GetCarBitModel(int k) const     { return carBitModels_[k % kCarBitModels]; }
     const Model& GetRuinModel(int k) const       { return ruinModels_[k % kRuinModels]; }
     void         PrepareRuins() const;           // Heaps of the buildings that fell since the last picture
@@ -336,16 +345,12 @@ public:
     const Model& GetCraneModel(int id) const     { return craneModels_[static_cast<size_t>(id)]; } // Local axes of its building
     const Model& GetBallModel() const            { return ballModel_; }
     const Model& GetTankerModel() const          { return tankerTruckModel_; }
-    const Model& GetLampModel() const            { return lampModel_; }
-    const Model& GetBollardModel() const         { return bollardModel_; }
-    const Model& GetSignModel() const            { return signModel_; }
 
     CityArenaValidation Validate() const;
 
     // Helpers for coordinates
     static float BlockCenterCoord(int blockIdx);
     static float AvenueCenterCoord(int aveIdx);
-    static bool  IsPlazaBlock(int bx, int bz);
 
 private:
     struct SolidAABB {
@@ -361,14 +366,24 @@ private:
     };
     enum class Infill : uint8_t { Open, Buildings, Park, Market, Stairs }; // What replaces a stretch of street
     struct PlanSurface { float y = 0.0f, gu = 0.0f, gv = 0.0f; bool roof = false; };
-    struct Canal { bool alongU; float c, lo, hi; };
+    struct Canal { bool alongU; float c, lo, hi; int join; }; // join: this end (+1 hi, -1 lo) opens into another canal
+    // Relief drawn for each city: slope towards the harbour, waves, ripples and a few hills or hollows
+    struct Relief {
+        float slope = 0.0f, dirX = 0.0f, dirZ = 1.0f, wave = 0.0f, waveL = 112.0f, ripple = 0.0f, rippleL = 82.0f;
+        int   peaks = 0;
+        float px[3] = {}, pz[3] = {}, ph[3] = {}, ps[3] = {};
+    };
 
     uint32_t                   seed_ = 2077u;
     DmCity                     city_ = DmCity::TestGrid;
     // Transformation of the plan
     bool                       straight_ = true;
     float                      amp1_ = 0.0f, amp2_ = 0.0f, freq1_ = 0.0f, freq2_ = 0.0f, hill_ = 0.0f;
+    Relief                     relief_{};
     float                      phase_[4] = {};
+    static constexpr int       kEdgeKnots = 28;
+    float                      edgeIn_[kEdgeKnots] = {}; // How far the city limit comes in, all around
+    float                      bend_[3] = {}, bendPhase_[3] = {};
     Vector2                    shift_{ 0, 0 };
     int                        mapDim_ = 0;
     struct MapCell { float u, v, h; };
@@ -377,6 +392,8 @@ private:
     Infill                     segU_[8][8] = {}; // Street from crossroads (i, k) to (i + 1, k)
     Infill                     segV_[8][8] = {}; // Street from crossroads (i, k) to (i, k + 1)
     int8_t                     diag_[9][9] = {}; // Diagonal avenue through a block: +1, -1 or none
+    int                        plazas_[3][2] = { { 4, 4 }, { 2, 2 }, { 6, 6 } }; // Blocks of the three squares, the first one always in the middle
+    District                   district_[9][9] = {};
     std::vector<Canal>         canals_;
     std::vector<Vector3>       ringLine_, limitLine_;
     std::vector<std::vector<Vector3>> canalLines_;
@@ -410,7 +427,6 @@ private:
     std::vector<CityScreen> screens_;
     Model decorModels_[kDecorKindCount]{}, decorFar_[kDecorKindCount]{};
     Model skyCarModel_{};
-    Model rubbleModel_{};
     Model propTankerModel_{};
     Model propPumpModel_{};
     Model propTransModel_{};
@@ -435,11 +451,16 @@ private:
     size_t CellIndex(float x, float z) const;
     // Plan geometry
     Vector2 Displace(float u, float v) const;
+    void    DrawEdge();
+    float   LimitField(float u, float v) const;
     float   HillY(float x, float z) const;
     void    SetupTransform();
     MapCell Lookup(float x, float z) const;
     Vector2 PlanGradientToWorld(float u, float v, float gu, float gv) const;
+    bool    IsPlazaBlock(int bx, int bz) const;
     bool    InCanal(float u, float v, float pad = 0.0f) const;
+    bool    CanalOverBlock(int bx, int bz, bool* alongU = nullptr) const;
+    bool    AddCanal(Canal c);
     bool    JumpGap(float u, float v) const;
     PlanSurface EvalPlanSurface(float u, float v, float prevRel) const;
     void    ClampToRoads(float& u, float& v, float relY, float radius, bool& hit) const;
@@ -452,6 +473,10 @@ private:
 
     // Layout
     void BuildStreetPattern();
+    void PlacePlazas(uint32_t& rng);
+    void PlaceCanals(uint32_t& rng);
+    void PlaceDiagonals(uint32_t& rng);
+    void PlaceDistricts();
     void BuildCityLayout();
     void BuildRoadStructures();
     void PlaceBuildings();

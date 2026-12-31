@@ -1,4 +1,5 @@
 #include "car_look.h"
+#include "profile.h"
 
 #include <algorithm>
 #include <cmath>
@@ -69,8 +70,13 @@ Paint MakePaint(int look) {
 
 } // namespace
 
-CarLook MakeCarLook(DmArchetype arch, int fullLook) {
-    const int look = fullLook & 0xFFFF; // The spikes are an equipment, not a part of the style
+const char* CountryName(int country) {
+    static const char* kNames[kCountryCount] = { "FRANCE", "BELGIQUE", "SUISSE", "ALLEMAGNE", "ITALIE", "ESPAGNE", "ROYAUME-UNI", "SUEDE", "ETATS-UNIS", "CANADA", "BRESIL", "JAPON" };
+    return kNames[std::clamp(country, 0, kCountryCount - 1)];
+}
+
+CarLook MakeCarLook(DmArchetype arch, LookCode fullLook) {
+    const int look = static_cast<int>(fullLook & 0xFFFF); // The spikes are an equipment, not a part of the style
     const Paint p = MakePaint(look);
     LookRng r{ static_cast<uint32_t>(look) * 1597334677u + 0x51ED270Bu };
     CarLook k{};
@@ -79,6 +85,8 @@ CarLook MakeCarLook(DmArchetype arch, int fullLook) {
     static const float kGloss[3] = { 0.18f, 0.62f, 1.0f };
     k.gloss = kGloss[r.I(3)];
     k.wear  = r.F(0.05f, 0.75f);
+    k.finish = std::min(LookPaint(fullLook), kPaintCount - 1);
+    k.country = std::min(LookCountry(fullLook), kCountryCount - 1);
     k.seed  = r.F(0.0f, 60.0f);
     static const Color kRims[5] = {
         { 206, 214, 224, 255 }, { 226, 182, 58, 255 }, { 122, 128, 138, 255 }, { 238, 240, 244, 255 }, { 0, 0, 0, 0 }
@@ -87,6 +95,16 @@ CarLook MakeCarLook(DmArchetype arch, int fullLook) {
     if (k.rim.a == 0) k.rim = p.t.c;
     k.caliper = p.t.c;
     k.glow    = ColorFromHSV(ColorToHSV(p.t.c).x, 0.92f, 1.0f);
+
+    if (k.finish) { k.gloss = k.finish == 1 || k.finish == 6 ? 0.45f : 1.0f; k.wear *= 0.35f; } // Nobody lets gold rust
+    if (k.finish >= kPaintFlag) { // These draw the whole body themselves: the trim goes with them
+        static const Color kFlagTrim[kCountryCount] = { { 30, 30, 34, 255 }, { 30, 30, 34, 255 }, { 206, 24, 34, 255 }, { 30, 30, 34, 255 }, { 30, 30, 34, 255 }, { 178, 22, 34, 255 },
+                                                        { 14, 40, 112, 255 }, { 0, 84, 150, 255 }, { 22, 38, 92, 255 }, { 204, 24, 34, 255 }, { 0, 128, 60, 255 }, { 236, 236, 236, 255 } };
+        static const Color kTrim[5] = { { 70, 74, 86, 255 }, { 236, 168, 172, 255 }, { 26, 92, 36, 255 }, { 226, 138, 26, 255 }, { 24, 24, 26, 255 } };
+        k.secondary = k.finish == kPaintFlag ? kFlagTrim[k.country] : kTrim[k.finish - kPaintFlag - 1];
+        k.wear *= 0.5f;
+        if (k.finish != 9 && k.finish != 8) k.gloss = 0.62f;
+    }
 
     // Equipment: every archetype has its own habits, nothing is ever fully excluded by accident
     LookRng e{ static_cast<uint32_t>(look) * 3266489917u + static_cast<uint32_t>(arch) * 668265263u + 77u };
@@ -115,21 +133,45 @@ CarLook MakeCarLook(DmArchetype arch, int fullLook) {
         if (k.guard == 0)    k.guard = 2;
         k.flares = true;
     }
+    // Silhouette: some equipment only makes sense on some bodies
+    k.body = static_cast<int>((fullLook & kLookBodyMask) >> kLookBodyShift);
+    if (arch == DmArchetype::Interceptor) {
+        if (k.body == 2) { k.hood = 0; if (k.rear) k.rear = 0; }  // Twin fins instead of a wing. Cabin too far forward for a scoop
+    } else if (arch == DmArchetype::ArmoredMuscle) {
+        if (k.body == 1 && k.rear != 1) k.rear = 3;               // The bed carries the rack
+        if (k.body == 2 && k.rear == 3) k.rear = 1;               // The rack would block the cannon
+        if (k.body == 3) { k.hood = 2; if (k.rear != 3) k.rear = 0; } // A hot rod shows its engine, not a wing
+    } else {
+        if ((k.body == 1 || k.body == 3) && k.hood == 2) k.hood = 0; // Short bonnet
+        if (k.body == 2) k.exhaust = 2;                           // Stacks behind the cabin
+    }
     if (fullLook & kLookSpikes) k.front = 0;
     else if (k.front == 0)      k.front = 2;
     return k;
 }
 
-std::string CarLookName(DmArchetype arch, int look) {
+const char* CarBodyName(DmArchetype arch, int body) {
+    static const char* kBodies[kDmArchetypeCount][kLookBodyCount] = {
+        { "COUPE",    "BREAK DE CHASSE", "PROTOTYPE", "LONG CAPOT" },
+        { "FASTBACK", "PICK-UP",         "BREAK",     "HOT-ROD" },
+        { "CAMION",   "FOURGON",         "TRACTEUR",  "COIN BLINDE" }
+    };
+    return kBodies[std::clamp(static_cast<int>(arch), 0, kDmArchetypeCount - 1)][std::clamp(body, 0, kLookBodyCount - 1)];
+}
+
+std::string CarLookName(DmArchetype arch, LookCode look) {
     static const char* kPatterns[static_cast<int>(PaintPattern::Count)] = {
         "UNI", "DOUBLE BANDE", "ECLAIR", "BICOLORE", "CAMOUFLAGE", "FLAMMES", "CHEVRONS", "NUMERIQUE", "DAMIER"
     };
-    const Paint p = MakePaint(look & 0xFFFF);
+    const Paint p = MakePaint(static_cast<int>(look & 0xFFFF));
     const CarLook k = MakeCarLook(arch, look);
+    if (k.finish == kPaintFlag) return std::string("DRAPEAU - ") + CountryName(k.country);
+    if (k.finish > kPaintFlag)  return std::string("PEINTURE ") + GetPerkName(PerkKind::Paint, k.finish);
+    if (k.finish) return std::string("PEINTURE ") + GetPerkName(PerkKind::Paint, k.finish) + " - " + kPatterns[static_cast<int>(k.pattern)];
     return std::string(p.a.name) + " / " + p.b.name + " - " + kPatterns[static_cast<int>(k.pattern)];
 }
 
-std::string CarLookGear(DmArchetype arch, int look) {
+std::string CarLookGear(DmArchetype arch, LookCode look) {
     static const char* kFront[4] = { "Barre a pointes", "Chasse-corps", "Pare-buffle", "Lames" };
     static const char* kRear[4]  = { "becquet", "aileron GT", "double aileron", "porte-roue" };
     static const char* kHood[4]  = { "capot ventile", "prise d'air", "compresseur", "capot bombe" };

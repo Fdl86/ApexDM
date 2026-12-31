@@ -1,6 +1,7 @@
 #include "audio.h"
 #include "loading.h"
 #include "raymath.h"
+#include "voice.h"
 
 #include <algorithm>
 #include <cmath>
@@ -126,8 +127,94 @@ Sound AudioSystem::BuildToneSfx(float freqStart, float freqEnd, float duration,
     w.channels   = 1;
     w.data       = samples.data();
 
-    Sound snd = LoadSoundFromWave(w);
+    return Keep(w);
+}
+
+Sound AudioSystem::Keep(const Wave& w) {
+    const Sound snd = LoadSoundFromWave(w);
+    const auto* d = static_cast<const int16_t*>(w.data);
+    if (!sfxReady_) waves_.emplace_back(snd.stream.buffer, std::vector<int16_t>(d, d + w.frameCount));
     return snd;
+}
+
+// Copies that can sound together, and the version heard from far away
+void AudioSystem::Place(const Sound& snd, const Sound* dull) {
+    PlacedSfx p{};
+    p.of = &snd;
+    p.ownDull = dull == nullptr;
+    if (dull) p.dull = *dull;
+    else for (const auto& [buf, samples] : waves_) {
+        if (buf != snd.stream.buffer) continue;
+        std::vector<int16_t> low(samples.size());
+        const float k = 1.0f - std::exp(-2.0f * PI * kAudio.farCutoffHz / static_cast<float>(kSampleRate));
+        float a = 0.0f, b = 0.0f;
+        for (size_t i = 0; i < samples.size(); ++i) { // Two gentle low-pass filters in a row
+            a += (static_cast<float>(samples[i]) - a) * k;
+            b += (a - b) * k;
+            low[i] = static_cast<int16_t>(std::clamp(b * kAudio.farBoost, -32000.0f, 32000.0f));
+        }
+        Wave w{};
+        w.frameCount = static_cast<unsigned int>(low.size());
+        w.sampleRate = kSampleRate; w.sampleSize = 16; w.channels = 1;
+        w.data       = low.data();
+        p.dull = LoadSoundFromWave(w);
+        break;
+    }
+    for (auto& c : p.copies) { c.dry = LoadSoundAlias(snd); c.dull = LoadSoundAlias(p.dull); }
+    placed_.push_back(p);
+}
+
+void AudioSystem::BuildPlaced() {
+    placed_.reserve(40);
+    for (int i = 0; i < kGatlingVariants; ++i) Place(sfxGatling_[static_cast<size_t>(i)], &sfxGatlingFar_[static_cast<size_t>(i % kGatlingFar)]);
+    for (const auto& s : sfxCarHorn_) Place(s);
+    for (const Sound* s : { &sfxNearMiss_, &sfxNitro_, &sfxBallDrop_, &sfxBallHit_, &sfxHorn_, &sfxDmRocket_, &sfxDmMissile_, &sfxDmFlares_, &sfxDmMine_,
+                            &sfxDmExplosion_, &sfxDmChain_, &sfxDmCollapse_, &sfxDmTremble_, &sfxDmEmp_, &sfxDmNitroRam_ }) Place(*s);
+    waves_.clear();
+    waves_.shrink_to_fit();
+}
+
+SoundMix MixSound(Vector3 at, const SoundReach& reach, Vector3 ear, Vector3 earRight) {
+    SoundMix m{};
+    const Vector3 to = Vector3Subtract(at, ear);
+    const float   d  = Vector3Length(to), k = std::clamp((reach.none - d) / std::max(1.0f, reach.none - reach.full), 0.0f, 1.0f);
+    m.gain = k * k;
+    const float far01 = std::clamp((1.0f - k - kAudio.dullFrom) / std::max(0.01f, kAudio.dullFull - kAudio.dullFrom), 0.0f, 1.0f);
+    m.dull = far01 * far01 * (3.0f - 2.0f * far01);
+    m.pan  = std::clamp(0.5f - kAudio.panWidth * Vector3DotProduct(to, earRight) / std::max(kAudio.panNear, d), 0.0f, 1.0f); // raylib: 1 = left
+    return m;
+}
+
+void AudioSystem::PlayAt(const Sound& snd, Vector3 at, const SoundReach& reach, float volume, float pitch) {
+    if (!ready_ || !sfxReady_ || lastSfxGain_ <= 0.001f) return;
+    const SoundMix m = MixSound(at, reach, earPos_, earRight_);
+    if (m.gain * volume < 0.006f) return;
+    for (auto& p : placed_) {
+        if (p.of != &snd) continue;
+        PlacedSfx::Copy* best = nullptr;
+        for (auto& c : p.copies) {
+            if (!IsSoundPlaying(c.dry) && !IsSoundPlaying(c.dull)) { best = &c; break; }
+            if (!best || c.gain < best->gain) best = &c; // All busy: the faintest one gives way
+        }
+        best->gain = m.gain;
+        const float g = std::clamp(volume * m.gain * lastSfxGain_, 0.0f, 1.0f);
+        StopSound(best->dry);
+        StopSound(best->dull);
+        auto start = [&](Sound& s, float share) {
+            if (share < 0.03f) return;
+            SetSoundVolume(s, g * share);
+            SetSoundPitch(s, pitch);
+            SetSoundPan(s, m.pan);
+            PlaySound(s);
+        };
+        start(best->dry, 1.0f - m.dull);
+        start(best->dull, m.dull);
+        return;
+    }
+}
+
+void AudioSystem::PlayAll(const DmSoundAt& where, const SoundReach& reach, const Sound& snd, float volume, float pitch) {
+    for (int i = 0; i < where.count; ++i) PlayAt(snd, where.at[i], reach, volume, pitch);
 }
 
 Sound AudioSystem::BuildArpeggioSfx(const float* freqs, int count, float stepDur, float amp) {
@@ -154,7 +241,7 @@ Sound AudioSystem::BuildArpeggioSfx(const float* freqs, int count, float stepDur
     w.sampleSize = 16;
     w.channels   = 1;
     w.data       = samples.data();
-    return LoadSoundFromWave(w);
+    return Keep(w);
 }
 
 Sound AudioSystem::BuildFilteredNoiseSfx(float duration, float cutoffStart, float cutoffEnd, float amp, bool rumble) {
@@ -186,7 +273,7 @@ Sound AudioSystem::BuildFilteredNoiseSfx(float duration, float cutoffStart, floa
     w.sampleSize = 16;
     w.channels   = 1;
     w.data       = samples.data();
-    return LoadSoundFromWave(w);
+    return Keep(w);
 }
 
 // One-shot sound described by a function of the time (s) and of a white noise sample
@@ -211,7 +298,7 @@ Sound AudioSystem::BuildSfx(float seconds, const std::function<float(float t, fl
     w.frameCount = static_cast<unsigned int>(count);
     w.sampleRate = kSampleRate; w.sampleSize = 16; w.channels = 1;
     w.data       = samples.data();
-    return LoadSoundFromWave(w);
+    return Keep(w);
 }
 
 void AudioSystem::ForEachCitySfx(const std::function<void(Sound&)>& f) {
@@ -222,6 +309,7 @@ void AudioSystem::ForEachCitySfx(const std::function<void(Sound&)>& f) {
     for (auto& s : sfxPain_)       f(s);
     for (auto& s : sfxPedHit_)     f(s);
     f(sfxNearMiss_); f(sfxNitro_); f(sfxBallDrop_); f(sfxBallHit_); f(sfxHorn_);
+    for (auto& s : sfxCarHorn_)    f(s);
 }
 
 // ---- Voices of the passers-by. A glottal wave goes through the four resonances of a throat; the vowel, the pitch
@@ -394,6 +482,172 @@ void AudioSystem::BuildCitySfx() {
     });
 }
 
+// First notes of the anthems: pitch (MIDI number, 0 = silence) and length in beats. Only the tunes, all from before 1900 and free of rights;
+// no arrangement is copied (the one of the Spanish march still belongs to somebody)
+namespace {
+struct AnthemNote { int pitch; float beats; };
+const std::vector<AnthemNote>& Anthem(int country, float& beat) {
+    static const std::vector<AnthemNote> kNotes[kCountryCount] = {
+        { { 67, .25f }, { 67, .75f }, { 67, .25f }, { 72, 1 }, { 72, 1 }, { 74, 1 }, { 74, 1 }, { 79, 1.5f }, { 76, .5f } },                                       // France: Rouget de Lisle, 1792
+        { { 65, .25f }, { 62, .75f }, { 63, .25f }, { 65, 1 }, { 67, .75f }, { 69, .25f }, { 70, 1 }, { 70, .75f }, { 74, .25f }, { 65, 1.25f } },                 // Belgium: Van Campenhout, 1830
+        { { 65, 1.5f }, { 65, .5f }, { 65, 1 }, { 70, 2 }, { 70, 1 }, { 69, 2 }, { 69, 1 } },                                                                     // Switzerland: Zwyssig, 1841
+        { { 63, 1.5f }, { 65, .5f }, { 67, 1 }, { 65, 1 }, { 68, 1 }, { 67, 1 }, { 65, .5f }, { 62, .5f }, { 63, 1 } },                                          // Germany: Haydn, 1797
+        { { 65, 1 }, { 65, .75f }, { 67, .25f }, { 65, 1 }, { 0, .6f }, { 74, 1 }, { 74, .75f }, { 75, .25f }, { 74, 1.2f } },                                    // Italy: Novaro, 1847
+        { { 72, 1 }, { 67, 1 }, { 76, 1 }, { 72, .5f }, { 79, .5f }, { 77, .5f }, { 76, .5f }, { 74, .5f }, { 72, .5f }, { 72, .5f }, { 71, .5f }, { 69, .5f }, { 67, .5f }, { 72, 1 } }, // Spain: 1761
+        { { 67, 1 }, { 67, 1 }, { 69, 1 }, { 66, 1.5f }, { 67, .5f }, { 69, 1 }, { 71, 1 }, { 71, 1 }, { 72, 1 } },                                              // United Kingdom: 1744
+        { { 74, .5f }, { 74, 1 }, { 70, .5f }, { 70, .5f }, { 70, 1 }, { 72, .5f }, { 74, .5f }, { 74, 1 }, { 72, .5f }, { 70, .5f }, { 69, 1 } },                // Sweden: folk tune
+        { { 67, .75f }, { 64, .25f }, { 60, 1 }, { 64, 1 }, { 67, 1 }, { 72, 2 }, { 76, .75f }, { 74, .25f }, { 72, 1 } },                                       // United States: Stafford Smith, about 1773
+        { { 69, 2 }, { 72, 1.5f }, { 72, .5f }, { 65, 3 } },                                                                                                      // Canada: Lavallee, 1880
+        { { 58, 1 }, { 63, .75f }, { 62, .25f }, { 63, .75f }, { 65, .25f }, { 67, .75f }, { 65, .25f }, { 67, .75f }, { 68, .25f }, { 69, 1.5f }, { 70, .5f }, { 63, 1 } }, // Brazil: F. M. da Silva, 1831
+        { { 62, 1 }, { 60, 1 }, { 62, 1 }, { 64, 1 }, { 67, 1 }, { 64, 1 }, { 62, 2 } }                                                                           // Japan: 1880
+    };
+    static const float kBeat[kCountryCount] = { .37f, .38f, .30f, .33f, .36f, .30f, .30f, .36f, .33f, .37f, .34f, .34f };
+    beat = kBeat[country];
+    return kNotes[country];
+}
+// HornCode of a look to its place in the array
+size_t HornSlot(int code) {
+    const int id = std::clamp(code & 15, 0, kHornCount - 1), country = std::clamp(code >> 4, 0, kCountryCount - 1);
+    return static_cast<size_t>(id == kHornAnthem && country > 0 ? kHornCount - 1 + country : id);
+}
+} // namespace
+
+// Horns of the players: 0 classic, 1 lorry, 2 ah-oo-gah, 3 siren, 4 cucaracha, 5 8-bit, 6 duck, 7 train, 8 anthem, 9 goat, 10 whoopee cushion, 11 accordion, 12 evil laugh, 13 kazoo
+void AudioSystem::BuildCarHorns() {
+    constexpr float loud = 0.20f;
+    auto tone = [](float hz, float t) { return std::sin(2.0f * PI * hz * t); };
+    auto reed = [tone](float hz, float t) { return 0.55f * tone(hz, t) + 0.35f * tone(hz * 2.0f, t) + 0.30f * tone(hz * 3.0f, t) + 0.18f * tone(hz * 4.0f, t) + 0.12f * tone(hz * 5.0f, t); };
+    auto gate = [](float t, float from, float to) { return std::clamp((t - from) * 90.0f, 0.0f, 1.0f) * std::clamp((to - t) * 60.0f, 0.0f, 1.0f); };
+    // Phase kept by hand: the pitch can slide without a click
+    struct Glide { float ph = 0.0f; float Next(float hz) { ph += hz / static_cast<float>(kSampleRate); if (ph >= 1.0f) ph -= 1.0f; return ph; } };
+
+    sfxCarHorn_[0] = BuildSfx(0.55f, [=](float t, float) { return (reed(415.0f, t) + reed(523.0f, t)) * (gate(t, 0.0f, 0.16f) + gate(t, 0.23f, 0.54f)); }, loud);
+    sfxCarHorn_[1] = BuildSfx(1.05f, [=](float t, float) { return (reed(155.6f, t) + reed(185.0f, t) + reed(233.1f, t)) * gate(t, 0.0f, 1.03f); }, loud);
+    { auto g = std::make_shared<Glide>();
+      sfxCarHorn_[2] = BuildSfx(1.10f, [=](float t, float) { // Up, down, then the groan
+          const float hz = t < 0.22f ? 210.0f + 1500.0f * t : (t < 0.55f ? 540.0f : 540.0f - 720.0f * (t - 0.55f));
+          const float x = g->Next(std::max(120.0f, hz)) * 2.0f - 1.0f;
+          return (0.7f * x + 0.5f * (x > 0.0f ? 1.0f : -1.0f)) * gate(t, 0.0f, 1.08f) * (0.75f + 0.25f * tone(34.0f, t));
+      }, loud); }
+    { auto g = std::make_shared<Glide>();
+      sfxCarHorn_[3] = BuildSfx(1.40f, [=](float t, float) { // Two rises
+          const float u = std::fmod(t, 0.70f) / 0.70f, x = g->Next(620.0f + 760.0f * std::sin(PI * u));
+          return (std::sin(2.0f * PI * x) + 0.4f * std::sin(4.0f * PI * x) + 0.25f * std::sin(6.0f * PI * x)) * gate(t, 0.0f, 1.38f);
+      }, loud); }
+    sfxCarHorn_[4] = BuildSfx(1.55f, [=](float t, float) { // Traditional tune
+        static const float kNote[5] = { 392.0f, 392.0f, 392.0f, 523.25f, 659.25f }, kFrom[5] = { 0.0f, 0.15f, 0.30f, 0.45f, 0.90f }, kTo[5] = { 0.13f, 0.28f, 0.43f, 0.86f, 1.52f };
+        float s = 0.0f;
+        for (int i = 0; i < 5; ++i) if (t >= kFrom[i] && t < kTo[i]) s += (reed(kNote[i], t) + 0.6f * reed(kNote[i] * 1.26f, t)) * gate(t, kFrom[i], kTo[i]);
+        return s;
+    }, loud);
+    sfxCarHorn_[5] = BuildSfx(0.80f, [=](float t, float) { // Square wave climbing by steps
+        static const float kNote[8] = { 523.25f, 659.25f, 783.99f, 1046.5f, 783.99f, 1046.5f, 1318.5f, 1568.0f };
+        const int i = std::min(7, static_cast<int>(t / 0.095f));
+        return (std::fmod(t * kNote[i], 1.0f) < 0.25f ? 0.8f : -0.27f) * gate(t, 0.0f, 0.78f);
+    }, loud);
+    { struct Duck { float ph = 0.0f, low = 0.0f, band = 0.0f; };
+      auto d = std::make_shared<Duck>();
+      sfxCarHorn_[6] = BuildSfx(0.72f, [=](float t, float n) { // Two quacks: a harsh reed through a nasal beak
+          const bool  second = t > 0.36f;
+          const float u = (second ? t - 0.36f : t) / 0.30f, hz = (second ? 235.0f : 265.0f) * (1.10f - 0.30f * std::min(1.0f, u));
+          d->ph += hz / static_cast<float>(kSampleRate); if (d->ph >= 1.0f) d->ph -= 1.0f;
+          const float in = (d->ph < 0.22f ? 1.0f : -0.28f) + 0.12f * n;
+          const float c = 2.0f * std::sin(PI * (1150.0f + 500.0f * std::sin(PI * std::min(1.0f, u))) / static_cast<float>(kSampleRate));
+          d->band += c * (in - d->low - 0.28f * d->band); d->low += c * d->band;
+          return u < 1.0f ? d->band * std::sin(PI * std::pow(u, 0.6f)) : 0.0f;
+      }, loud); }
+    sfxCarHorn_[7] = BuildSfx(1.70f, [=](float t, float n) { // Five pipes and some steam
+        float s = 0.10f * n;
+        for (float hz : { 311.1f, 370.0f, 415.3f, 493.9f, 622.3f }) s += 0.45f * reed(hz * (1.0f - 0.03f * std::exp(-t * 14.0f)), t);
+        return s * (gate(t, 0.0f, 0.42f) + gate(t, 0.54f, 1.68f));
+    }, loud);
+
+    // A tune played by a two-voice horn
+    auto midi = [](int n) { return 440.0f * std::pow(2.0f, static_cast<float>(n - 69) / 12.0f); };
+    struct Played { float hz, from, to; };
+    auto tune = [=](const std::vector<AnthemNote>& notes, float beat, float& length) {
+        std::vector<Played> p;
+        float t = 0.0f;
+        for (const AnthemNote& n : notes) { const float d = n.beats * beat; if (n.pitch > 0) p.push_back({ midi(n.pitch), t, t + d * 0.94f }); t += d; }
+        length = t + 0.06f;
+        return p;
+    };
+    for (int c = 0; c < kCountryCount; ++c) {
+        float beat = 0.0f, length = 0.0f;
+        const std::vector<AnthemNote>& notes = Anthem(c, beat);
+        const std::vector<Played> p = tune(notes, beat, length);
+        sfxCarHorn_[HornSlot(kHornAnthem | (c << 4))] = BuildSfx(length, [=](float t, float) {
+            for (const Played& n : p) if (t >= n.from && t < n.to) return (reed(n.hz, t) + 0.55f * reed(n.hz * 0.5f, t)) * gate(t, n.from, n.to);
+            return 0.0f;
+        }, loud);
+    }
+
+    // Throat: a buzz through two resonators
+    struct Throat { float ph = 0.0f, l1 = 0.0f, b1 = 0.0f, l2 = 0.0f, b2 = 0.0f;
+        float Next(float hz, float n, float breath, float f1, float f2, float damp) {
+            ph += hz / static_cast<float>(kSampleRate); if (ph >= 1.0f) ph -= 1.0f;
+            const float in = (ph < 0.30f ? 1.0f : -0.43f) * (1.0f - breath) + n * breath;
+            const float c1 = 2.0f * std::sin(PI * f1 / static_cast<float>(kSampleRate)), c2 = 2.0f * std::sin(PI * f2 / static_cast<float>(kSampleRate));
+            b1 += c1 * (in - l1 - damp * b1); l1 += c1 * b1; b2 += c2 * (in - l2 - damp * b2); l2 += c2 * b2;
+            return b1 + 0.6f * b2;
+        } };
+    { auto g = std::make_shared<Throat>();
+      sfxCarHorn_[9] = BuildSfx(1.10f, [=](float t, float n) { // Goat: the voice shakes
+          const float shake = tone(8.5f, t), u = t / 1.08f;
+          return g->Next((390.0f - 70.0f * u) * (1.0f + 0.05f * shake), n, 0.10f, 760.0f, 1750.0f, 0.22f) * gate(t, 0.0f, 1.08f) * (0.62f + 0.38f * shake) * std::sin(PI * std::pow(std::min(1.0f, u), 0.4f));
+      }, loud); }
+    { struct Air { float ph = 0.0f, low = 0.0f, wob = 0.0f; };
+      auto a = std::make_shared<Air>();
+      sfxCarHorn_[10] = BuildSfx(1.05f, [=](float t, float n) { // Whoopee cushion: a flapping rubber lip that runs out of air
+          const float u = t / 1.02f;
+          a->wob += 0.0012f * (n - a->wob);
+          a->ph += (128.0f - 62.0f * u + 26.0f * tone(5.5f, t) * u) * (1.0f + 9.0f * a->wob) / static_cast<float>(kSampleRate); if (a->ph >= 1.0f) a->ph -= 1.0f;
+          const float flap = a->ph < 0.38f ? std::sin(PI * a->ph / 0.38f) : -0.22f;
+          a->low += 0.16f * (flap + 0.25f * n * flap - a->low);
+          return a->low * gate(t, 0.0f, 1.02f) * (1.0f - 0.55f * u) * (u > 0.72f ? 0.45f + 0.55f * (std::fmod(t, 0.075f) < 0.045f ? 1.0f : 0.0f) : 1.0f);
+      }, loud); }
+    { float length = 0.0f; // Accordion: a bar and a half of waltz made up for the game, bass on the beat
+      const std::vector<Played> p = tune({ { 76, 1 }, { 79, .5f }, { 77, .5f }, { 76, .5f }, { 74, .5f }, { 72, 1 }, { 76, .5f }, { 74, .5f }, { 71, .5f }, { 69, 1.5f } }, 0.27f, length);
+      sfxCarHorn_[11] = BuildSfx(length, [=](float t, float) {
+          const float beatT = std::fmod(t, 0.81f);
+          float s = beatT < 0.24f ? 0.55f * reed(110.0f, t) * gate(beatT, 0.0f, 0.24f) : (std::fmod(beatT, 0.27f) < 0.15f ? 0.22f * (reed(220.0f, t) + reed(261.6f, t) + reed(329.6f, t)) * gate(std::fmod(beatT, 0.27f), 0.0f, 0.15f) : 0.0f);
+          for (const Played& n : p) if (t >= n.from && t < n.to) s += 0.5f * (reed(n.hz, t) + reed(n.hz * 1.008f, t) + reed(n.hz * 0.5f, t)) * gate(t, n.from, n.to); // Reeds slightly apart: this is the musette sound
+          return s * gate(t, 0.0f, length - 0.02f);
+      }, loud); }
+    { auto g = std::make_shared<Throat>();
+      sfxCarHorn_[12] = BuildSfx(2.05f, [=](float t, float n) { // Mouah, ha, ha, ha, haaa
+          static const float kFrom[6] = { 0.0f, 0.42f, 0.64f, 0.86f, 1.08f, 1.30f }, kTo[6] = { 0.36f, 0.58f, 0.80f, 1.02f, 1.24f, 2.02f }, kHz[6] = { 98.0f, 150.0f, 138.0f, 126.0f, 116.0f, 104.0f };
+          for (int i = 0; i < 6; ++i) {
+              if (t < kFrom[i] || t >= kTo[i]) continue;
+              const float u = (t - kFrom[i]) / (kTo[i] - kFrom[i]), open = i == 0 ? std::min(1.0f, u * 1.6f) : 1.0f, breath = i > 0 && u < 0.22f ? 0.75f : 0.06f;
+              return g->Next(kHz[i] * (1.10f - 0.22f * u) * (1.0f + (i == 5 ? 0.03f * tone(6.0f, t) : 0.0f)), n, breath, 330.0f + 380.0f * open, 760.0f + 380.0f * open, 0.18f) * std::sin(PI * std::pow(u, 0.45f));
+          }
+          return g->Next(100.0f, 0.0f, 1.0f, 600.0f, 1000.0f, 0.5f) * 0.1f;
+      }, loud); }
+    { float length = 0.0f; // Kazoo: made up for the game too
+      const std::vector<Played> p = tune({ { 67, .5f }, { 67, .5f }, { 71, .5f }, { 74, 1 }, { 72, .5f }, { 71, .5f }, { 69, .5f }, { 67, 1.5f } }, 0.25f, length);
+      auto low = std::make_shared<float>(0.0f);
+      auto g = std::make_shared<Glide>();
+      auto hz = std::make_shared<float>(392.0f);
+      sfxCarHorn_[13] = BuildSfx(length, [=](float t, float n) {
+          for (const Played& q : p) if (t >= q.from && t < q.to) {
+              *hz += 0.004f * (q.hz * (1.0f + 0.018f * tone(6.5f, t)) - *hz);
+              const float x = g->Next(*hz) * 2.0f - 1.0f, buzz = std::tanh(3.2f * x) + 0.45f * std::tanh(9.0f * std::sin(9.4f * x)) + 0.10f * n; // Paper that vibrates
+              *low += 0.35f * (buzz - *low);
+              return (buzz - 0.55f * *low) * gate(t, q.from, q.to);
+          }
+          return 0.0f;
+      }, loud); }
+}
+
+void AudioSystem::PlayHorn(int code, float gain) {
+    if (!sfxReady_) return;
+    static size_t last = 0;
+    StopSound(sfxCarHorn_[last]); // Going through the list: one at a time
+    last = HornSlot(code);
+    PlaySfx(sfxCarHorn_[last], 0.70f * std::clamp(gain, 0.0f, 1.0f));
+}
+
 void AudioSystem::Init() {
     InitAudioDevice();
     ready_ = IsAudioDeviceReady();
@@ -413,6 +667,7 @@ void AudioSystem::Init() {
 void AudioSystem::BuildCombatSfx() {
     // Deathmatch Cyberpunk combat SFX (100% procedural!)
     BuildCitySfx();
+    BuildCarHorns();
     sfxDmBulletHit_ = BuildToneSfx(2350.0f, 720.0f, 0.085f, 0.55f, false, true); // Metallic ricochet
     sfxDmRocket_    = BuildFilteredNoiseSfx(0.32f, 1400.0f, 420.0f, 0.45f, false);
     sfxDmLockOn_    = BuildToneSfx(1680.0f, 1820.0f, 0.055f, 0.25f, false, false);
@@ -422,6 +677,7 @@ void AudioSystem::BuildCombatSfx() {
         const float hz = t < 0.075f ? 1480.0f : 1110.0f, x = std::fmod(t * hz, 1.0f);
         return ((x < 0.5f ? 0.55f : -0.55f) + 0.45f * std::sin(2.0f * PI * hz * 1.5f * t)) * 0.62f * std::min(1.0f, t * 600.0f);
     });
+    sfxWarnMine_    = BuildSfx(0.070f, [](float t, float) { return 0.50f * std::sin(2.0f * PI * 880.0f * t) * std::min(1.0f, t * 400.0f) * (1.0f - t / 0.070f); });
     sfxDmFlares_    = BuildFilteredNoiseSfx(0.38f, 2600.0f, 900.0f, 0.40f, false);
     sfxDmMine_      = BuildToneSfx(520.0f, 340.0f, 0.14f, 0.42f, false, false);
     sfxDmExplosion_ = BuildFilteredNoiseSfx(0.68f, 650.0f, 95.0f, 0.78f, true);
@@ -437,6 +693,7 @@ void AudioSystem::BuildCombatSfx() {
     sfxDmPickup_    = BuildArpeggioSfx(pkNotes, 2, 0.055f, 0.45f);
     const float klNotes[3]  = { 783.99f, 1174.66f, 1567.98f };
     sfxDmKill_      = BuildArpeggioSfx(klNotes, 3, 0.05f, 0.58f);
+    BuildPlaced();
 }
 
 void AudioSystem::Shutdown() {
@@ -446,7 +703,13 @@ void AudioSystem::Shutdown() {
     UnloadAudioStream(synthStream_);
     UnloadSound(sfxMenuClick_);
     UnloadSound(sfxMenuConfirm_);
+    for (auto& p : placed_) { // The copies first: they share the samples of the originals
+        for (auto& c : p.copies) { UnloadSoundAlias(c.dry); UnloadSoundAlias(c.dull); }
+        if (p.ownDull) UnloadSound(p.dull);
+    }
+    placed_.clear();
     ForEachCitySfx([](Sound& s) { UnloadSound(s); });
+    UnloadSound(sfxWarnMine_);
     UnloadSound(sfxDmBulletHit_);
     UnloadSound(sfxDmRocket_);
     UnloadSound(sfxDmLockOn_);
@@ -857,17 +1120,20 @@ void AudioSystem::FillSynthBuffer(int16_t* dst, int frames, float sfxGain, float
 }
 
 void AudioSystem::UpdateDeathmatch(DeathmatchWorld& dm, const Camera3D& listenerCam, const Settings& settings,
-                                   const MusicContext& musicCtx, float frameDt, bool driving, bool isPaused) {
+                                   const MusicContext& musicCtx, float frameDt, bool driving, bool isPaused, bool killVoice) {
     float safeDt = std::clamp(frameDt, 0.0f, 0.1f);
     // Always advance the music context even without an audio device (keeps the track index in sync)
     musicEngine_.UpdateContext(musicCtx, settings, safeDt);
     if (!ready_) return;
 
     const float stateScale = isPaused ? kMusic.pauseVolumeScale : (driving ? 1.0f : kMusic.menuVolumeScale);
-    const float sfxGain = settings.muted ? 0.0f : std::clamp(settings.masterVolume / 100.0f, 0.0f, 1.0f);
+    duck_ += ((killVoice ? 1.0f : 0.0f) - duck_) * std::min(1.0f, safeDt * (killVoice ? 16.0f : 4.0f)); // The fight makes room for the voice of a kill
+    const float sfxGain = settings.muted ? 0.0f : std::clamp(settings.masterVolume / 100.0f, 0.0f, 1.0f) * (1.0f + (kVoice.killSfxDuck - 1.0f) * duck_);
     lastSfxGain_ = sfxGain;
     const float musicGain = settings.muted ? 0.0f
-        : (std::clamp(settings.musicVolume / 100.0f, 0.0f, 1.0f) * stateScale);
+        : (std::clamp(settings.musicVolume / 100.0f, 0.0f, 1.0f) * stateScale * (1.0f + (kVoice.killMusicDuck - 1.0f) * duck_));
+    earPos_   = listenerCam.position;
+    earRight_ = Vector3Normalize(Vector3CrossProduct(Vector3Subtract(listenerCam.target, listenerCam.position), listenerCam.up));
 
     const DmCar& p = dm.GetPlayer();
     const float topSpeed = kDM.archetypes[static_cast<int>(p.archetype)].topSpeed;
@@ -906,10 +1172,9 @@ void AudioSystem::UpdateDeathmatch(DeathmatchWorld& dm, const Camera3D& listener
             PlaySfx(sfxGatling_[static_cast<size_t>(shotCount_ % kGatlingVariants)], 0.50f, 1.0f + vary + p.gatlingHeat * 0.0008f);
             if (shotCount_ % 3 == 0) PlaySfx(sfxCase_[static_cast<size_t>((shotCount_ / 3) % 3)], 0.16f, 1.0f + 2.0f * vary);
         }
-        if (ev.gatlingGain > 0.01f) { // Other cannons: closer = louder and sharper
+        for (int i = 0; i < ev.gatling.count; ++i) { // Other cannons
             ++shotCount_;
-            if (ev.gatlingFar < 0.30f) PlaySfx(sfxGatling_[static_cast<size_t>(shotCount_ % kGatlingVariants)], 0.42f * ev.gatlingGain, 0.93f + vary);
-            else                       PlaySfx(sfxGatlingFar_[static_cast<size_t>(shotCount_ % kGatlingFar)], 0.70f * ev.gatlingGain, 1.0f + vary);
+            PlayAt(sfxGatling_[static_cast<size_t>(shotCount_ % kGatlingVariants)], ev.gatling.at[i], kDM.reachShot, 0.50f, 0.95f + vary);
         }
         if (ev.pedHit) PlaySfx(sfxPedHit_[static_cast<size_t>(GetRandomValue(0, 1))], 0.75f, 1.0f + 3.0f * vary);
         if ((ev.pedScream || ev.pedHit) && screamWait_ <= 0.0f) {
@@ -917,7 +1182,11 @@ void AudioSystem::UpdateDeathmatch(DeathmatchWorld& dm, const Camera3D& listener
             PlayCry(ev, listenerCam);
         }
         // Missile alarm: slow and dry while aimed at, two harsh tones closer and closer together once it flies
-        const DeathmatchWorld::MissileThreat th = dm.GetMissileThreat();
+        DeathmatchWorld::MissileThreat th = dm.GetMissileThreat();
+        if (const DeathmatchWorld::MortarThreat sh = dm.IsMatchOver() ? DeathmatchWorld::MortarThreat{} : dm.GetMortarThreat(dm.GetLocalPlayerIndex()); sh.count > 0) { // Same alarm for a mortar shell
+            th.eta    = th.chased ? std::min(th.eta, sh.eta) : sh.eta;
+            th.chased = true;
+        }
         warnWait_ = std::max(0.0f, warnWait_ - safeDt);
         if (th.chased && !wasChased_) warnWait_ = 0.0f;
         wasChased_ = th.chased;
@@ -925,38 +1194,48 @@ void AudioSystem::UpdateDeathmatch(DeathmatchWorld& dm, const Camera3D& listener
         else if (warnWait_ <= 0.0f && th.locking) { PlaySfx(sfxWarnLock_, 0.50f, 1.0f + 0.12f * th.lockProg); warnWait_ = th.lockProg >= 0.99f ? 0.17f : 0.52f - 0.25f * th.lockProg; }
         if (ev.nearMiss)   PlaySfx(sfxNearMiss_, 0.70f, 1.0f + 3.0f * vary);
         if (ev.nitroStart) PlaySfx(sfxNitro_, 0.70f);
-        if (ev.ballDrop)   PlaySfx(sfxBallDrop_, 0.75f);
-        if (ev.ballHit)    PlaySfx(sfxBallHit_, 0.90f);
+        // A mine straight ahead: a small soft beep, quicker as it gets closer
+        const float mineEta = th.chased ? 99.0f : dm.GetMineThreat();
+        mineWait_ = std::max(0.0f, mineWait_ - safeDt);
+        if (mineEta < 90.0f && mineWait_ <= 0.0f) { PlaySfx(sfxWarnMine_, kAudio.mineBeep); mineWait_ = std::clamp(0.11f + 0.22f * mineEta, 0.13f, 0.50f); }
+        PlayAll(ev.ballDrop, kDM.reachShot, sfxBallDrop_, 0.75f);
+        PlayAll(ev.ballHit, kDM.reachShot, sfxBallHit_, 0.90f);
         if (ev.countTick) PlaySfx(sfxDmLockOn_, 0.75f, 0.70f);
         if (ev.countGo)   { PlaySfx(sfxDmLockOn_, 0.90f, 1.40f); PlaySfx(sfxDmKill_, 0.55f, 1.25f); }
-        if (ev.hookFire)      { PlaySfx(sfxDmMine_, 0.80f, 1.55f); PlaySfx(sfxNearMiss_, 0.55f, 0.75f); }
-        if (ev.abilityCharge) PlaySfx(sfxNitro_, 0.32f, 1.7f);
-        if (ev.tankerHorn) PlaySfx(sfxHorn_, 0.50f);
+        PlayAll(ev.hookFire, kDM.reachShot, sfxDmMine_, 0.80f, 1.55f);
+        PlayAll(ev.hookFire, kDM.reachShot, sfxNearMiss_, 0.55f, 0.75f);
+        PlayAll(ev.abilityCharge, kDM.reachSmall, sfxNitro_, 0.32f, 1.7f);
+        PlayAll(ev.tankerHorn, kDM.reachShot, sfxHorn_, 0.50f);
+        if (ev.tankerCall) PlaySfx(sfxHorn_, 0.50f);
+        for (int i = 0; i < ev.horn.count; ++i) PlayAt(sfxCarHorn_[HornSlot(ev.horn.what[i])], ev.horn.at[i], kDM.reachHorn, 0.70f);
         if (ev.bulletHit)        PlaySfx(sfxDmBulletHit_, 0.70f, 0.82f + 0.01f * static_cast<float>(GetRandomValue(0, 36)));
-        if (ev.rocketFire)       PlaySfx(sfxDmRocket_, 0.65f);
+        PlayAll(ev.rocketFire, kDM.reachShot, sfxDmRocket_, 0.65f);
         if (ev.lockOnTick)       PlaySfx(sfxDmLockOn_, 0.35f);
-        if (ev.missileFire)      PlaySfx(sfxDmMissile_, 0.72f);
-        if (ev.flaresDeploy)     PlaySfx(sfxDmFlares_, 0.62f);
-        if (ev.mineDrop)         PlaySfx(sfxDmMine_, 0.55f);
-        if (ev.explosion)        PlaySfx(sfxDmExplosion_, 0.82f);
-        if (ev.chainExplosion)   PlaySfx(sfxDmChain_, 0.90f);
-        if (ev.buildingCollapse) PlaySfx(sfxDmCollapse_, 0.95f);
-    if (ev.buildingTremble)  PlaySfx(sfxDmTremble_, 0.70f);
-        if (ev.empPulse)         PlaySfx(sfxDmEmp_, 0.80f);
-        if (ev.swap)             { PlaySfx(sfxDmEmp_, 0.60f, 1.65f); PlaySfx(sfxNearMiss_, 0.80f, 0.60f); }
+        PlayAll(ev.missileFire, kDM.reachShot, sfxDmMissile_, 0.72f);
+        PlayAll(ev.flaresDeploy, kDM.reachSmall, sfxDmFlares_, 0.62f);
+        PlayAll(ev.mineDrop, kDM.reachSmall, sfxDmMine_, 0.55f);
+        PlayAll(ev.explosion, kDM.reachBlast, sfxDmExplosion_, 0.82f, 1.0f + 2.0f * vary);
+        PlayAll(ev.chainExplosion, kDM.reachBlast, sfxDmChain_, 0.90f, 1.0f + 2.0f * vary);
+        PlayAll(ev.buildingCollapse, kDM.reachCollapse, sfxDmCollapse_, 0.95f);
+        PlayAll(ev.buildingTremble, kDM.reachCollapse, sfxDmTremble_, 0.70f);
+        PlayAll(ev.empPulse, kDM.reachBlast, sfxDmEmp_, 0.80f);
+        PlayAll(ev.swap, kDM.reachShot, sfxDmEmp_, 0.60f, 1.65f);
+        PlayAll(ev.swap, kDM.reachShot, sfxNearMiss_, 0.80f, 0.60f);
         if (ev.strikeAlarm)      { PlaySfx(sfxWarnMissile_, 0.95f, 0.55f); PlaySfx(sfxDmBlackout_, 0.80f, 0.70f); }
-        if (ev.strikeHit)        { PlaySfx(sfxDmExplosion_, 1.0f, 0.60f); PlaySfx(sfxDmNitroRam_, 0.55f, 0.55f); }
+        PlayAll(ev.strikeHit, kDM.reachCollapse, sfxDmExplosion_, 1.0f, 0.60f);
+        PlayAll(ev.strikeHit, kDM.reachCollapse, sfxDmNitroRam_, 0.55f, 0.55f);
         if (ev.potatoStick)      PlaySfx(sfxDmMine_, 0.85f, 1.30f);
         if (ev.potatoTick)       PlaySfx(sfxWarnLock_, 0.60f, 1.35f);
-        if (ev.vortexOpen)       { PlaySfx(sfxDmEmp_, 0.75f, 0.45f); PlaySfx(sfxDmTremble_, 0.60f, 0.80f); }
-        if (ev.ghostOn)          PlaySfx(sfxDmEmp_, 0.45f, 2.10f);
-        if (ev.nitroRamStart)    PlaySfx(sfxDmNitroRam_, 0.78f);
+        PlayAll(ev.vortexOpen, kDM.reachBlast, sfxDmEmp_, 0.75f, 0.45f);
+        PlayAll(ev.vortexOpen, kDM.reachBlast, sfxDmTremble_, 0.60f, 0.80f);
+        PlayAll(ev.ghostOn, kDM.reachSmall, sfxDmEmp_, 0.45f, 2.10f);
+        PlayAll(ev.nitroRamStart, kDM.reachShot, sfxDmNitroRam_, 0.78f);
         if (ev.blackoutStart)    PlaySfx(sfxDmBlackout_, 0.85f);
         if (ev.orbitalDrop)      PlaySfx(sfxDmOrbital_, 0.78f);
         if (ev.quake)            { PlaySfx(sfxDmTremble_, 1.0f, 0.62f); PlaySfx(sfxDmCollapse_, 0.45f, 0.55f); }
         if (ev.convoy)           PlaySfx(sfxHorn_, 0.55f, 0.72f);
         if (ev.overdrive)        { PlaySfx(sfxNitro_, 0.85f, 0.8f); PlaySfx(sfxDmNitroRam_, 0.55f, 1.2f); }
-        if (ev.slam)             PlaySfx(sfxBallHit_, 0.80f, 1.55f);
+        PlayAll(ev.slam, kDM.reachSmall, sfxBallHit_, 0.80f, 1.55f);
         if (ev.pickup)           PlaySfx(sfxDmPickup_, 0.62f);
         if (ev.killConfirm)      PlaySfx(sfxDmKill_, 0.78f);
     }

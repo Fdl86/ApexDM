@@ -130,62 +130,6 @@ struct LowPolyBuilder {
                        { -outwardHint.x, outwardHint.y, outwardHint.z });
     }
 
-    // Sculpted automotive body loft between a sequence of BodySlices ordered from rear (-Z) to front (+Z)
-    void AddBodyLoft(const BodySlice* slices, int count, bool capRear = true, bool capFront = true) {
-        if (count < 2) return;
-
-        auto makeRing = [](const BodySlice& s) -> std::array<Vector3, 10> {
-            return {{
-                {  0.0f,  s.yBot,   s.z },
-                {  s.wBot, s.yBot,  s.z },
-                {  s.wLow, s.yLow,  s.z },
-                {  s.wMid, s.yMid,  s.z },
-                {  s.wTop, s.yTop,  s.z },
-                {  0.0f,  s.yCrown, s.z },
-                { -s.wTop, s.yTop,  s.z },
-                { -s.wMid, s.yMid,  s.z },
-                { -s.wLow, s.yLow,  s.z },
-                { -s.wBot, s.yBot,  s.z }
-            }};
-        };
-
-        for (int s = 0; s < count - 1; ++s) {
-            auto r0 = makeRing(slices[s]);
-            auto r1 = makeRing(slices[s + 1]);
-            Vector3 cMid{
-                0.0f,
-                0.25f * (slices[s].yBot + slices[s].yCrown + slices[s + 1].yBot + slices[s + 1].yCrown),
-                0.5f * (slices[s].z + slices[s + 1].z)
-            };
-            for (int k = 0; k < 10; ++k) {
-                int kn = (k + 1) % 10;
-                Vector3 qMid{
-                    (r0[k].x + r0[kn].x + r1[kn].x + r1[k].x) * 0.25f,
-                    (r0[k].y + r0[kn].y + r1[kn].y + r1[k].y) * 0.25f,
-                    (r0[k].z + r0[kn].z + r1[kn].z + r1[k].z) * 0.25f
-                };
-                Vector3 hint = Vector3Subtract(qMid, cMid);
-                if (k == 0 || k == 9) hint.y -= 0.5f;
-                AddQuadOutward(r0[k], r0[kn], r1[kn], r1[k], hint);
-            }
-        }
-
-        if (capRear) {
-            auto r0 = makeRing(slices[0]);
-            Vector3 c0{ 0.0f, 0.5f * (slices[0].yBot + slices[0].yCrown), slices[0].z };
-            for (int k = 0; k < 10; ++k) {
-                AddTriOutward(c0, r0[k], r0[(k + 1) % 10], { 0.0f, 0.0f, -1.0f });
-            }
-        }
-        if (capFront) {
-            auto rF = makeRing(slices[count - 1]);
-            Vector3 cF{ 0.0f, 0.5f * (slices[count - 1].yBot + slices[count - 1].yCrown), slices[count - 1].z };
-            for (int k = 0; k < 10; ++k) {
-                AddTriOutward(cF, rF[k], rF[(k + 1) % 10], { 0.0f, 0.0f, 1.0f });
-            }
-        }
-    }
-
     // Curved wheel-arch fender flare wrapping cleanly OVER a wheel at (wheelZ, wheelY) with zero tire intersection!
     void AddMirroredWheelArch(float wheelZ, float wheelY, float innerR, float outerR,
                               float xInner, float xOuter, float yMinClamp,
@@ -233,33 +177,6 @@ struct LowPolyBuilder {
             if (i == segs - 1) {
                 AddMirroredQuadOutward(p1iO, p1iI, p1oI, p1oO, { 0.0f, -0.5f, -1.0f });
             }
-        }
-    }
-
-    // Contour-following racing stripe strictly proud (+yLift) of a BodySlice loft (0 z-fighting, tapers cleanly with wTop!)
-    // fracInner & fracOuter are fractions in [0..0.95] of each slice's wTop; automatically mirrored across x=0 so it follows the yCrown ridge!
-    void AddLoftStripe(const BodySlice* slices, int startIdx, int endIdx,
-                       float fracInner, float fracOuter, float yLift) {
-        auto evalY = [](const BodySlice& s, float frac) -> float {
-            float t = std::clamp(frac, 0.0f, 1.0f);
-            return s.yCrown + (s.yTop - s.yCrown) * t;
-        };
-        for (int i = startIdx; i < endIdx; ++i) {
-            const BodySlice& s0 = slices[i];
-            const BodySlice& s1 = slices[i + 1];
-            float x0In  = s0.wTop * fracInner;
-            float x0Out = s0.wTop * fracOuter;
-            float x1In  = s1.wTop * fracInner;
-            float x1Out = s1.wTop * fracOuter;
-            float y0In  = evalY(s0, fracInner) + yLift;
-            float y0Out = evalY(s0, fracOuter) + yLift;
-            float y1In  = evalY(s1, fracInner) + yLift;
-            float y1Out = evalY(s1, fracOuter) + yLift;
-            Vector3 p00{ x0In,  y0In,  s0.z };
-            Vector3 p01{ x0Out, y0Out, s0.z };
-            Vector3 p11{ x1Out, y1Out, s1.z };
-            Vector3 p10{ x1In,  y1In,  s1.z };
-            AddMirroredQuadOutward(p00, p01, p11, p10, { 0.0f, 1.0f, 0.0f });
         }
     }
 

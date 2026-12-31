@@ -8,12 +8,14 @@ set "RAYLIB_SRC=%ROOT%deps\raylib-5.5\src"
 set "SRC_DIR=%ROOT%src"
 set "EOS_INC=%ROOT%deps\eos\SDK\Include"
 set "EOS_DLL=%ROOT%deps\eos\SDK\Bin\EOSSDK-Win64-Shipping.dll"
+:: xaudio2_9redist.dll (voix) : placee dans game.exe par voice.cpp
+set "EOS_X64=%ROOT%deps\eos\SDK\Bin\x64"
 set "BUILD_DIR=%ROOT%build"
 set "RL_OBJ_DIR=%BUILD_DIR%\raylib_obj"
 set "APP_OBJ_DIR=%BUILD_DIR%\obj"
 set "DIST_DIR=%ROOT%dist"
 set "TEMP_DIR=%ROOT%.temp"
-set "MODULES=persistence input city_arena city_ground city_buildings city_life city_events abilities rare_weapons launchers facades car_look vehicle_build vehicles prop_models deathmatch deathmatch_tests music audio loading gfx bc7decomp realism renderer screen_blood benchmark net profile update prepare hud main"
+set "MODULES=persistence input city_arena city_ground city_buildings city_life city_events abilities rare_weapons mortar launchers facades car_look vehicle_build accessories vehicles prop_models deathmatch deathmatch_tests music audio loading gfx bc7decomp realism renderer screen_blood benchmark voice net profile update prepare hud main"
 
 :: Verification des prerequis locaux
 if not exist "%W64_BIN%\g++.exe" (
@@ -90,7 +92,7 @@ echo [2/3] Compilation des sources C++...
 set "OBJ_LIST="
 set "EOS_FLAGS="
 if exist "%EOS_INC%\eos_sdk.h" (
-    set "EOS_FLAGS=-DHAVE_EOS_SDK=1 -I"%EOS_INC%""
+    set "EOS_FLAGS=-DHAVE_EOS_SDK=1 -I"%EOS_INC%" -I"%EOS_X64%" -Wa,-I"%EOS_X64%""
     echo   [INFO] EOS SDK detecte dans deps\eos\SDK\Include
 ) else (
     echo   [INFO] EOS SDK non detecte ^(compilation sans EOS^).

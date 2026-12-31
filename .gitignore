@@ -1,8 +1,7 @@
 # Outils portables et bibliotheques : setup.cmd les retelecharge
 tools/
-deps/*
-# SDK Epic : seule la version chiffree est publiee (voir dev/epic_sdk.ps1)
-!deps/epic_sdk.bin
+# SDK Epic : seule la version chiffree est publiee, dev/epic_sdk.bin (voir dev/epic_sdk.ps1)
+deps/
 
 # Produits de la compilation, jeu et sauvegardes (toutes les copies de dist)
 build/

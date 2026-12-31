@@ -22,6 +22,9 @@ struct CarLook {
     float wear       = 0.2f;   // Dirt, rust and stone chips
     float seed       = 0.0f;   // Offsets the noise of the pattern
 
+    int   finish     = 0;      // Special paint (uCarPaint.z): 0 none, 1 carbon, 2 chameleon, 3 neon, 4 chrome, 5 gold, 6 lava, 7 galaxy, 8 flag, 9 disco ball, 10 cow, 11 watermelon, 12 cheese, 13 zebra
+    int   country    = 0;      // Of the flag
+    int   body       = 0;      // Silhouette, see CarBodyName. Looks only: the hits never read it
     int   front      = 0;      // 0 spiked bar, 1 plough, 2 bull bar + winch, 3 vertical blades
     int   rear       = 0;      // 0 ducktail, 1 GT wing, 2 twin deck, 3 cargo rack + spare wheel
     int   hood       = 0;      // 0 vents, 1 scoop, 2 blower, 3 power dome
@@ -39,9 +42,11 @@ struct CarLook {
     float cabShift   = 0.0f;   // Cabin moved forwards or backwards (m)
 };
 
-// look: style number, plus kLookSpikes when the spiked bumper is mounted
-CarLook     MakeCarLook(DmArchetype arch, int look);
-std::string CarLookName(DmArchetype arch, int look); // "ROUGE / NOIR - CAMOUFLAGE"
-std::string CarLookGear(DmArchetype arch, int look); // "Lame, aileron GT, compresseur"
+// look: style number, plus kLookSpikes when the spiked bumper is mounted, plus the silhouette (kLookBodyShift)
+CarLook     MakeCarLook(DmArchetype arch, LookCode look);
+const char* CountryName(int country);                // "FRANCE"
+const char* CarBodyName(DmArchetype arch, int body); // "PICK-UP"
+std::string CarLookName(DmArchetype arch, LookCode look); // "ROUGE / NOIR - CAMOUFLAGE"
+std::string CarLookGear(DmArchetype arch, LookCode look); // "Lame, aileron GT, compresseur"
 
 } // namespace game

@@ -43,7 +43,7 @@ inline Vector2 RoundSquareNormal(float u, float v, float half, float corner) {
 }
 
 inline float RingDist(float u, float v)  { return RoundSquareDist(u, v, kDM.ringRoadRadius, kRingCorner); }
-inline float LimitDist(float u, float v) { return RoundSquareDist(u, v, kDM.arenaHalfExtent, kLimitCorner); }
+inline constexpr float kEdgeCore = 446.0f; // The outermost avenue and the ring road above it always stay inside the city limit
 
 // Position relative to the closest side of the ring road: a = along the side, lat = distance from the center
 struct SidePos { float a, lat; bool domU; };

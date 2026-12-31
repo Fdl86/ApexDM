@@ -24,6 +24,9 @@ struct ControlInput {
     bool  firePrimary    = false; // Held (gatling)
     bool  fireSecondary  = false; // Rising edge (secondary weapon)
     bool  useFlares      = false; // Rising edge (countermeasures)
+    bool  horn           = false; // Rising edge
+    bool  talk           = false; // Held: push to talk
+    bool  cutMic         = false; // Rising edge: microphone cut or given back
 
     // Menu navigation
     bool  menuUp         = false;

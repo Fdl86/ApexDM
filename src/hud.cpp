@@ -28,7 +28,6 @@ struct UiPalette {
     Color bgSubCard   = {  19,  28,  46, 210 };
     Color bgRow       = {  15,  23,  38, 158 };
     Color bgRowHover  = {  28,  44,  72, 214 };
-    Color bgControl   = {  22,  32,  52, 224 };
     Color bgBackdrop  = {   5,   9,  16, 168 };
 
     // Edges, highlights & shadows
@@ -332,8 +331,17 @@ void DrawArrowPair(Rectangle leftR, Rectangle rightR, bool rowSel, Vector2 mouse
 
 // Implemented in hud_deathmatch.inl (included at the end of this file)
 void DrawCityPlan(Rectangle box, DmCity city, uint32_t seed);
+void DrawCenteredCrisp(const char* txt, float cx, float y, int font, Color c, float alpha, int thick);
+const char* VoiceModeLabel(VoiceMode m); // hud_voice.inl
+Rectangle VoiceTabArea(const struct MainMenuLayout& L);
 void DmFormatText(DmWinFormat f, int timeSec, int kills, char* buf, size_t n);
 int  CyclePreset(int cur, const int* values, int count, int delta);
+
+// Another city always comes with another plan, also when coming back to a city already seen
+void CycleCity(Settings& s, int delta) {
+    s.dmCity     = static_cast<DmCity>((static_cast<int>(s.dmCity) + delta + kDmCityCount) % kDmCityCount); // The weather stays the chosen one
+    s.dmCitySeed = NextCitySeed(s.dmCitySeed, static_cast<uint32_t>(GetRandomValue(0, 0x7FFFFFFF)));
+}
 
 // ============================================================================
 // Menu Row Enums & Responsive Layout Helpers
@@ -344,7 +352,9 @@ enum MainRow : int {
     RowMulti,
     RowOptions,
     RowQuit,
-    RowCount
+    RowCount,
+    RowPilot = RowCount, // Card of the pilot, below the lines
+    RowCountAll
 };
 
 // Options of the "Graphismes" and "Affichage" tabs, also used by the pause menu
@@ -577,6 +587,7 @@ enum PauseRow : int {
     PauseSfxVol,
     PauseMusicVol,
     PauseMusicNext,
+    PauseVoice,
     PauseReturnMenu,
     PauseRowCount
 };
@@ -635,12 +646,16 @@ Rectangle MainRowRect(const MainMenuLayout& L, int row) {
     return Rectangle{ L.rowX, L.cardsY + static_cast<float>(row) * L.mainRowStep, L.rowW, L.mainRowH };
 }
 
+Rectangle PilotCardRect(const MainMenuLayout& L) { // One more line of the main menu: opens the Garage
+    return Rectangle{ L.rowX, L.cardsY + static_cast<float>(RowPilot) * L.mainRowStep + 6.0f * L.m.scale, L.rowW, std::round(84.0f * L.m.scale) };
+}
+
 Rectangle OptTabRect(const MainMenuLayout& L, int tab) {
-    static constexpr int kPlace[4] = { 0, 2, 3, 1 }; // Graphismes, Affichage, Audio, Controles
-    const float gap = std::round(6.0f * L.m.scale);
-    const float w   = (L.rowW - gap * 3.0f) / 4.0f;
+    static constexpr int kPlace[5] = { 0, 2, 4, 1, 3 }; // Graphismes, Affichage, Audio, Voix, Controles
+    const float gap = std::round(5.0f * L.m.scale);
+    const float w   = (L.rowW - gap * 4.0f) / 5.0f;
     const float h   = std::clamp(std::round(32.0f * L.m.scale), 28.0f, 40.0f);
-    return Rectangle{ L.rowX + static_cast<float>(kPlace[tab & 3]) * (w + gap), L.cardsY, w, h };
+    return Rectangle{ L.rowX + static_cast<float>(kPlace[tab]) * (w + gap), L.cardsY, w, h };
 }
 
 int OptRowCount(int tab) {
@@ -724,8 +739,9 @@ const char* MainRowHelp(int row) {
     switch (row) {
         case RowStart:   return "Choix du vehicule, de la ville, de l'ambiance et des regles, puis combat contre les IA.";
         case RowMulti:   return "Le multijoueur en ligne et LAN arrivera dans une prochaine version.";
-        case RowOptions: return "Graphismes, audio & musique (43 pistes) et controles clavier / manette.";
+        case RowOptions: return "Graphismes, audio & musique (43 pistes), voix entre joueurs et controles clavier / manette.";
         case RowQuit:    return "Ferme l'application.";
+        case RowPilot:   return "Garage : apparence, peinture, accessoire, klaxon et effet de kill de chacun des trois vehicules.";
         default:         return "";
     }
 }
@@ -768,6 +784,11 @@ void HudAndMenus::ResetSelection() {
     rebindingRow_   = -1;
     overlayFade_    = 0.0f;
     draggingSlider_ = -1;
+    voicePanel_     = voiceShot_ == 2;
+    voiceIdx_       = 0;
+    voiceDrag_      = -1;
+    voiceAskIdx_    = 2;
+    voiceAskTime_   = 0.0f;
     mpIdx_          = 0;
     lobbyIdx_       = 0;
     pauseIdx_       = 0;
@@ -784,8 +805,8 @@ void HudAndMenus::UpdateMusicToast(float dt) {
     uiTime_ += cdt;
     overlayFade_ = std::min(1.0f, overlayFade_ + cdt * 5.8f);
 
-    static constexpr float kPlace[4] = { 0.0f, 2.0f, 3.0f, 1.0f };
-    tabAnim_ += (kPlace[optionsTab_ & 3] - tabAnim_) * std::min(1.0f, cdt * 14.0f);
+    static constexpr float kPlace[5] = { 0.0f, 2.0f, 4.0f, 1.0f, 3.0f };
+    tabAnim_ += (kPlace[optionsTab_] - tabAnim_) * std::min(1.0f, cdt * 14.0f);
 
     noticeTimer_ = std::max(0.0f, noticeTimer_ - cdt);
     if (musicToastTimer_ > 0.0f) {
@@ -1168,15 +1189,17 @@ MenuAction HudAndMenus::UpdateMainMenu(const ControlInput& input, Settings& s, b
 
         // Tab switch via Tab key or clicking tab header
         if (IsKeyPressed(KEY_TAB)) {
-            static constexpr int kNext[4] = { 3, 2, 0, 1 };
-            optionsTab_ = kNext[optionsTab_ & 3];
+            static constexpr int kNext[5] = { 3, 4, 0, 1, 2 };
+            optionsTab_ = kNext[optionsTab_];
             optionsIdx_ = 0;
+            voiceIdx_   = 0;
+            voiceDrag_  = -1;
             draggingSlider_ = -1;
             outClickSfx = true;
             return MenuAction::None;
         }
         if (mouseClick) {
-            for (int t = 0; t < 4; ++t) {
+            for (int t = 0; t < 5; ++t) {
                 if (CheckCollisionPointRec(mp, OptTabRect(L, t))) {
                     if (optionsTab_ != t) {
                         optionsTab_ = t;
@@ -1200,6 +1223,13 @@ MenuAction HudAndMenus::UpdateMainMenu(const ControlInput& input, Settings& s, b
             overlayFade_ = 0.0f;
             outClickSfx = true;
             return MenuAction::None;
+        }
+
+        if (optionsTab_ == 4) {
+            bool leave = false;
+            const MenuAction act = UpdateVoicePage(VoiceTabArea(L), input, s, nullptr, outClickSfx, leave);
+            if (leave) inOptionsMenu_ = false;
+            return act;
         }
 
         const int rowCount = OptRowCount(optionsTab_);
@@ -1397,11 +1427,11 @@ MenuAction HudAndMenus::UpdateMainMenu(const ControlInput& input, Settings& s, b
         outClickSfx = true;
         return ChangeOption(s, id, delta);
     }
-    if (input.menuUp)   { mainIdx_ = (mainIdx_ - 1 + RowCount) % RowCount; outClickSfx = true; }
-    if (input.menuDown) { mainIdx_ = (mainIdx_ + 1) % RowCount; outClickSfx = true; }
+    if (input.menuUp)   { mainIdx_ = (mainIdx_ - 1 + RowCountAll) % RowCountAll; outClickSfx = true; }
+    if (input.menuDown) { mainIdx_ = (mainIdx_ + 1) % RowCountAll; outClickSfx = true; }
     bool confirm = input.menuConfirm;
-    for (int i = 0; i < RowCount; ++i) {
-        if (!CheckCollisionPointRec(mp, MainRowRect(L, i))) continue;
+    for (int i = 0; i < RowCountAll; ++i) {
+        if (!CheckCollisionPointRec(mp, i == RowPilot ? PilotCardRect(L) : MainRowRect(L, i))) continue;
         if (mouseMoved) mainIdx_ = i;
         if (mouseClick) { mainIdx_ = i; confirm = true; }
         break;
@@ -1420,6 +1450,8 @@ MenuAction HudAndMenus::UpdateMainMenu(const ControlInput& input, Settings& s, b
             overlayFade_   = 0.0f;
             outClickSfx    = true;
             return MenuAction::None;
+        case RowPilot:
+            return MenuAction::OpenGarage;
         case RowQuit:
             return MenuAction::QuitApp;
         default:
@@ -1451,12 +1483,12 @@ void HudAndMenus::DrawMainMenu(const Settings& s, const PlayerProfile& profile) 
         DrawGlassCard({ L.leftPanelX, L.leftPanelY, L.leftPanelW, L.leftPanelH },
                       0.04f, kUi.bgDeep, kUi.borderSubtle, accent, true, 1.0f, true);
         const float fade = overlayFade_;
-        const char* tabLabels[4] = { "GRAPHISMES", "AUDIO", "CONTROLES", "AFFICHAGE" };
-        for (int t = 0; t < 4; ++t) {
+        const char* tabLabels[5] = { "GRAPHISMES", "AUDIO", "CONTROLES", "AFFICHAGE", "VOIX" };
+        for (int t = 0; t < 5; ++t) {
             Rectangle tr = OptTabRect(L, t);
             bool active = (optionsTab_ == t);
             bool hov = CheckCollisionPointRec(mouse, tr);
-            Color tabAccent = (t == 1) ? kUi.magenta : ((t == 2) ? kUi.gold : kUi.info);
+            Color tabAccent = (t == 4) ? kUi.emerald : (t == 1) ? kUi.magenta : ((t == 2) ? kUi.gold : kUi.info);
             Color bg = active ? Color{ tabAccent.r, tabAccent.g, tabAccent.b, 54 }
                      : (hov ? kUi.bgRowHover : kUi.bgRow);
             DrawRectangleRounded(tr, 0.24f, 6, WithAlpha(bg, fade));
@@ -1477,7 +1509,7 @@ void HudAndMenus::DrawMainMenu(const Settings& s, const PlayerProfile& profile) 
             Rectangle t1 = OptTabRect(L, 3); // Second place
             float step = t1.x - t0.x;
             float ux = t0.x + tabAnim_ * step;
-            Color ac = (optionsTab_ == 1) ? kUi.magenta : ((optionsTab_ == 2) ? kUi.gold : kUi.info);
+            Color ac = (optionsTab_ == 4) ? kUi.emerald : (optionsTab_ == 1) ? kUi.magenta : ((optionsTab_ == 2) ? kUi.gold : kUi.info);
             DrawRectangleRounded({ ux + 8.0f, t0.y + t0.height - 3.0f, t0.width - 16.0f, 3.0f }, 0.5f, 4, WithAlpha(ac, fade));
         }
 
@@ -1655,6 +1687,8 @@ void HudAndMenus::DrawMainMenu(const Settings& s, const PlayerProfile& profile) 
                               nHov ? kUi.magenta : Color{ 168, 42, 138, 195 },
                               nHov ? WHITE : kUi.magenta, WHITE, fade);
             }
+        } else if (optionsTab_ == 4) {
+            DrawVoicePage(VoiceTabArea(L), s, nullptr);
         } else {
             // GRAPHISMES and AFFICHAGE
             drawOptSec(0, optionsTab_ == 0 ? "NIVEAU" : "EN JEU", kUi.info);
@@ -1692,7 +1726,7 @@ void HudAndMenus::DrawMainMenu(const Settings& s, const PlayerProfile& profile) 
         DmFormatText(s.dmFormat, s.dmTimeLimitSec, s.dmKillLimit, fmt, sizeof(fmt));
         std::snprintf(sub[RowStart],   sizeof(sub[0]), "%s  |  %d vehicules  |  %s", DmArchetypeLabel(s.dmVehicleArchetype), s.dmBotCount, fmt);
         std::snprintf(sub[RowMulti],   sizeof(sub[0]), "%s", kMultiplayerEnabled ? "En ligne et reseau local" : "Indisponible");
-        std::snprintf(sub[RowOptions], sizeof(sub[0]), "Graphismes, audio, controles");
+        std::snprintf(sub[RowOptions], sizeof(sub[0]), "Graphismes, audio, voix, controles");
         std::snprintf(sub[RowQuit],    sizeof(sub[0]), "Retour a Windows");
 
         for (int i = 0; i < RowCount; ++i) {
@@ -1720,18 +1754,27 @@ void HudAndMenus::DrawMainMenu(const Settings& s, const PlayerProfile& profile) 
         // Pilot card: level, rank and career
         const int level = GetDriverLevel(profile.xp);
         const int lo = GetXpForLevel(level), hi = std::max(lo + 1, GetXpForLevel(level + 1));
-        const float py = L.cardsY + static_cast<float>(RowCount) * L.mainRowStep + 6.0f * sc;
-        const float ph = std::round(84.0f * sc);
-        DrawGlassCard({ L.rowX, py, L.rowW, ph }, 0.10f, kUi.bgPanel, kUi.borderSubtle, kUi.gold, false, 1.0f, true);
+        const Rectangle card = PilotCardRect(L);
+        const float py = card.y;
+        const bool cardSel = mainIdx_ == RowPilot, top = level >= kDriverLevelMax;
+        DrawGlassCard(card, 0.10f, cardSel ? Color{ 62, 50, 22, 236 } : kUi.bgPanel, cardSel ? WHITE : Color{ kUi.gold.r, kUi.gold.g, kUi.gold.b, 120 }, kUi.gold, false, 1.0f, true);
+        const uint64_t fresh = GetNewPerks(profile);
+        int freshCount = 0;
+        for (int i = 0; i < GetPerkTableSize(); ++i) freshCount += static_cast<int>((fresh >> i) & 1u);
         char buf[96];
         std::snprintf(buf, sizeof(buf), "%s  -  NIVEAU %d", s.playerName, level);
         DrawTextFitted(buf, static_cast<int>(L.rowX + 20.0f * sc), static_cast<int>(py + 12.0f * sc), static_cast<int>(L.rowW * 0.55f), 16, 11, WHITE, true, 1);
         DrawTextRightFitted(GetDriverRankTitle(level), static_cast<int>(L.rowX + L.rowW - 14.0f * sc), static_cast<int>(py + 13.0f * sc),
                             static_cast<int>(L.rowW * 0.38f), 14, 10, kUi.gold, true, 1);
         DrawSegmentedStatBar({ L.rowX + 20.0f * sc, py + 38.0f * sc, L.rowW - 34.0f * sc, 8.0f * sc },
-                             static_cast<float>(profile.xp - lo) / static_cast<float>(hi - lo), 24, kUi.gold);
-        std::snprintf(buf, sizeof(buf), "%d combats   |   %d victoires   |   %d kills   |   %d / %d XP", profile.matches, profile.wins, profile.kills, profile.xp - lo, hi - lo);
-        DrawTextFitted(buf, static_cast<int>(L.rowX + 20.0f * sc), static_cast<int>(py + 58.0f * sc), static_cast<int>(L.rowW - 34.0f * sc), 12, 10, kUi.textSecondary);
+                             top ? 1.0f : static_cast<float>(profile.xp - lo) / static_cast<float>(hi - lo), 24, kUi.gold);
+        if (top) std::snprintf(buf, sizeof(buf), "%d victoires   |   %d kills   |   niveau maximum", profile.wins, profile.kills);
+        else     std::snprintf(buf, sizeof(buf), "%d victoires   |   %d kills   |   %d / %d XP", profile.wins, profile.kills, profile.xp - lo, hi - lo);
+        const float badgeW = std::round(150.0f * sc), badgeH = std::round(22.0f * sc);
+        DrawTextFitted(buf, static_cast<int>(L.rowX + 20.0f * sc), static_cast<int>(py + 58.0f * sc), static_cast<int>(L.rowW - badgeW - 44.0f * sc), 12, 10, kUi.textSecondary);
+        char badge[40];
+        std::snprintf(badge, sizeof(badge), freshCount > 1 ? "GARAGE : %d NOUVEAUTES" : (freshCount == 1 ? "GARAGE : %d NOUVEAUTE" : "GARAGE  >>"), freshCount);
+        DrawPillBadge({ L.rowX + L.rowW - badgeW - 12.0f * sc, py + 53.0f * sc, badgeW, badgeH }, badge, 12, freshCount ? Color{ 150, 104, 16, 240 } : Color{ 34, 40, 56, 230 }, kUi.gold, WHITE);
     }
 
     // Contextual help bar + Navigation footer
@@ -1740,7 +1783,7 @@ void HudAndMenus::DrawMainMenu(const Settings& s, const PlayerProfile& profile) 
     const char* help = !inOptionsMenu_ ? MainRowHelp(mainIdx_)
         : (rebindingRow_ >= 0 && bindNote_.empty()) ? (bindColumn_ == 2 ? "Appuyez sur le bouton de manette voulu (Echap pour annuler)."
                                                                        : "Appuyez sur la touche ou le bouton de souris voulu (Echap pour annuler).")
-        : (optionsTab_ == 2 && !bindNote_.empty()) ? bindNote_.c_str() : OptRowHelp(optionsIdx_, optionsTab_);
+        : (optionsTab_ == 4) ? "Parler aux autres joueurs, en ligne seulement." : (optionsTab_ == 2 && !bindNote_.empty()) ? bindNote_.c_str() : OptRowHelp(optionsIdx_, optionsTab_);
     DrawTextFitted(help, static_cast<int>(L.leftPanelX + 6.0f), static_cast<int>(L.descY + (L.descH - 13.0f) * 0.5f),
                    static_cast<int>(sw - 44.0f), std::clamp(static_cast<int>(std::round(13.0f * sc)), 11, 16),
                    10, kUi.textPrimary);
@@ -1811,8 +1854,10 @@ Rectangle PauseArrowRect(const PauseLayout& P, int row, bool rightSide) {
 } // namespace
 
 MenuAction HudAndMenus::UpdatePauseMenu(const ControlInput& input, Settings& s, CameraMode& camMode,
-                                        bool& outClickSfx, bool isMultiplayer) {
+                                        bool& outClickSfx, NetSession* net) {
     outClickSfx = false;
+    if (voicePanel_) return UpdateVoicePanel(input, s, net, outClickSfx);
+    const bool isMultiplayer = net != nullptr;
     if (pauseIdx_ < 0 || pauseIdx_ >= PauseRowCount) pauseIdx_ = 0;
 
     const PauseLayout P = ComputePauseLayout();
@@ -1916,6 +1961,10 @@ MenuAction HudAndMenus::UpdatePauseMenu(const ControlInput& input, Settings& s, 
             case PauseMusicNext:
                 outClickSfx = true;
                 return MenuAction::NextMusicTrack;
+            case PauseVoice:
+                outClickSfx = true;
+                OpenVoicePanel();
+                return MenuAction::None;
             case PauseReturnMenu:
                 return MenuAction::ReturnToMenu;
             default: break;
@@ -1952,7 +2001,8 @@ MenuAction HudAndMenus::UpdatePauseMenu(const ControlInput& input, Settings& s, 
     return MenuAction::None;
 }
 
-void HudAndMenus::DrawPauseMenu(const Settings& s, CameraMode camMode, bool isMultiplayer) const {
+void HudAndMenus::DrawPauseMenu(const Settings& s, CameraMode camMode, const NetSession* net) const {
+    const bool isMultiplayer = net != nullptr;
     const PauseLayout P = ComputePauseLayout();
     const float sc = P.m.scale;
     const float fade = overlayFade_;
@@ -1980,6 +2030,7 @@ void HudAndMenus::DrawPauseMenu(const Settings& s, CameraMode camMode, bool isMu
         "Volume Moteur / SFX",
         "Volume Musique",
         "Piste active",
+        "Voix entre les joueurs",
         isMultiplayer ? "Quitter le combat multi" : "Retour au menu principal"
     };
 
@@ -2034,6 +2085,9 @@ void HudAndMenus::DrawPauseMenu(const Settings& s, CameraMode camMode, bool isMu
             if (s.muted || val == 0) std::snprintf(vBuf, sizeof(vBuf), "MUET");
             else                     std::snprintf(vBuf, sizeof(vBuf), "%d%%", val);
             DrawSliderControl(sr, frac, rowAc, sel || (draggingSlider_ == i), CheckCollisionPointRec(mouse, sr), vBuf, sc, fade);
+        } else if (i == PauseVoice) {
+            DrawTextRightFitted((std::string(VoiceModeLabel(s.voiceMode)) + "  >").c_str(), static_cast<int>(r.x + r.width - 12.0f), static_cast<int>(cy - static_cast<float>(lblFont) * 0.5f),
+                                static_cast<int>(r.width * 0.5f), lblFont, 10, sel ? WHITE : kUi.emerald, sel, 1, fade);
         } else if (i == PauseMusicNext) {
             float pillW = std::round(86.0f * sc);
             float pillH = std::max(16.0f, r.height - 6.0f);
@@ -2066,6 +2120,7 @@ void HudAndMenus::DrawPauseMenu(const Settings& s, CameraMode camMode, bool isMu
     DrawTextFitted(keyTip.c_str(), static_cast<int>(P.bx + 20.0f), static_cast<int>(P.footY + std::round(9.0f * sc)),
                    static_cast<int>(P.bw - 40.0f), std::clamp(static_cast<int>(std::round(11.5f * sc)), 9, 14),
                    9, kUi.textMuted, false, 0, fade);
+    if (voicePanel_) DrawVoicePanel(s, net);
 }
 
 float HudAndMenus::DrawFpsCounter(const Settings& settings, float yOverride) const {
@@ -2091,3 +2146,4 @@ float HudAndMenus::DrawFpsCounter(const Settings& settings, float yOverride) con
 
 #include "hud_deathmatch.inl"
 #include "hud_multiplayer.inl"
+#include "hud_voice.inl"

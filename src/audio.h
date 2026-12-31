@@ -9,8 +9,14 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <utility>
+#include <vector>
 
 namespace game {
+
+// Volume, side and share of the muffled version for a sound placed in the city
+struct SoundMix { float gain = 0.0f, dull = 0.0f, pan = 0.5f; };
+SoundMix MixSound(Vector3 at, const SoundReach& reach, Vector3 ear, Vector3 earRight);
 
 // 100% procedural audio synthesizer (continuous engine + tires + wind + one-shot SFX).
 class AudioSystem {
@@ -20,7 +26,7 @@ public:
 
     // driving: match on screen (engines, tires, combat sounds); otherwise menu music and rain only
     void UpdateDeathmatch(DeathmatchWorld& dm, const Camera3D& listenerCam, const Settings& settings,
-                          const MusicContext& musicCtx, float frameDt, bool driving, bool isPaused = false);
+                          const MusicContext& musicCtx, float frameDt, bool driving, bool isPaused = false, bool killVoice = false);
 
     int  NextMusicTrack(const MusicContext& musicCtx, MusicMode mode);
     void SelectMusicTrack(int trackIndex, bool immediate = false);
@@ -28,6 +34,7 @@ public:
 
     void PlayMenuClick();
     void PlayMenuConfirm();
+    void PlayHorn(int code, float gain = 1.0f); // HornCode(look)
 
 private:
     bool        ready_       = false;
@@ -57,6 +64,8 @@ private:
     Sound sfxBallDrop_{};
     Sound sfxBallHit_{};
     Sound sfxHorn_{};
+    std::array<Sound, kHornCount + kCountryCount - 1> sfxCarHorn_{}; // Same order as the table of unlocks, then the other anthems
+    Sound sfxWarnMine_{};    // A mine lies on the way
     Sound sfxDmBulletHit_{};
     Sound sfxDmRocket_{};
     Sound sfxDmLockOn_{};
@@ -110,6 +119,7 @@ private:
     float  nitroGain_    = 0.0f, nitroTarget_ = 0.0f, nitroLp_ = 0.0f;
     float  screamWait_   = 0.0f;
     float  warnWait_     = 0.0f;
+    float  mineWait_     = 0.0f;
     bool   wasChased_    = false;
     uint32_t noiseState_ = 0x98765432u;
 
@@ -142,6 +152,25 @@ private:
 
     MusicEngine musicEngine_{};
     float       lastSfxGain_ = 0.75f;
+    float       duck_        = 0.0f; // 1 while the voice of a kill is heard
+
+    // Sounds that come from somewhere: several can overlap, each with its own volume and side, and the far ones are muffled
+    static constexpr int kCopies = 5;
+    struct PlacedSfx {
+        const Sound* of = nullptr;
+        Sound        dull{};         // Same sound through several streets
+        bool         ownDull = true;
+        struct Copy { Sound dry{}, dull{}; float gain = 0.0f; };
+        std::array<Copy, kCopies> copies{};
+    };
+    std::vector<PlacedSfx> placed_;
+    std::vector<std::pair<const void*, std::vector<int16_t>>> waves_; // Kept until the muffled versions are made
+    Vector3 earPos_{ 0, 0, 0 }, earRight_{ 1, 0, 0 };
+    Sound Keep(const Wave& w);
+    void  Place(const Sound& snd, const Sound* dull = nullptr);
+    void  BuildPlaced();
+    void  PlayAt(const Sound& snd, Vector3 at, const SoundReach& reach, float volume = 1.0f, float pitch = 1.0f);
+    void  PlayAll(const DmSoundAt& where, const SoundReach& reach, const Sound& snd, float volume = 1.0f, float pitch = 1.0f);
 
     Sound BuildToneSfx(float freqStart, float freqEnd, float duration, float amp, bool chord = false, bool noise = false);
     Sound BuildArpeggioSfx(const float* freqs, int count, float stepDur, float amp);
@@ -149,6 +178,7 @@ private:
     Sound BuildSfx(float seconds, const std::function<float(float t, float noise)>& wave, float loudness = 0.0f); // loudness: same average level for all
     void  ForEachCitySfx(const std::function<void(Sound&)>& f);
     void  BuildCitySfx();
+    void  BuildCarHorns();
     void  BuildVoices();
     void  PlayCry(const DmAudioEvents& ev, const Camera3D& ear);
     void  PlaySfx(Sound& snd, float volume = 1.0f, float pitch = 1.0f);

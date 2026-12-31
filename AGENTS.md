@@ -39,5 +39,14 @@ Ce fichier définit les règles non négociables pour **toutes** les conversatio
 - Ne pas écrire de journal à chaque compilation. `SUIVI.md` change seulement en fin de lot ou quand une décision change.
 - Compiler avec `dev\build.ps1` (incrémental), `build.cmd` une fois par livraison.
 
+## Travailler avec Eric
+- Avant de compiler ou de faire des captures : `Get-Process game`. Si le jeu est ouvert, ne pas le fermer, attendre.
+- Un retour peut porter sur une ancienne version : regarder quel `dist\saves` a changé en dernier avant de corriger.
+- À la fin d'un lot : un court message, un `dist\` complet et à jour (jeu, DLL, README, textures), `kGameVersion` augmenté et une partie `## x.y.z` en français dans `CHANGELOG.md`, affichée dans la release GitHub.
+- Eric fait lui-même les commits et les envois. `git` n'est pas dans le PATH : celui de GitHub Desktop est dans `%LOCALAPPDATA%\GitHubDesktop\app-*\resources\app\git\cmd\git.exe`.
+- Il trouve qu'il y a déjà beaucoup de touches : ne pas en ajouter sans lui demander.
+- Ne jamais afficher ni envoyer `epic.txt`, `src\eos_config_local*`, un `eos.ini`, ni un `game.exe` compilé ici (il contient les identifiants) : pour partager le jeu, `dev\zip.ps1 -Play`.
+- `clean.cmd epic` seulement avec son accord. Ne pas modifier `E:\Temp\MonJeuCourse` (Apex Retro GP) ni `E:\Temp\JeuClaude`.
+
 ## Limites Windows connues (honnêteté technique)
 Les scripts et le jeu ne laissent aucune trace d'installation, mais l'OS Windows gère hors de notre contrôle : le cache de shaders du pilote GPU (NVIDIA/AMD/Intel), Prefetch, et les analyses Defender/SmartScreen sur un `.exe` local non signé. Ne pas prétendre pouvoir les supprimer.

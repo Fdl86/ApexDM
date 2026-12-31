@@ -65,11 +65,13 @@ void VehicleAssets::ForEachShared(F f) {
     for (Model* m : { &w.turretBase, &w.turretBarrel, &w.rocket, &w.missile, &w.microRocket, &w.mine, &w.rocketPod[0], &w.rocketPod[1], &w.rocketPod[2],
                       &w.missileRail[0], &w.missileRail[1], &w.missileRail[2], &w.orbitalPod[0], &w.orbitalPod[1], &w.orbitalPod[2],
                       &w.hotPotato, &w.vortexCore, &w.ghostCore, &w.strikeDish, &w.switchCore, &w.empCoil, &w.nitroRig, &w.ramBlade, &w.mineRack, &w.mineHatch, &w.flareBox, &w.weaponCrate, &w.repairKit,
-                      &civilSedan_, &civilVan_, &droneBody_, &droneGlow_, &convoyTruck_ }) f(*m);
+                      &w.toast, &w.popcorn, &civilSedan_, &civilVan_, &droneBody_, &droneGlow_, &convoyTruck_ }) f(*m);
+    for (Model& m : w.accessory) f(m);
 }
 
 void VehicleAssets::Build() {
     BuildWeaponModels(weapons_);
+    BuildAccessoryModels(weapons_);
     BuildTrafficModels(civilSedan_, civilVan_, droneBody_, droneGlow_, convoyTruck_);
 }
 
@@ -87,8 +89,8 @@ void VehicleAssets::ApplyShader(Shader shader) {
     ForEachShared(apply);
 }
 
-const VehicleModelSet& VehicleAssets::GetCar(DmArchetype arch, int look) const {
-    const uint32_t key = (static_cast<uint32_t>(arch) << 17) | (static_cast<uint32_t>(look) & 0x1FFFFu);
+const VehicleModelSet& VehicleAssets::GetCar(DmArchetype arch, LookCode look) const {
+    const uint32_t key = (static_cast<uint32_t>(arch) << 20) | static_cast<uint32_t>(look & kLookShapeMask);
     ++useClock_;
     auto it = cars_.find(key);
     if (it == cars_.end()) {
@@ -100,7 +102,7 @@ const VehicleModelSet& VehicleAssets::GetCar(DmArchetype arch, int look) const {
             cars_.erase(oldest);
         }
         auto car = std::make_unique<CachedCar>();
-        BuildCarModels(car->set, arch, MakeCarLook(arch, look & 0x1FFFF));
+        BuildCarModels(car->set, arch, MakeCarLook(arch, look & kLookShapeMask));
         if (hasShader_) ForEachModel(car->set, [&](Model& m) { if (m.meshCount > 0) m.materials[0].shader = shader_; });
         it = cars_.emplace(key, std::move(car)).first;
     }
@@ -159,8 +161,49 @@ void VehicleAssets::WalkCar(const VehicleModelSet& v, const CarDrawState& st, D 
         draw(weapons_.turretBarrel, L::Detail, Tint::Plain);
         rlPopMatrix();
 
+        // Accessory of the Garage: looks only, the hits do not know about it
+        const int acc = LookAccessory(st.look);
+        if (acc > 0 && acc < kAccessoryCount && !st.farAway) {
+            const float size = st.arch == DmArchetype::Juggernaut ? 1.30f : (st.arch == DmArchetype::Interceptor ? 0.92f : 1.05f), t = st.time;
+            auto toy = [&](const Model& m, Vector3 p, float yaw, float pitch, float roll, float s = 1.0f) { // Angles in degrees
+                rlPushMatrix();
+                rlTranslatef(p.x, p.y, p.z);
+                rlRotatef(yaw, 0.0f, 1.0f, 0.0f); rlRotatef(pitch, 1.0f, 0.0f, 0.0f); rlRotatef(roll, 0.0f, 0.0f, 1.0f);
+                rlScalef(size * s, size * s, size * s);
+                draw(m, L::Accent, Tint::Plain);
+                rlPopMatrix();
+            };
+            Vector3 grille = v.mountGrille;
+            if (d.frontDetached) grille.z = v.mountNose.z;
+            const Model& m = weapons_.accessory[acc];
+            const float shake = 5.0f * d.speedFrac * std::sin(t * 31.0f);
+            switch (static_cast<CarAccessory>(acc)) {
+                case CarAccessory::Moustache: toy(m, grille, 0.0f, 0.0f, shake * 0.4f); break;
+                case CarAccessory::Propeller: toy(m, grille, 0.0f, 0.0f, std::fmod(st.wheelSpin * 0.9f * RAD2DEG + t * 40.0f, 360.0f)); break; // Follows the wheels
+                case CarAccessory::WindUpKey: toy(m, v.mountTail, 0.0f, 0.0f, std::fmod(t * (110.0f + 260.0f * d.speedFrac), 360.0f)); break;
+                case CarAccessory::Pans:
+                    for (int i = 0; i < 4; ++i) { // On strings of different lengths, jumping on the road
+                        const float k = static_cast<float>(i), s = 0.72f + 0.17f * static_cast<float>((i * 3) % 4), hop = d.speedFrac * std::fabs(std::sin(t * (13.0f + 2.7f * k) + k * 2.0f));
+                        const Vector3 from{ (k - 1.5f) * 0.16f, 0.42f, v.mountTail.z + 0.10f };
+                        const float down = std::asin(std::clamp((from.y - 0.10f) / (1.05f * s * size), 0.0f, 1.0f)) * RAD2DEG;
+                        toy(m, from, (k - 1.5f) * 11.0f + (4.0f + 9.0f * d.speedFrac) * std::sin(t * (3.1f + 0.7f * k) + k) - st.steerAngle * 18.0f, -down + 14.0f * hop, hop * 40.0f, s);
+                    }
+                    break;
+                case CarAccessory::Toilet: toy(m, v.mountTail, 0.0f, 0.0f, 0.0f); break;
+                case CarAccessory::Toaster:
+                    toy(m, v.mountTail, 0.0f, 0.0f, 0.0f);
+                    for (int i = 0; i < 2; ++i) { // Asleep in its slots, thrown out at each kill
+                        const float u = std::clamp((st.sinceKill - 0.12f * static_cast<float>(i)) / 1.25f, 0.0f, 1.0f), up = 4.0f * u * (1.0f - u);
+                        toy(weapons_.toast, { v.mountTail.x, v.mountTail.y + size * (0.21f + 1.9f * up), v.mountTail.z - size * (0.14f + 0.10f * static_cast<float>(i)) }, 0.0f, u < 1.0f ? 720.0f * u : 0.0f, 0.0f);
+                    }
+                    break;
+                case CarAccessory::BunnyEars: toy(m, v.mountHood, 0.0f, -16.0f * d.speedFrac + 0.5f * shake, 0.0f); break; // Bent by the wind
+                default: toy(m, v.mountHood, 0.0f, 0.0f, 0.0f); break;
+            }
+        }
+
         // Flare ejectors, always there
-        if (!st.farAway) for (float sd : { 1.0f, -1.0f }) at(weapons_.flareBox, { sd * v.mountFlank.x * 0.74f, v.mountRear.y, v.mountRear.z - 0.12f });
+        if (!st.farAway) for (float sd : { 1.0f, -1.0f }) at(weapons_.flareBox, { sd * v.mountFlare.x, v.mountFlare.y, v.mountFlare.z });
 
         // Secondary weapon: its launcher and the rounds still loaded are really on the car
         if (st.deploy > 0.02f && !st.farAway) {
@@ -192,9 +235,10 @@ void VehicleAssets::WalkCar(const VehicleModelSet& v, const CarDrawState& st, D 
                 case DmWeaponKind::SuperOrbital:
                     for (int side = 0; side < 2; ++side) {
                         const float sd = side ? -1.0f : 1.0f;
-                        open({ sd * (v.mountSide.x + 0.14f), v.mountSide.y + 0.16f, v.mountSide.z - 0.25f }, 0.0f, 0.55f);
+                        open({ sd * (v.mountSide.x + 0.14f), v.mountSide.y + 0.16f, v.mountSide.z - 0.15f }, 0.0f, 0.55f);
+                        rlRotatef(-74.0f * d, 1.0f, 0.0f, 0.0f); // Tubes towards the sky
                         draw(weapons_.orbitalPod[k], L::Detail, Tint::Plain);
-                        for (int t = 0; t < 4; ++t) if (side + 2 * t >= 8 - st.ammo) at(weapons_.microRocket, { (t & 1) ? 0.125f : -0.125f, (t & 2) ? 0.125f : -0.125f, 0.22f }, 1.25f);
+                        for (int t = 0; t < 3; ++t) if (side + 2 * t >= kDM.mortarShells - st.ammo) at(weapons_.microRocket, { 0.0f, 0.24f * static_cast<float>(t - 1), 0.24f }, 1.25f);
                         rlPopMatrix();
                     }
                     break;
@@ -292,7 +336,7 @@ void VehicleAssets::DrawCarInk(const CarDrawState& st, Shader inkShader) const {
     rlDrawRenderBatchActive();
 }
 
-void VehicleAssets::DrawDetachedPart(DmArchetype arch, int look, DetachedPartKind kind, const Matrix& world,
+void VehicleAssets::DrawDetachedPart(DmArchetype arch, LookCode look, DetachedPartKind kind, const Matrix& world,
                                      VehicleLayerHook hook, void* hookUserData) const {
     const VehicleModelSet& v = GetCar(arch, look);
     const VehiclePartModel* p = &v.frontPart;

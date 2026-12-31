@@ -39,14 +39,14 @@ void DeathmatchWorld::FlipCar(DmCar& vic, DmCar& att, CityArena& arena) {
     vic.airborne     = true;
     vic.verticalVel  = 7.5f;
     vic.forwardSpeed *= 0.55f;
-    vic.superSalvoLeft = 0;
+    vic.mortarLeft = 0;
     vic.missileLockProg = 0.0f;
     StartAbilityCooldown(att);
     for (auto& c : cars_) if (c.hookTarget == vic.id) ReleaseHook(c);
     if (vic.hookTarget >= 0) ReleaseHook(vic);
     EmitSparks({ vic.pos.x, vic.pos.y + 0.4f, vic.pos.z }, 34, Color{ 255, 224, 140, 255 });
     AddShakeFrom(vic.pos, 0.55f);
-    audioEvents_.ballHit = true;
+    audioEvents_.ballHit.Add(vic.pos);
     if (att.id == localPlayerIdx_ && !attractMode_)      PushAnnouncer("RETOURNE !", vic.driverName, Color{ 96, 226, 255, 255 }, 1.6f);
     else if (vic.id == localPlayerIdx_ && !attractMode_) PushAnnouncer("SUR LE TOIT !", "RETOURNE PAR " + att.driverName, Color{ 255, 92, 72, 255 }, 1.6f);
     if (!IsAuthority()) return;
@@ -109,7 +109,7 @@ void DeathmatchWorld::AttachHook(DmCar& car, DmCar& vic) {
     vic.hookedBy   = car.id;
     StartAbilityCooldown(car);
     EmitSparks({ vic.pos.x, vic.pos.y + 0.9f, vic.pos.z }, 16, Color{ 255, 214, 120, 255 });
-    if (Vector3Distance(GetPlayer().pos, car.pos) < 130.0f) audioEvents_.hookFire = true;
+    audioEvents_.hookFire.Add(car.pos);
     if (car.id == localPlayerIdx_ && !attractMode_)      PushAnnouncer("HARPONNE !", vic.driverName, Color{ 255, 176, 64, 255 }, 1.4f);
     else if (vic.id == localPlayerIdx_ && !attractMode_) PushAnnouncer("HARPONNE !", "PASSEZ DERRIERE UN IMMEUBLE", Color{ 255, 92, 72, 255 }, 1.8f);
     if (isMultiplayer_ && isHost_) {
@@ -192,9 +192,9 @@ void DeathmatchWorld::PresentSwap(DmCar& car, DmCar& other) {
     for (auto& c : cars_) {
         if (c.hookTarget >= 0 && (c.id == car.id || c.id == other.id || c.hookTarget == car.id || c.hookTarget == other.id)) ReleaseHook(c);
     }
-    // The missiles on their way to the first car now have the second one in front of them. Those that chased the second one have lost it
+    // The missiles and shells on their way to the first car now have the second one in front of them. Those that chased the second one have lost it
     for (auto& pr : projectiles_) {
-        if (!pr.active || pr.kind != DmWeaponKind::HomingMissiles) continue;
+        if (!pr.active || pr.frozen || (pr.kind != DmWeaponKind::HomingMissiles && pr.kind != DmWeaponKind::SuperOrbital)) continue;
         if (pr.targetCarId == car.id) {
             pr.targetCarId = other.id;
             if (pr.ownerId == other.id) pr.ownerId = car.id;
@@ -206,8 +206,8 @@ void DeathmatchWorld::PresentSwap(DmCar& car, DmCar& other) {
     car.missileLockProg = other.missileLockProg = 0.0f;
     other.swapBy    = car.id;
     other.swapTimer = kDM.switchKillSec;
-    const DmCar& me = GetPlayer();
-    if (car.isPlayer || other.isPlayer || Vector3Distance(me.pos, car.pos) < 130.0f || Vector3Distance(me.pos, other.pos) < 130.0f) audioEvents_.swap = true;
+    audioEvents_.swap.Add(car.pos);
+    audioEvents_.swap.Add(other.pos);
     if (attractMode_) return;
     if (car.id == localPlayerIdx_)        PushAnnouncer("SWITCH !", "VOUS ETES A LA PLACE DE " + other.driverName, DmWeaponTint(DmWeaponKind::Switch), 1.6f);
     else if (other.id == localPlayerIdx_) PushAnnouncer("SWITCH !", car.driverName + " A PRIS VOTRE PLACE", Color{ 255, 92, 72, 255 }, 1.8f);
@@ -290,7 +290,7 @@ void DeathmatchWorld::BreachBuilding(DmCar& car, int buildingIdx, CityArena& are
     }
     AddExplosionFx({ car.pos.x + f.x * 2.0f, car.pos.y + 1.4f, car.pos.z + f.z * 2.0f }, 6.0f, Color{ 206, 190, 168, 255 }, 0);
     AddShakeFrom(car.pos, 0.8f);
-    audioEvents_.chainExplosion = true;
+    audioEvents_.chainExplosion.Add(car.pos);
     if (car.id < 32) b.crushedMask |= (1u << car.id);
     if (!IsAuthority() && !car.isRemoteHuman) {
         NetDmFirePacket fp{};
@@ -332,7 +332,8 @@ void DeathmatchWorld::StageForTest(int demo, const CityArena& arena) {
         else if (demo >= 28) { // 28 = orbital strike, 29 = hot potato, 30 = black hole, 31 = ghost
             attractMode_ = false;
             for (auto& c : cars_) c.invulnTimer = 0.0f;
-            if (demo == 28) StartStrike(1, arena);
+            if (demo == 33 || demo == 34) for (float far : { 25.0f, 60.0f, 100.0f, 140.0f }) { DmMine k{}; k.id = 900 + static_cast<int>(far); k.ownerId = me.id == 0 ? 1 : 0; k.pos = demo == 34 ? arena.ToWorld(444.0f + far * 0.06f, -150.0f + far, 0.1f) : Vector3{ me.pos.x + f.x * far + f.z * 2.0f, me.pos.y + 0.1f, me.pos.z + f.z * far - f.x * 2.0f }; mines_.push_back(k); }
+            else if (demo == 28) StartStrike(1, arena);
             else if (demo == 29) GivePotato(me, 1, -1, 5.3f);
             else if (demo == 30) {
                 const Vector3 at{ me.pos.x + f.x * 40.0f, me.pos.y, me.pos.z + f.z * 40.0f };
@@ -340,6 +341,7 @@ void DeathmatchWorld::StageForTest(int demo, const CityArena& arena) {
                 for (auto& c : cars_) if (!c.isPlayer && k < 4) { const float a = 1.6f * static_cast<float>(k++); ResetCarAt(c, { at.x + std::cos(a) * 15.0f, me.pos.y, at.z + std::sin(a) * 6.0f }, a); c.alive = true; }
                 OpenVortex(me.id, { at.x, arena.TerrainY(at.x, at.z), at.z });
             }
+            else if (demo == 35) { for (auto& c : cars_) if (!c.isPlayer) c.empTimer = 30.0f; StartMortar(me); }
             else StartGhost(me);
         }
         else if (demo == 26) { // Opponents down the street, from close to far, the second one most wanted

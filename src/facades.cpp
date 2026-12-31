@@ -200,7 +200,7 @@ void DeathmatchWorld::UpdateFacade(CityArena& arena, int idx, float dt) {
                     DropChunk({ c.x + rnd(-2.0f, 2.0f), c.y + rnd(-2.0f, 2.0f), c.z + rnd(-2.0f, 2.0f) }, { o.x * rnd(2.0f, 9.0f) + rnd(-3.0f, 3.0f), rnd(-2.0f, 5.0f), o.z * rnd(2.0f, 9.0f) + rnd(-3.0f, 3.0f) }, rnd(0.8f, 2.2f), floorY, b);
                 for (int i = 0; i < 12; ++i)
                     AddParticle(ParticleKind::Smoke, { c.x + rnd(-3.0f, 3.0f), c.y + rnd(-2.0f, 2.0f), c.z + rnd(-3.0f, 3.0f) }, { o.x * rnd(1.0f, 6.0f), rnd(-5.0f, 1.0f), o.z * rnd(1.0f, 6.0f) }, Color{ 150, 144, 136, 190 }, rnd(1.3f, 2.6f), rnd(1.2f, 2.4f), 2.0f);
-                audioEvents_.chainExplosion = true;
+                audioEvents_.chainExplosion.Add(c);
                 AddShakeFrom(b.lastHit, 0.35f);
             }
         }

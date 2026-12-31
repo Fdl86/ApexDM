@@ -70,8 +70,9 @@ int WeaponAmmo(DmWeaponKind wk) {
         case DmWeaponKind::Mines:          return kDM.mineAmmo;
         case DmWeaponKind::Emp:            return kDM.empAmmo;
         case DmWeaponKind::NitroRam:       return kDM.nitroRamAmmo;
-        case DmWeaponKind::SuperOrbital:   return kDM.superOrbitalAmmo;
+
         case DmWeaponKind::Switch:         return kDM.switchAmmo;
+        case DmWeaponKind::SuperOrbital:
         case DmWeaponKind::OrbitalStrike:
         case DmWeaponKind::HotPotato:
         case DmWeaponKind::BlackHole:
@@ -189,6 +190,142 @@ void DeathmatchWorld::AddEmpFx(Vector3 pos, float radius, Color col) {
     }
 }
 
+// Signature of the driver who scored, on top of the explosion. Its own dice: the match does not depend on it
+void DeathmatchWorld::AddKillFx(int effect, Vector3 pos) {
+    if (effect <= 0) return;
+    uint32_t dice = (tick_ + 1u) * 2654435761u ^ 0xF00Du;
+    auto rnd = [&](float lo, float hi) { return DmRngRange(dice, lo, hi); };
+    auto hue = [&](float s, float v) { return ColorFromHSV(rnd(0.0f, 360.0f), s, v); };
+    auto ring = [&](float radius, Color col, float life) {
+        DmShockwave sw{};
+        sw.pos = pos; sw.radius = 0.8f; sw.maxRadius = radius; sw.color = col; sw.life = sw.maxLife = life;
+        shockwaves_.push_back(sw);
+    };
+    auto ball = [&](Vector3 at, float speed, int n, float size, float life, auto color) { // Sphere of sparks
+        for (int i = 0; i < n; ++i) {
+            const float a = rnd(0.0f, 2.0f * PI), y = rnd(-1.0f, 1.0f), h = std::sqrt(1.0f - y * y), sp = speed * rnd(0.85f, 1.0f);
+            AddParticle(ParticleKind::Spark, at, { std::cos(a) * h * sp, y * sp + 5.0f, std::sin(a) * h * sp }, color(), size, life * rnd(0.75f, 1.0f), 0.0f);
+        }
+    };
+    const float k = fxHigh_ ? 1.0f : 0.6f;
+    const int   many = static_cast<int>(90.0f * k);
+    const Vector3 up{ pos.x, pos.y + 1.5f, pos.z };
+    const float facing = std::atan2(pos.z - viewEye_.z, pos.x - viewEye_.x) + 0.5f * PI; // Flat drawings turn towards the player
+    if (effect == 1) {        // Confetti: thrown high, they float down
+        for (int i = 0; i < many * 2; ++i) {
+            const float a = rnd(0.0f, 2.0f * PI), sp = rnd(3.0f, 17.0f);
+            AddParticle(ParticleKind::Glow, { up.x + std::cos(a) * sp * 0.4f, up.y + rnd(0.0f, 9.0f), up.z + std::sin(a) * sp * 0.4f }, { std::cos(a) * sp, rnd(2.0f, 15.0f), std::sin(a) * sp }, hue(0.85f, 1.0f), rnd(0.34f, 0.60f), rnd(1.8f, 3.4f), 0.0f);
+        }
+    } else if (effect == 2) { // Green flames
+        for (int i = 0; i < many / 2; ++i) {
+            const float a = rnd(0.0f, 2.0f * PI), sp = rnd(1.0f, 8.0f);
+            AddParticle(ParticleKind::Fire, { up.x + std::cos(a), up.y + rnd(-0.6f, 1.5f), up.z + std::sin(a) }, { std::cos(a) * sp, rnd(4.0f, 17.0f), std::sin(a) * sp }, (i & 1) ? Color{ 60, 255, 70, 255 } : Color{ 170, 255, 40, 255 }, rnd(1.0f, 2.2f), rnd(0.8f, 1.7f), 1.0f);
+        }
+        ring(16.0f, Color{ 90, 255, 70, 255 }, 0.7f);
+    } else if (effect == 3) { // Lightning: broken lines from the sky
+        for (int b = 0; b < 5; ++b) {
+            Vector3 p{ pos.x + rnd(-7.0f, 7.0f), pos.y + 26.0f, pos.z + rnd(-7.0f, 7.0f) };
+            for (int i = 0; i < 26; ++i) {
+                const float t = static_cast<float>(i + 1) / 26.0f;
+                p = { p.x + (pos.x - p.x) * t * 0.35f + rnd(-0.8f, 0.8f), pos.y + 26.0f * (1.0f - t), p.z + (pos.z - p.z) * t * 0.35f + rnd(-0.8f, 0.8f) };
+                AddParticle(ParticleKind::Glow, p, { 0, 0, 0 }, (i & 1) ? Color{ 120, 190, 255, 255 } : Color{ 225, 240, 255, 255 }, rnd(0.8f, 1.4f), rnd(0.5f, 1.1f), 0.2f);
+            }
+        }
+        ball(up, 20.0f, many / 2, 0.10f, 0.9f, [&] { return Color{ 130, 200, 255, 255 }; });
+        ring(18.0f, Color{ 110, 180, 255, 255 }, 0.5f);
+    } else if (effect == 4) { // Fireworks: four bursts above the street
+        for (int b = 0; b < 4; ++b) {
+            const Color c = hue(0.80f, 1.0f);
+            const Vector3 at{ pos.x + rnd(-8.0f, 8.0f), pos.y + 9.0f + 4.0f * static_cast<float>(b), pos.z + rnd(-8.0f, 8.0f) };
+            ball(at, 19.0f, many * 2 / 3, 0.26f, 1.9f, [&] { return c; });
+            AddParticle(ParticleKind::Glow, at, { 0, 0, 0 }, c, 5.0f, 0.55f, 0.8f);
+        }
+    } else if (effect == 5) { // Fountain of gold
+        for (int i = 0; i < many * 2; ++i) {
+            const float a = rnd(0.0f, 2.0f * PI), sp = rnd(2.0f, 11.0f);
+            AddParticle(ParticleKind::Spark, up, { std::cos(a) * sp, rnd(14.0f, 29.0f), std::sin(a) * sp }, (i % 3) ? Color{ 255, 196, 48, 255 } : Color{ 255, 236, 150, 255 }, rnd(0.18f, 0.32f), rnd(1.7f, 3.2f), 0.0f);
+        }
+        ring(12.0f, Color{ 255, 200, 60, 255 }, 0.7f);
+    } else if (effect == 6) { // Ghost: a pale column that rises and thins out
+        for (int i = 0; i < many; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(many), a = t * 26.0f, r = 2.0f + 5.0f * t;
+            AddParticle((i % 3) ? ParticleKind::Glow : ParticleKind::Smoke, { pos.x + std::cos(a) * r, pos.y + 0.5f + 17.0f * t, pos.z + std::sin(a) * r }, { -std::sin(a) * 4.0f, 5.0f, std::cos(a) * 4.0f },
+                        (i % 3) ? Color{ 150, 110, 255, 200 } : Color{ 196, 186, 235, 150 }, (i % 3) ? rnd(0.5f, 1.0f) : rnd(0.8f, 1.5f), rnd(1.3f, 2.4f), 1.2f);
+        }
+    } else if (effect == 8) { // Soap bubbles: thin rings of light that rise slowly
+        for (int b = 0, n = static_cast<int>(20.0f * k); b < n; ++b) {
+            const Vector3 c{ pos.x + rnd(-5.0f, 5.0f), pos.y + rnd(0.8f, 5.5f), pos.z + rnd(-5.0f, 5.0f) }, v{ rnd(-2.0f, 2.0f), rnd(3.0f, 8.0f), rnd(-2.0f, 2.0f) };
+            const float r = rnd(0.55f, 1.30f), life = rnd(1.8f, 3.4f), turn = facing + rnd(-0.5f, 0.5f);
+            for (int i = 0; i < 12; ++i) {
+                const float a = 2.0f * PI * static_cast<float>(i) / 12.0f;
+                AddParticle(ParticleKind::Glow, { c.x + std::cos(a) * r * std::cos(turn), c.y + std::sin(a) * r, c.z + std::cos(a) * r * std::sin(turn) }, v, ColorFromHSV(std::fmod(180.0f + 30.0f * static_cast<float>(i), 360.0f), 0.45f, 1.0f), 0.27f, life, 0.0f);
+            }
+            AddParticle(ParticleKind::Glow, { c.x + r * 0.35f, c.y + r * 0.45f, c.z }, v, WHITE, 0.36f, life, 0.0f);
+        }
+    } else if (effect == 9 || effect == 10) { // Pop-corn thrown up, or ducks falling from the sky: real objects that stay a while
+        const size_t cap = static_cast<size_t>(fxHigh_ ? kDM.bitsMaxHigh : kDM.bitsMaxLow);
+        const bool   duck = effect == 10;
+        const float  floorY = FloorUnder(pos);
+        for (int i = 0, n = static_cast<int>((duck ? 34.0f : 80.0f) * k); i < n; ++i) {
+            SceneBit b{};
+            const float a = rnd(0.0f, 2.0f * PI), sp = duck ? rnd(0.0f, 2.5f) : rnd(2.0f, 10.0f), r = duck ? 9.0f * std::sqrt(rnd(0.0f, 1.0f)) : 0.8f;
+            b.kind   = duck ? kBitDuck : kBitPopcorn;
+            b.pos    = { pos.x + std::cos(a) * r, pos.y + (duck ? rnd(9.0f, 26.0f) : rnd(0.6f, 2.0f)), pos.z + std::sin(a) * r };
+            b.vel    = { std::cos(a) * sp, duck ? rnd(-6.0f, 0.0f) : rnd(9.0f, 21.0f), std::sin(a) * sp };
+            b.rot    = { 0.0f, rnd(0.0f, 6.0f), 0.0f };
+            b.angVel = { rnd(-3.0f, 3.0f), rnd(-3.0f, 3.0f), rnd(-3.0f, 3.0f) };
+            b.size   = duck ? rnd(1.6f, 2.6f) : rnd(2.0f, 3.4f); // Giant: seen from the other end of the street
+            b.rest   = duck ? 0.02f : 0.18f; b.life = rnd(5.0f, 9.0f); b.groundY = floorY;
+            if (bits_.size() >= cap) bits_.erase(bits_.begin());
+            bits_.push_back(b);
+        }
+        ring(11.0f, duck ? Color{ 255, 214, 60, 255 } : Color{ 255, 240, 200, 255 }, 0.6f);
+    } else if (effect == 11) { // Dance floor: coloured tiles on the ground, beams above
+        const float floorY = FloorUnder(pos) + 0.12f;
+        for (int x = -4; x <= 4; ++x) for (int z = -4; z <= 4; ++z) {
+            const Color c = hue(0.90f, 1.0f);
+            for (int q = 0; q < 4; ++q) AddParticle(ParticleKind::Glow, { pos.x + 1.7f * static_cast<float>(x) + ((q & 1) ? 0.38f : -0.38f), floorY, pos.z + 1.7f * static_cast<float>(z) + ((q & 2) ? 0.38f : -0.38f) }, { 0, 0, 0 }, c, 0.62f, rnd(1.5f, 3.2f), 0.0f);
+        }
+        for (int b = 0; b < 6; ++b) {
+            const Color c = hue(0.80f, 1.0f);
+            const float a = PI * static_cast<float>(b) / 3.0f;
+            for (int i = 0; i < 14; ++i) { const float u = static_cast<float>(i) / 13.0f; AddParticle(ParticleKind::Glow, { pos.x + std::cos(a) * 7.0f * u, pos.y + 12.0f * (1.0f - u), pos.z + std::sin(a) * 7.0f * u }, { -std::sin(a) * 5.0f * u, 0.0f, std::cos(a) * 5.0f * u }, c, 0.30f, 1.8f, 0.0f); }
+        }
+        AddParticle(ParticleKind::Glow, { pos.x, pos.y + 12.0f, pos.z }, { 0, 0, 0 }, WHITE, 1.8f, 2.4f, 0.0f);
+    } else if (effect == 12) { // Rainbow: seven arcs across the street
+        const float turn = facing;
+        for (int c = 0; c < 7; ++c) {
+            const float r = 13.0f - 0.55f * static_cast<float>(c);
+            const Color col = ColorFromHSV(static_cast<float>(c) * 45.0f, 0.95f, 1.0f);
+            for (int i = 0, n = static_cast<int>(44.0f * k); i <= n; ++i) {
+                const float a = PI * static_cast<float>(i) / static_cast<float>(n);
+                AddParticle(ParticleKind::Glow, { pos.x + std::cos(a) * r * std::cos(turn), pos.y + std::sin(a) * r, pos.z + std::cos(a) * r * std::sin(turn) }, { 0, 0, 0 }, col, 0.55f, 1.3f + 1.6f * std::sin(a) + rnd(0.0f, 0.3f), 0.0f);
+            }
+        }
+        ball(up, 14.0f, many / 2, 0.14f, 1.4f, [&] { return hue(0.7f, 1.0f); });
+    } else {                  // Supernova: three rings and a white heart
+        ring(14.0f, Color{ 255, 255, 255, 255 }, 0.45f);
+        ring(24.0f, Color{ 120, 170, 255, 255 }, 0.80f);
+        ring(34.0f, Color{ 220, 90, 255, 255 }, 1.15f);
+        AddParticle(ParticleKind::Glow, up, { 0, 0, 0 }, Color{ 235, 240, 255, 255 }, 7.0f, 0.65f, 1.0f);
+        ball(up, 30.0f, many * 2, 0.24f, 1.3f, [&] { return rnd(0.0f, 1.0f) < 0.5f ? Color{ 170, 200, 255, 255 } : Color{ 236, 130, 255, 255 }; });
+    }
+}
+
+void DeathmatchWorld::Honk(DmCar& car, bool broadcast) {
+    if (!car.alive || tick_ < car.hornReady) return;
+    car.hornReady = tick_ + static_cast<uint32_t>(kDM.hornPause / kPhysics.fixedDt);
+    if (LookHorn(car.look) == kHornAnthem) car.hornReady += static_cast<uint32_t>(kDM.anthemPause / kPhysics.fixedDt);
+    audioEvents_.horn.Add(car.pos, HornCode(car.look));
+    if (!broadcast || !isMultiplayer_) return;
+    NetDmFirePacket fp{};
+    fp.shooterId  = static_cast<uint8_t>(car.id);
+    fp.weaponKind = kFireHorn;
+    fp.px = car.pos.x; fp.py = car.pos.y; fp.pz = car.pos.z;
+    fp.dz = 1.0f; // A packet without direction is refused
+    outgoingFires_.push_back(fp);
+}
+
 // Blast in several stages: flash and ring, fireball, thrown sparks, then heavy smoke that lingers
 void DeathmatchWorld::AddExplosionFx(Vector3 pos, float radius, Color col, int debrisCount) {
     DmShockwave sw{};
@@ -292,7 +429,11 @@ void DeathmatchWorld::SetupMatch(CityArena& arena, const Settings& settings, boo
         c.temper      = static_cast<DmTemper>((static_cast<uint32_t>(i) + settings.dmMatchSeed) % 4u); // Four rivals in a row: one of each
         c.archetype   = (i == 0) ? settings.dmVehicleArchetype
                                  : static_cast<DmArchetype>(i % kDmArchetypeCount);
-        c.look        = (i == 0) ? settings.FullLook() : static_cast<int>(DmRng(lookState) >> 7 & 0x1FFFFu); // One rival out of two has spikes
+        c.look        = (i == 0) ? settings.FullLook() : static_cast<LookCode>(DmRng(lookState) >> 7 & static_cast<uint32_t>(kLookShapeMask)); // One rival out of two has spikes, any silhouette
+        if (i > 0) { // One out of three has an accessory
+            const uint32_t luck = static_cast<uint32_t>(c.look) * 2654435761u >> 12;
+            if (luck % 3u == 0u) c.look |= static_cast<LookCode>(1u + (luck / 3u) % static_cast<uint32_t>(kAccessoryCount - 1)) << kLookAccessoryShift;
+        }
         c.driverName  = (i == 0) ? std::string(settings.playerName[0] ? settings.playerName : "PILOTE")
                                  : std::string(kBotNames[i % 12]);
         c.maxHp = kDM.archetypes[static_cast<int>(c.archetype)].maxHp;
@@ -329,7 +470,8 @@ void DeathmatchWorld::SetupMultiplayerMatch(CityArena& arena, const Settings& se
         if (lp.connected) needed = std::max(needed, lp.slot + 1);
     }
     mod.dmBotCount         = needed;
-    mod.playerLook         = 1; mod.playerSpikes = true; mod.dmMatchSeed = 0;     // Same roster on every machine before
+    for (CarSetup& g : mod.garage) { g = CarSetup{}; g.look = 1; }
+    mod.dmMatchSeed        = 0;                          // Same roster on every machine before
     mod.dmVehicleArchetype = DmArchetype::ArmoredMuscle; // the human slots are applied below
     std::snprintf(mod.playerName, sizeof(mod.playerName), "%s", kBotNames[0]);
     SetupMatch(arena, mod, false);
@@ -481,7 +623,7 @@ void DeathmatchWorld::RespawnCarAt(DmCar& car, Vector3 pos, float yaw) {
     car.overheatTimer = 0.0f;
     car.secondaryWeapon = DmWeaponKind::None;
     car.secondaryAmmo   = 0;
-    car.superSalvoLeft  = 0;
+    car.mortarLeft      = 0;
     car.missileLockId   = -1;
     car.missileLockProg = 0.0f;
     car.missileWarning  = false;
@@ -678,13 +820,8 @@ void DeathmatchWorld::FireGatling(DmCar& shooter, CityArena& arena, bool broadca
     const Vector3 dir = SafeDir(Vector3Subtract(targetPos, origin), fwd);
     shooter.turretSpin += 0.8f;
 
-    const float earDist = Vector3Distance(GetPlayer().pos, shooter.pos);
-    if (shooter.isPlayer && !attractMode_) audioEvents_.gatlingShot = audioEvents_.gatlingMine = true;
-    else if (earDist < 160.0f) {
-        const float k = 1.0f - earDist / 160.0f;
-        audioEvents_.gatlingShot = true;
-        if (k * k > audioEvents_.gatlingGain) { audioEvents_.gatlingGain = k * k; audioEvents_.gatlingFar = 1.0f - k; }
-    }
+    if (shooter.isPlayer && !attractMode_) audioEvents_.gatlingMine = true;
+    else audioEvents_.gatling.Add(shooter.pos);
     if ((tick_ & 7u) == 0u) FrightenPeds(shooter.pos, 26.0f);
 
     if (broadcast && isMultiplayer_) {
@@ -797,6 +934,11 @@ void DeathmatchWorld::FireSecondary(DmCar& shooter, CityArena& arena, bool broad
         if (shooter.id == localPlayerIdx_ && !attractMode_) PushAnnouncer(potato ? "PATATE CHAUDE" : "FRAPPE IMPOSSIBLE", potato ? "PERSONNE A PORTEE" : "UNE FRAPPE EST EN COURS", DmWeaponTint(shooter.secondaryWeapon), 1.2f);
         return;
     }
+    if (const bool under = arena.RelativeY(shooter.pos) < -3.0f; shooter.secondaryWeapon == DmWeaponKind::SuperOrbital && !remoteShot_ && (under || PickMortar(shooter.id, shooter.pos, arena) < 0)) { // Kept too
+        shooter.secondaryCd = 0.4f;
+        if (shooter.id == localPlayerIdx_ && !attractMode_) PushAnnouncer("MORTIER ORBITAL", under ? "IMPOSSIBLE SOUS TERRE" : "PERSONNE A MOINS DE 250 M", DmWeaponTint(DmWeaponKind::SuperOrbital), 1.2f);
+        return;
+    }
 
     shooter.invulnTimer = 0.0f;
     shooter.ghostTimer  = 0.0f;
@@ -836,7 +978,6 @@ void DeathmatchWorld::FireSecondary(DmCar& shooter, CityArena& arena, bool broad
         outgoingFires_.push_back(fp);
     }
 
-    const bool audible = shooter.isPlayer || Vector3Distance(GetPlayer().pos, shooter.pos) < 130.0f;
     switch (wk) {
         case DmWeaponKind::Rockets:
         case DmWeaponKind::HomingMissiles: {
@@ -852,8 +993,8 @@ void DeathmatchWorld::FireSecondary(DmCar& shooter, CityArena& arena, bool broad
             p.targetCarId = homing ? lockId : -1;
             LaunchFx(shooter, p, round);
             projectiles_.push_back(p);
-            if (homing) { shooter.missileLockProg = 0.0f; if (audible) audioEvents_.missileFire = true; }
-            else if (audible) audioEvents_.rocketFire = true;
+            if (homing) { shooter.missileLockProg = 0.0f; audioEvents_.missileFire.Add(shooter.pos); }
+            else audioEvents_.rocketFire.Add(shooter.pos);
             break;
         }
         case DmWeaponKind::Mines: {
@@ -869,18 +1010,18 @@ void DeathmatchWorld::FireSecondary(DmCar& shooter, CityArena& arena, bool broad
             m.from     = LauncherMouth(shooter, DmWeaponKind::Mines, 0);
             m.age      = 0.0f;
             mines_.push_back(m);
-            if (audible) audioEvents_.mineDrop = true;
+            audioEvents_.mineDrop.Add(m.pos);
             break;
         }
         case DmWeaponKind::Emp:
             shooter.secondaryCd = 0.8f;
             shooter.empCharge   = kDM.empChargeSec;
-            if (audible) audioEvents_.abilityCharge = true;
+            audioEvents_.abilityCharge.Add(shooter.pos);
             break;
         case DmWeaponKind::NitroRam:
             shooter.nitroRamTimer = kDM.nitroRamDuration;
             shooter.secondaryCd   = 0.5f;
-            if (audible) audioEvents_.nitroRamStart = true;
+            audioEvents_.nitroRamStart.Add(shooter.pos);
             break;
         case DmWeaponKind::Switch: // The host draws the other car
             shooter.secondaryCd = 0.5f;
@@ -903,17 +1044,15 @@ void DeathmatchWorld::FireSecondary(DmCar& shooter, CityArena& arena, bool broad
         case DmWeaponKind::BlackHole:
             shooter.secondaryCd = 0.5f;
             if (IsAuthority()) OpenVortex(shooter.id, origin);
-            if (audible) audioEvents_.hookFire = true;
+            audioEvents_.hookFire.Add(shooter.pos);
             break;
         case DmWeaponKind::Ghost:
             shooter.secondaryCd = 0.5f;
             StartGhost(shooter);
             break;
         case DmWeaponKind::SuperOrbital:
-            shooter.superSalvoLeft  = kDM.superSalvoCount;
-            shooter.superSalvoTimer = 0.0f;
-            shooter.secondaryCd     = 0.8f;
-            if (audible) audioEvents_.rocketFire = true;
+            shooter.secondaryCd = 0.8f;
+            StartMortar(shooter);
             break;
         default:
             break;
@@ -933,7 +1072,7 @@ float DeathmatchWorld::MissileEta(const DmProjectile& pr, const DmCar& car) {
 void DeathmatchWorld::DeployFlares(DmCar& shooter, bool broadcast) {
     if (!shooter.alive || shooter.flaresCooldown > 0.0f || shooter.empTimer > 0.0f) return;
     shooter.flaresCooldown = kDM.archetypes[static_cast<int>(shooter.archetype)].flaresCooldown;
-    if (shooter.isPlayer || Vector3Distance(GetPlayer().pos, shooter.pos) < 130.0f) audioEvents_.flaresDeploy = true;
+    audioEvents_.flaresDeploy.Add(shooter.pos);
 
     Vector3 fwd = shooter.GetForward();
     Vector3 right = shooter.GetRight();
@@ -976,6 +1115,7 @@ void DeathmatchWorld::DeployFlares(DmCar& shooter, bool broadcast) {
             pr.decoyFlareId = firstFlareId;
         }
     }
+    if (city_) LoseShells(shooter, *city_);
 
     if (broadcast && isMultiplayer_) {
         NetDmFirePacket fp{};
@@ -988,7 +1128,7 @@ void DeathmatchWorld::DeployFlares(DmCar& shooter, bool broadcast) {
 }
 
 void DeathmatchWorld::TriggerEmpWave(DmCar& shooter, CityArena& arena) {
-    audioEvents_.empPulse = true;
+    audioEvents_.empPulse.Add(shooter.pos);
     AddEmpFx(shooter.pos, kDM.empRadius, Color{ 72, 224, 255, 255 });
     AddShakeFrom(shooter.pos, 0.75f);
 
@@ -1237,13 +1377,14 @@ void DeathmatchWorld::PresentCarExplosion(const NetDmEventPacket& ev) {
     const int killerId = (ev.actorId < cars_.size()) ? static_cast<int>(ev.actorId) : -1;
     const bool bounty = (ev.flags & 1) != 0, revenge = (ev.flags & 2) != 0, suicide = (ev.flags & 4) != 0;
 
+    if (isMultiplayer_ && killerId >= 0 && !suicide) kills_.push_back({ killerId, victim.id });
     victim.alive      = false;
     victim.hp         = 0.0f;
     victim.wreckTimer = 0.0f;
     victim.mostWanted = false;
     victim.nitroRamTimer  = 0.0f;
     victim.empTimer       = 0.0f;
-    victim.superSalvoLeft = 0;
+    victim.mortarLeft     = 0;
     victim.potatoTimer = victim.ghostTimer = 0.0f;
     victim.missileWarning = false;
     victim.vel.y      = 9.0f; // Launch the wreck
@@ -1257,9 +1398,13 @@ void DeathmatchWorld::PresentCarExplosion(const NetDmEventPacket& ev) {
     }
     victim.secondaryAmmo = 0;
     AddExplosionFx(at, 14.0f, Color{ 255, 118, 32, 255 }, 0);
+    if (killerId >= 0 && !suicide) {
+        AddKillFx(LookKillFx(cars_[static_cast<size_t>(killerId)].look), at);
+        cars_[static_cast<size_t>(killerId)].sinceKill = 0.0f;
+    }
     ThrowCarBits(victim, at);
     AddShakeFrom(at, 0.95f);
-    audioEvents_.explosion = true;
+    audioEvents_.explosion.Add(at);
 
     const std::string label = WeaponCodeLabel(ev.weaponId);
     DmKillfeedEntry kf{ (killerId >= 0) ? cars_[static_cast<size_t>(killerId)].driverName : std::string("LA VILLE"),
@@ -1274,6 +1419,7 @@ void DeathmatchWorld::PresentCarExplosion(const NetDmEventPacket& ev) {
     if (killerId >= 0 && !IsAuthority()) cars_[static_cast<size_t>(killerId)].nitro = std::min(1.0f, cars_[static_cast<size_t>(killerId)].nitro + kDM.nitroKill);
 
     if (killerId == localPlayerIdx_ && !suicide && !attractMode_) {
+        if (ev.weaponId < localKills_.size()) ++localKills_[ev.weaponId];
         const int multi = ev.targetId & 0xFF;
         audioEvents_.killConfirm = true;
         postFx_.hitstopTimer     = kDM.hitstopKillSec;
@@ -1336,7 +1482,7 @@ void DeathmatchWorld::ApplySplashDamage(Vector3 center, float radius, float carD
         }
     }
 
-    for (auto& c : cars_) {
+    if (carDmg > 0.0f) for (auto& c : cars_) {
         if (!c.alive || c.id == ignoreCarId) continue;
         if (weapon == DmWeaponKind::NitroRam && c.id == ownerId) continue; // The ram never hurts its user
         float d = Vector3Distance(center, c.pos);
@@ -1373,7 +1519,7 @@ void DeathmatchWorld::DestroyTrafficUnit(DmTrafficUnit& u, int byCarId) {
     AddExplosionFx(u.pos, 6.5f, Color{ 255, 200, 48, 255 }, 6);
     EmitSparks({ u.pos.x, u.pos.y + 0.8f, u.pos.z }, 14, Color{ 255, 220, 120, 255 });
     AddShakeFrom(u.pos, 0.35f);
-    if (Vector3Distance(GetPlayer().pos, u.pos) < 130.0f) audioEvents_.explosion = true;
+    audioEvents_.explosion.Add(u.pos);
     if (!IsAuthority() || byCarId < 0 || byCarId >= static_cast<int>(cars_.size())) return;
     DmCar& c = cars_[static_cast<size_t>(byCarId)];
     c.score += static_cast<int>(std::lround(static_cast<float>(kDM.trafficKillPts) * c.GetPointsMult()));
@@ -1388,7 +1534,7 @@ void DeathmatchWorld::DestroyTrafficUnit(DmTrafficUnit& u, int byCarId) {
 void DeathmatchWorld::ExplodeProp(CityArena& arena, int propIdx) {
     auto& ep = arena.GetExplosiveProps()[static_cast<size_t>(propIdx)];
     ep.state = ExplosivePropState::Exploded;
-    audioEvents_.chainExplosion = true;
+    audioEvents_.chainExplosion.Add(ep.pos);
     AddExplosionFx(ep.pos, kDM.propBlastRadius, Color{ 255, 148, 32, 255 }, 14);
     AddShakeFrom(ep.pos, 0.85f);
     if (!IsAuthority()) return;
@@ -1453,6 +1599,7 @@ void DeathmatchWorld::TickCombatTimers(DmCar& car, CityArena& arena, bool firing
     car.bulldozeTimer   = std::max(0.0f, car.bulldozeTimer - dt);
     car.netFireBudget   = std::min(6.0f, car.netFireBudget + kDM.gatlingRateHz * 1.1f * dt);
     car.sinceShot      += dt;
+    car.sinceKill      += dt;
     car.warnTime        = car.missileWarning ? car.warnTime + dt : 0.0f;
     car.missileEta      = car.missileWarning ? car.missileEta + dt : 99.0f;
     car.missileWarning  = false; // Raised again by the projectile update when still chased
@@ -1466,30 +1613,7 @@ void DeathmatchWorld::TickCombatTimers(DmCar& car, CityArena& arena, bool firing
 
     UpdateLauncher(car, arena, dt);
 
-    // Super weapon: rapid salvo of 8 micro-rockets
-    if (car.superSalvoLeft > 0) {
-        car.superSalvoTimer -= dt;
-        if (car.superSalvoTimer <= 0.0f) {
-            car.superSalvoTimer = kDM.superSalvoInterval;
-            --car.superSalvoLeft;
-            const Vector3 fwd = car.GetForward(), rgt = car.GetRight();
-            const float side = ((car.superSalvoLeft % 2 == 0) ? 1.0f : -1.0f) * 0.6f;
-            DmProjectile p{};
-            p.id      = nextProjId_++;
-            p.kind    = DmWeaponKind::SuperOrbital;
-            p.ownerId = car.id;
-            p.pos     = { car.pos.x + fwd.x * 2.5f + rgt.x * side, car.pos.y + 1.3f, car.pos.z + fwd.z * 2.5f + rgt.z * side };
-            Vector3 aim = Vector3Add(p.pos, Vector3Scale(fwd, 60.0f));
-            if (car.aimbotHasTarget) aim = car.aimbotTargetPos;
-            Vector3 d = SafeDir(Vector3Subtract(aim, p.pos), fwd);
-            d = SafeDir({ d.x + rgt.x * side * 0.03f, d.y + DmRngRange(rngState_, -0.012f, 0.012f), d.z + rgt.z * side * 0.03f }, fwd);
-            p.vel  = Vector3Scale(d, kDM.superSpeed);
-            p.life = 4.0f;
-            LaunchFx(car, p, kDM.superSalvoCount - 1 - car.superSalvoLeft);
-            projectiles_.push_back(p);
-            if (Vector3Distance(GetPlayer().pos, car.pos) < 130.0f) audioEvents_.rocketFire = true;
-        }
-    }
+    UpdateMortar(car, dt);
 
     for (auto& rec : car.dmgHistory) {
         if (rec.attackerId < 0) continue;
@@ -1791,6 +1915,7 @@ void DeathmatchWorld::UpdateCarPhysics(DmCar& car, const ControlInput& input, Ci
     if (in.firePrimary)   FireGatling(car, arena);
     if (in.fireSecondary) FireSecondary(car, arena);
     if (in.useFlares) DeployFlares(car);
+    if (in.horn)      Honk(car);
 }
 
 void DeathmatchWorld::SetPlayerView(Vector3 eye, Vector3 target, float fovyDeg, float aspect) {
@@ -1857,7 +1982,7 @@ void DeathmatchWorld::SlamIntoWall(DmCar& vic, float into, Vector3 n, CityArena&
     const float dmg = std::min(kDM.slamMaxDmg, kDM.slamBaseDmg + (into - kDM.slamMinSpeed) * kDM.slamDmgPerMs);
     EmitSparks({ vic.pos.x - n.x * 1.9f, vic.pos.y + 0.7f, vic.pos.z - n.z * 1.9f }, 26, Color{ 255, 190, 84, 255 });
     AddShakeFrom(vic.pos, 0.55f);
-    if (Vector3Distance(GetPlayer().pos, vic.pos) < 90.0f) audioEvents_.slam = true;
+    audioEvents_.slam.Add(vic.pos);
     const uint8_t before = envCode_;
     envCode_ = kWeaponSlam;
     ApplyDamageToCar(vic, dmg, by, DmWeaponKind::None, arena, n, false, false, true);
@@ -1923,7 +2048,7 @@ void DeathmatchWorld::UpdateCarCollisions(CityArena& arena) {
                 ApplyImpulse(vic, Vector3Scale(push, kDM.nitroRamKnockback));
                 AddExplosionFx(vic.pos, kDM.nitroRamSplashRadius, Color{ 56, 224, 255, 255 }, 8);
                 AddShakeFrom(vic.pos, 0.6f);
-                audioEvents_.explosion = true;
+                audioEvents_.explosion.Add(vic.pos);
                 const Vector3 at = vic.pos;
                 const int vicId = vic.id, attId = att.id;
                 ApplyDamageToCar(vic, kDM.nitroRamImpactDmg, attId, DmWeaponKind::NitroRam, arena, push, false, false, true);
@@ -1960,7 +2085,7 @@ void DeathmatchWorld::DetonateMine(DmMine& m, CityArena& arena, int directCarId)
     m.active = false;
     AddExplosionFx(m.pos, kDM.mineSplashRadius, Color{ 255, 62, 62, 255 }, 10);
     AddShakeFrom(m.pos, 0.65f);
-    audioEvents_.explosion = true;
+    audioEvents_.explosion.Add(m.pos);
     if (!IsAuthority()) return;
     if (isMultiplayer_) {
         NetDmEventPacket ev{};
@@ -1994,6 +2119,7 @@ void DeathmatchWorld::UpdateProjectilesAndMines(CityArena& arena, float dt) {
         if (!pr.active) continue;
         pr.life -= dt;
         if (pr.life <= 0.0f) { pr.active = false; continue; }
+        if (pr.kind == DmWeaponKind::SuperOrbital) { UpdateShell(pr, arena, dt); continue; }
 
         if (pr.kind == DmWeaponKind::HomingMissiles) {
             Vector3 targetPos{};
@@ -2006,7 +2132,7 @@ void DeathmatchWorld::UpdateProjectilesAndMines(CityArena& arena, float dt) {
                     if (Vector3Distance(pr.pos, fl.pos) < 3.0f) {
                         pr.active = false; // Explodes harmlessly on the decoy
                         AddExplosionFx(pr.pos, 5.0f, Color{ 255, 224, 128, 255 }, 4);
-                        audioEvents_.explosion = true;
+                        audioEvents_.explosion.Add(pr.pos);
                     }
                     break;
                 }
@@ -2077,16 +2203,16 @@ void DeathmatchWorld::UpdateProjectilesAndMines(CityArena& arena, float dt) {
 
         const DmProjectile shot = pr; // Copy: the damage code below may grow the vectors
         pr.active = false;
-        const bool sup = (shot.kind == DmWeaponKind::SuperOrbital), hom = (shot.kind == DmWeaponKind::HomingMissiles);
-        const float directDmg = sup ? kDM.superDirectDmg    : (hom ? kDM.missileDirectDmg    : kDM.rocketDirectDmg);
-        const float splashDmg = sup ? kDM.superSplashDmg    : (hom ? kDM.missileSplashDmg    : kDM.rocketSplashDmg);
-        const float splashRad = sup ? kDM.superSplashRadius : (hom ? kDM.missileSplashRadius : kDM.rocketSplashRadius);
-        const float bldgDmg   = sup ? kDM.superBldgDmg      : (hom ? kDM.missileBldgDmg      : kDM.rocketBldgDmg);
+        const bool  hom = (shot.kind == DmWeaponKind::HomingMissiles);
+        const float directDmg = hom ? kDM.missileDirectDmg    : kDM.rocketDirectDmg;
+        const float splashDmg = hom ? kDM.missileSplashDmg    : kDM.rocketSplashDmg;
+        const float splashRad = hom ? kDM.missileSplashRadius : kDM.rocketSplashRadius;
+        const float bldgDmg   = hom ? kDM.missileBldgDmg      : kDM.rocketBldgDmg;
         ProjectileBlastFx(shot, splashRad);
         AddShakeFrom(shot.pos, 0.72f);
-        audioEvents_.explosion = true;
+        audioEvents_.explosion.Add(shot.pos);
         if (hitBldg >= 0) {
-            HitFacade(arena, hitBldg, shot.pos, sup ? 1.6f : (hom ? 2.1f : 2.6f), 6);
+            HitFacade(arena, hitBldg, shot.pos, hom ? 2.1f : 2.6f, 6);
             const Vector3 over = SafeDir({ shot.vel.x, 0.0f, shot.vel.z }, { 0, 0, 1 });
             DamageBuilding(arena, hitBldg, bldgDmg, shot.ownerId, { over.x, over.z });
         }
@@ -2266,7 +2392,7 @@ void DeathmatchWorld::PresentPickup(DmCar& car, int pickupId, float healed) {
 
 bool DeathmatchWorld::WantsDrop(const DmCar& car, const DmWreckOrb& orb) const {
     if (orb.weapon == DmWeaponKind::None) return true;
-    if (car.secondaryWeapon == DmWeaponKind::None || car.secondaryAmmo <= 0) return car.superSalvoLeft <= 0;
+    if (car.secondaryWeapon == DmWeaponKind::None || car.secondaryAmmo <= 0) return car.mortarLeft <= 0;
     if (IsSuperWeapon(car.secondaryWeapon)) return false;
     return IsSuperWeapon(orb.weapon) || (orb.weapon == car.secondaryWeapon && orb.ammo > car.secondaryAmmo);
 }
@@ -2781,7 +2907,8 @@ ControlInput DeathmatchWorld::ComputeCombatAI(DmCar& car, CityArena& arena, floa
         const float d = Vector3Distance(car.pos, u->pos);
         if (d < 80.0f) maxSpeed = std::min(maxSpeed, std::max(8.0f, u->speed + (d - kDM.carrierKeepAway) * 0.7f));
     }
-    const bool fleeing = BotFleesStrike(car, arena, maxSpeed);
+    const bool dodging = BotDodgesShell(car, maxSpeed, in.useFlares);
+    const bool fleeing = BotFleesStrike(car, arena, maxSpeed) || dodging;
     if (fleeing && std::fabs(diff) < 1.4f) maxSpeed = 200.0f;
     else if (maxSpeed > 100.0f) maxSpeed = std::min(maxSpeed, kDM.archetypes[static_cast<int>(car.archetype)].topSpeed * car.aiPace); // Cruising, not always flat out
     const float over = car.forwardSpeed - maxSpeed; // Pedals pressed as much as needed, instead of all or nothing
@@ -2795,7 +2922,7 @@ ControlInput DeathmatchWorld::ComputeCombatAI(DmCar& car, CityArena& arena, floa
 
     // Ability: half a second of visible charge, then the nitro
     if (BotWantsAbility(car, arena, dist, diff)) {
-        if (car.abilityTell <= 0.0f && Vector3Distance(GetPlayer().pos, car.pos) < 60.0f) audioEvents_.abilityCharge = true;
+        if (car.abilityTell <= 0.0f) audioEvents_.abilityCharge.Add(car.pos);
         car.abilityTell = std::min(1.0f, car.abilityTell + dt);
         in.nitro = false;
     } else if (!car.nitroOn) car.abilityTell = std::max(0.0f, car.abilityTell - 2.0f * dt);
@@ -2840,6 +2967,7 @@ ControlInput DeathmatchWorld::ComputeCombatAI(DmCar& car, CityArena& arena, floa
             in.fireSecondary = (car.missileWarning && car.missileEta < 1.3f && car.flaresCooldown > 0.0f) || (hurt && car.GetHpFrac() < 0.35f) || DmRng01(rngState_) < 0.02f * dt;
             break;
         }
+        case DmWeaponKind::SuperOrbital:   in.fireSecondary = PickMortar(car.id, car.pos, arena) >= 0 && DmRng01(rngState_) < 0.5f * dt; break;
         case DmWeaponKind::OrbitalStrike:  in.fireSecondary = strike_.empty() && DmRng01(rngState_) < 0.5f * dt; break; // Two seconds on average
         case DmWeaponKind::HotPotato:      in.fireSecondary = aiming && dT < kDM.potatoRange; break;
         case DmWeaponKind::BlackHole:      in.fireSecondary = aiming && dT > 16.0f && dT < kDM.vortexMaxThrow - 5.0f; break;
@@ -3004,6 +3132,22 @@ DeathmatchWorld::MissileThreat DeathmatchWorld::GetMissileThreat() const {
         t.locking = true; t.lockProg = c.missileLockProg; t.lockFrom = c.pos;
     }
     return t;
+}
+
+float DeathmatchWorld::GetMineThreat() const {
+    if (cars_.empty() || matchOver_ || attractMode_) return 99.0f;
+    const DmCar& me = GetPlayer();
+    const float  speed = std::hypot(me.vel.x, me.vel.z);
+    if (!me.alive || me.invulnTimer > 0.0f || speed < 4.0f) return 99.0f;
+    float eta = 99.0f;
+    for (const auto& m : mines_) {
+        if (!m.active || m.ownerId == me.id || std::fabs(m.pos.y - me.pos.y) > 5.0f) continue;
+        const float dx = m.pos.x - me.pos.x, dz = m.pos.z - me.pos.z;
+        const float ahead = (dx * me.vel.x + dz * me.vel.z) / speed, aside = std::fabs(dx * me.vel.z - dz * me.vel.x) / speed;
+        if (ahead < 0.0f || aside > kDM.mineTriggerRadius + kDM.mineWarnMargin) continue;
+        eta = std::min(eta, std::max(0.0f, ahead - kDM.mineTriggerRadius) / speed);
+    }
+    return eta <= kDM.mineWarnSec ? eta : 99.0f;
 }
 
 void DeathmatchWorld::BeginCountdown() {
@@ -3446,9 +3590,10 @@ void DeathmatchWorld::ApplyRemoteCarPacket(const NetCarPacket& pkt) {
 }
 
 void DeathmatchWorld::ApplyRemoteDmFire(const NetDmFirePacket& pkt, CityArena& arena) {
-    if (!isMultiplayer_ || matchOver_ || pkt.shooterId >= cars_.size() || pkt.weaponKind > kFireLast) return;
+    if (!isMultiplayer_ || matchOver_ || pkt.shooterId >= cars_.size() || pkt.weaponKind > kFireHorn) return;
     DmCar& shooter = cars_[pkt.shooterId];
     if (!shooter.isRemoteHuman || !shooter.alive) return;
+    if (pkt.weaponKind == kFireHorn) { Honk(shooter, false); return; }
     if (!std::isfinite(pkt.px) || !std::isfinite(pkt.py) || !std::isfinite(pkt.pz) ||
         !std::isfinite(pkt.dx) || !std::isfinite(pkt.dy) || !std::isfinite(pkt.dz)) return;
     remoteShot_ = &pkt;
@@ -3496,8 +3641,8 @@ void DeathmatchWorld::ApplyHostDmEvent(const NetDmEventPacket& ev, CityArena& ar
             if (!v.alive) break;
             v.hp = std::clamp(static_cast<float>(ev.targetId), 1.0f, v.maxHp);
             if (ev.actorId == localPlayerIdx_ && ev.victimId != localPlayerIdx_) hitMarkerTimer_ = 0.12f;
-            if (ev.weaponId == kWeaponSlam && Vector3Distance(GetPlayer().pos, v.pos) < 90.0f) {
-                audioEvents_.slam = true;
+            if (ev.weaponId == kWeaponSlam) {
+                audioEvents_.slam.Add(v.pos);
                 if (ev.actorId == localPlayerIdx_) PushAnnouncer("PLAQUAGE !", "-" + std::to_string(static_cast<int>(ev.points)) + " PV", Color{ 255, 150, 72, 255 }, 1.1f);
             }
             if (!v.isPlayer) break;
@@ -3598,6 +3743,7 @@ void DeathmatchWorld::ApplyHostDmEvent(const NetDmEventPacket& ev, CityArena& ar
         case DmNetEventKind::VortexOpened:
             OpenVortex(ev.actorId < cars_.size() ? static_cast<int>(ev.actorId) : -1, at);
             break;
+        case DmNetEventKind::MortarShell: ApplyMortarEvent(ev); break;
         case DmNetEventKind::CityEventStart:
             if (ev.targetId < 0 || ev.targetId > static_cast<int>(DmCityEvent::TankerLoot)) break;
             StartCityEvent(static_cast<DmCityEvent>(ev.targetId), at);
@@ -3708,7 +3854,7 @@ void DeathmatchWorld::ApplyTrafficPacket(const NetDmTrafficPacket& pkt) {
         if (!u.alive && alive) {
             u.alive = true; u.hp = u.maxHp; u.pos = at;
             if (u.isTanker && !u.carrier) { // The golden one is announced by its event
-                audioEvents_.tankerHorn = true;
+                audioEvents_.tankerCall = true;
                 PushAnnouncer("CITERNE FOLLE !", "FAITES-LA SAUTER AU BON ENDROIT", Color{ 255, 138, 32, 255 }, 3.0f);
             }
         }

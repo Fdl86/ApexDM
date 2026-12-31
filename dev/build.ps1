@@ -25,7 +25,7 @@ function Write-State([string]$text) {
 
 $flags = '-std=c++17 -O3 -DNDEBUG -ffunction-sections -fdata-sections -Wall -Wextra -Wno-missing-field-initializers'
 $inc   = "-I`"$root\deps\raylib-5.5\src`" -I`"$root\src`" -I`"$root\build`""
-if (Test-Path "$root\deps\eos\SDK\Include\eos_sdk.h") { $inc += " -DHAVE_EOS_SDK=1 -I`"$root\deps\eos\SDK\Include`"" }
+if (Test-Path "$root\deps\eos\SDK\Include\eos_sdk.h") { $inc += " -DHAVE_EOS_SDK=1 -I`"$root\deps\eos\SDK\Include`" -I`"$root\deps\eos\SDK\Bin\x64`" -Wa,-I`"$root\deps\eos\SDK\Bin\x64`"" }
 
 # Meme fiche que build.cmd, reecrite seulement si elle change
 $info = "#define APEX_REPO `"$((Get-Content "$root\depot.txt" -TotalCount 1).Trim())`"`r`n#define APEX_VERSION `"$ver`"`r`n#define APEX_BUILD 0`r`n"
@@ -80,11 +80,11 @@ foreach ($t in Get-ChildItem "$root\textures" -File -ErrorAction Ignore) {
 $state = "compile, $warnings avertissement(s)"
 if (-not $Test) { Write-State "$state | tests non lances"; exit 0 }
 
-# Les regles (dm-test) en 5 parts simultanees, independantes. Puis le rendu seul : ses FPS se mesurent sur un PC au calme,
-# et DM_PART=9 lui evite de refaire les regles que les 5 parts viennent de verifier
+# Les regles (dm-test) en 6 parts simultanees, independantes. Puis le rendu seul : ses FPS se mesurent sur un PC au calme,
+# et DM_PART=9 lui evite de refaire les regles que les 6 parts viennent de verifier
 $codes = @{ 'dm-test' = 0 }
 $bad = '\[FAIL\]|^ERROR|SHADER.*(WARN|ERR)|^WARNING: SHADER'
-$parts = foreach ($n in 1..5) {
+$parts = foreach ($n in 1..6) {
   $env:DM_PART = "$n"
   $p = Start-Process "$root\dist\game.exe" '--dm-test' -WorkingDirectory "$root\dist" -PassThru -RedirectStandardOutput "$tmp\dm-test$n.log"
   $null = $p.Handle

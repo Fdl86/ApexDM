@@ -8,7 +8,7 @@
 namespace game {
 
 inline constexpr const char* kGameTitle   = "APEX DEATHMATCH";
-inline constexpr const char* kGameVersion = "3.9.0"; // First three numbers: GitHub adds the fourth one
+inline constexpr const char* kGameVersion = "3.11.0"; // First three numbers: GitHub adds the fourth one
 
 // Online and LAN play are kept in the code but stay unreachable from the menu until new Epic identifiers are supplied
 inline constexpr bool kMultiplayerEnabled = true;
@@ -41,7 +41,6 @@ enum class VisualQuality : int {
     Realistic = 1  // Enriched atmospheric sky, multi-layer clouds & Fresnel reflections
 };
 
-inline constexpr int kVisualQualityCount = 2;
 
 enum class AntiAliasing : int {
     MSAA = 0, // Multisample 4x rendered to a multisampled scene buffer, resolved before post-processing
@@ -70,7 +69,6 @@ enum class MusicCategory : int {
     DeathmatchCyber = 5  // 3 pistes (40..42): Dark-Synth / Industrial Cyberpunk (136..144 BPM)
 };
 
-inline constexpr int kMusicCategoryCount = 6;
 
 // Deathmatch Cyberpunk enums
 enum class DmWinFormat : int {
@@ -172,6 +170,7 @@ inline constexpr int kDmWeaponKindCount = 12;
 enum class AppState : int {
     Menu = 0,
     DeathmatchMenu,
+    Garage,
     MultiplayerMenu,
     ServerBrowser,
     Lobby,
@@ -196,7 +195,6 @@ struct WeatherParams {
 };
 
 struct DayNightParams {
-    float duskHour             = 17.95f;  // Hours on the 24 h clock used by the sky shader
     float nightHour            = 22.8f;
     float streetLightRange     = 44.0f;   // Lamp pool radius (m)
     float headlightRoadRange   = 165.0f;  // Player headlights: reach (m) and exponential falloff
@@ -228,19 +226,10 @@ struct SkyCelestialParams {
 
 // Optional stylized rendering: Cel-Shading, ink outlines, halftone, micro-relief & post-processing
 struct CelShadingParams {
-    float bandMid           = 0.08f;   // N.L threshold: cool shadow band -> mid tone
-    float bandLight         = 0.46f;   // N.L threshold: mid tone -> warm light band
-    float bandSoftness      = 0.045f;  // Anti-aliased band edge width
-    float shadowStrength    = 0.92f;   // Cool shadow band brightness
-    float midStrength       = 0.96f;   // Mid tone band brightness
-    float lightStrength     = 1.04f;   // Warm light band brightness
-    float rimPower          = 3.0f;    // Rim-light falloff pow(1 - N.V, 3)
-    float rimStrength       = 0.90f;   // Dynamic sky / lamp / headlight rim intensity
     float specEdge          = 0.93f;   // Crisp bodywork specular smoothstep start
     float specStrength      = 0.85f;   // Crisp specular highlight strength
     float halftoneScale     = 7.5f;    // Screen-space halftone cell size (px)
     float halftoneStrength  = 0.42f;   // Darkness of halftone dots / hatching in shadow zones
-    float halftoneFadeDist  = 150.0f;  // Distance where halftone pattern fades out (m)
     float inkThickness      = 0.040f;  // Base inverted-hull outline thickness (m)
     float inkDistRef        = 14.0f;   // Distance where ink thickness scale = 1.0 (m)
     float inkMinScale       = 0.45f;   // Min thickness scale (close camera)
@@ -288,7 +277,7 @@ inline constexpr int kMouseCode = 1000;
 inline constexpr int kPadCode   = 2000;
 
 enum class GameAction : int {
-    Throttle = 0, Brake, SteerLeft, SteerRight, Handbrake, Nitro, FirePrimary, FireSecondary, Flares, Camera, LookBack, Reset, NextTrack, Pause, Scores, Count
+    Throttle = 0, Brake, SteerLeft, SteerRight, Handbrake, Nitro, FirePrimary, FireSecondary, Flares, Camera, LookBack, Reset, NextTrack, Pause, Scores, Horn, Talk, CutMic, Count
 };
 inline constexpr int kActionCount = static_cast<int>(GameAction::Count);
 
@@ -321,7 +310,10 @@ inline const ActionSpec kActions[kActionCount] = {
     { "reset",     "Replacer la voiture",    { { 0, 0 },             0 } },
     { "nexttrack", "Musique suivante",       { { 0, 0 },             0 } },
     { "pause",     "Pause",                  { { KEY_P, 0 },         kPadCode + GAMEPAD_BUTTON_MIDDLE_RIGHT } },
-    { "scores",    "Voir le classement",     { { KEY_TAB, 0 },       kPadCode + GAMEPAD_BUTTON_MIDDLE_LEFT } }
+    { "scores",    "Voir le classement",     { { KEY_TAB, 0 },       kPadCode + GAMEPAD_BUTTON_MIDDLE_LEFT } },
+    { "horn",      "Klaxon",                 { { KEY_H, 0 },         kPadCode + GAMEPAD_BUTTON_LEFT_FACE_UP } },
+    { "talk",      "Parler (voix)",          { { KEY_T, 0 },         kPadCode + GAMEPAD_BUTTON_RIGHT_THUMB } },
+    { "cutmic",    "Couper le micro",        { { KEY_N, 0 },         0 } }
 };
 
 struct ControlParams {
@@ -387,6 +379,20 @@ struct DmBotSkill {
     int   maxOnHuman;  // Bots allowed to shoot at the same human player
 };
 
+// How far a sound carries: full strength up to the first distance, silence from the second on (m)
+struct SoundReach { float full = 12.0f, none = 160.0f; };
+
+// The ears: what distance and direction do to a sound
+struct AudioParams {
+    float dullFrom    = 0.25f;   // Share of the reach where a sound starts to lose its edge...
+    float dullFull    = 0.75f;   // ...and where only the muffled version is left
+    float farCutoffHz = 900.0f;  // Muffled version: nothing sharp above this
+    float farBoost    = 1.5f;
+    float panWidth    = 0.42f;   // 0.5 would empty one ear completely
+    float panNear     = 6.0f;    // Closer than this, both ears hear it (m)
+    float mineBeep    = 0.30f;   // Volume of the discreet mine warning
+};
+
 struct DeathmatchParams {
     // 3 Carmageddon / Quarantine archetypes
     DmArchetypeSpec archetypes[kDmArchetypeCount] = {
@@ -400,11 +406,22 @@ struct DeathmatchParams {
         { 0.40f, 1.0f, 3.4f, 0.95f, 1.1f, 2 }
     };
 
+    float hornPause            = 1.6f;   // Seconds between two uses of the horn
+    float anthemPause          = 2.4f;   // More for an anthem, which lasts 2 to 3 s
+    // How far the sounds of the fight carry: full strength up to the first distance, nothing after the second (m)
+    SoundReach reachSmall      { 12.0f, 70.0f };   // Mines, decoys, charges, bodywork
+    SoundReach reachHorn       { 12.0f, 110.0f };
+    SoundReach reachShot       { 12.0f, 160.0f };
+    SoundReach reachBlast      { 20.0f, 260.0f };
+    SoundReach reachCollapse   { 40.0f, 400.0f };
+
     // City grid geometry (9x9 blocks, 120m per block including 24m avenue -> 1080m x 1080m)
     int   gridBlocks           = 9;
     float blockSize            = 120.0f;
     float avenueWidth          = 24.0f;
     float arenaHalfExtent      = 540.0f; // 9 * 120 * 0.5
+    float cityEdgeInset        = 100.0f; // The city limit comes in by up to this much from its full extent (m)
+    float cityEdgeBend[3]      = { 30.0f, 20.0f, 8.0f }; // Slow, medium and quick waves of the ring road and of everything outside it (m)
     float ringRoadRadius       = 420.0f; // Above the outermost avenue, 1 block inside the arena edge
     float ringRoadY            = 10.5f;  // Level +1
     float ringRoadHalfWidth    = 10.5f;
@@ -414,8 +431,6 @@ struct DeathmatchParams {
     float tunnelFlatHalf       = 205.0f; // Flat tunnel floor spans |coord| <= 205
     float tunnelTopCoord       = 290.0f; // Access trench reaches street level here
     float surfaceStepUp        = 1.4f;   // Highest ledge a car may climb onto in one step (m)
-    float rampSlope            = 0.12f;
-    float rampLength           = 85.0f;
     float spatialCellSize      = 40.0f;
 
     // Destructible buildings
@@ -493,7 +508,6 @@ struct DeathmatchParams {
     float gatlingCoolPerSec    = 45.0f;  // 2.3 s from full: releasing in time always beats overheating
     float gatlingOverheatLock  = 3.0f;
     float gatlingRange         = 90.0f;
-    float gatlingConeDeg       = 18.0f;
     float gatlingConeCos       = 0.9510565f; // cos(18 deg)
     float gatlingSpreadM       = 0.4f;
     float bulletHitShake       = 0.17f;  // Camera shake when the player takes a bullet (0..1)
@@ -524,8 +538,7 @@ struct DeathmatchParams {
     float missileLife          = 8.0f;       // Long enough to catch a car running straight ahead
     float missileLockTime      = 0.85f;
     float missileLockRange     = 170.0f;
-    float missileLockConeDeg   = 22.0f;      // Bots only: the player locks anything visible on the screen
-    float missileLockConeCos   = 0.9271839f; // cos(22 deg)
+    float missileLockConeCos   = 0.9271839f; // cos(22 deg). Bots only: the player locks anything visible on the screen
 
     int   mineAmmo             = 3;
     float mineDirectDmg        = 90.0f;
@@ -535,6 +548,10 @@ struct DeathmatchParams {
     float mineArmDelay         = 0.8f;
     float mineLife             = 35.0f;
     float mineTriggerRadius    = 3.8f;
+    float mineSeenAt           = 150.0f;     // The red light above it shows from here (m)
+    float mineLightHeight      = 4.6f;
+    float mineWarnSec          = 2.0f;       // Beeps only for a mine that the car reaches within this time...
+    float mineWarnMargin       = 0.8f;       // ...or misses by less than this (m)
     int   mineMaxActive        = 16;
 
     int   empAmmo              = 1;
@@ -552,14 +569,25 @@ struct DeathmatchParams {
     float nitroRamSpeedMult    = 1.45f;
     float nitroRamKnockback    = 28.0f;
 
-    int   superOrbitalAmmo     = 1;
-    int   superSalvoCount      = 8;
-    float superDirectDmg       = 120.0f;
-    float superSplashDmg       = 55.0f;
-    float superSplashRadius    = 11.0f;
-    float superBldgDmg         = 270.0f;
-    float superSpeed           = 150.0f;
-    float superSalvoInterval   = 0.08f;
+    // Orbital mortar: shells that climb, pick a car each, follow it, then fall where they last aimed
+    int   mortarShells         = 6;
+    float mortarInterval       = 0.25f;
+    float mortarRange          = 250.0f; // Around the car that fires
+    float mortarHeight         = 60.0f;
+    float mortarLean           = 8.0f;   // Metres forward during the climb
+    float mortarRiseSec        = 0.9f;
+    float mortarFollowSec      = 0.8f;
+    float mortarFrozenSec      = 0.7f;   // Before the impact: time left to get out of the circle
+    float mortarTurn           = 160.0f; // m/s at which the aim slides to its new place
+    float mortarMissBy         = 18.0f;  // Off a car that dropped flares
+    float mortarKillRadius     = 5.0f;   // Any vehicle is destroyed inside
+    float mortarSplashRadius   = 10.0f;
+    float mortarKillDmg        = 9999.0f;
+    float mortarNearDmg        = 60.0f;  // From the edge of the first circle to the edge of the second one
+    float mortarFarDmg         = 20.0f;
+    float mortarBldgDmg        = 65.0f;  // A medium building takes two shells, a tower three
+    float mortarBotSees[3]     = { 0.25f, 0.40f, 0.60f }; // Easy, normal, hard: chance that a bot sees the shell coming...
+    float mortarBotReact[3]    = { 0.45f, 0.30f, 0.15f }; // ...and how long it takes to react
 
     int   switchAmmo           = 1;
     float switchKillSec        = 3.0f;   // The other car dies this soon after the exchange: the kill goes to the one who asked for it
@@ -644,6 +672,9 @@ struct DeathmatchParams {
     float blackoutFadeIn       = 3.0f;   // The lights die one district after the other...
     float blackoutFadeOut      = 4.0f;   // ...and come back the same way
     // Dynamic mode: one full day, showers on their own rhythm (seconds)
+    float hillMaxGrade         = 0.17f;   // Steepest street of the hilly cities (17 %)
+    float neonHillChance       = 0.40f;   // Neon City: share of the plans built on hills
+    float neonCanalChance      = 0.70f;   // Neon City: share of the flat plans crossed by canals
     float skyCycleSec          = 240.0f;
     float rainPeriodSec        = 165.0f;
     float rainDurationSec      = 58.0f;
@@ -770,13 +801,11 @@ struct DeathmatchParams {
     float collapseFallSpread   = 0.75f;  // Crush zone towards the fall, in heights of the building
     float collapseNeighbourDmg = 190.0f; // Damage of a falling tower to the buildings it lands on
     int   collapseChainMax     = 5;
-    float collapseNearTunnel   = 12.0f;
 
     // Construction cranes and their wrecking balls
     float craneCableHp         = 30.0f;
     float craneBallDmg         = 160.0f;
     float craneBallRadius      = 2.4f;
-    float craneBallBldgDmg     = 180.0f;
     float craneRepairSec       = 45.0f;
 
     // Mad tanker
@@ -810,6 +839,48 @@ struct DeathmatchParams {
 };
 
 inline constexpr int kLookSpikes = 0x10000;
+inline constexpr int kLookBodyShift = 17;       // Bits 17 and 18: silhouette (0 = the one from before 3.10)
+inline constexpr int kLookBodyCount = 4;
+inline constexpr int kLookBodyMask  = (kLookBodyCount - 1) << kLookBodyShift;
+inline constexpr int kLookShapeMask = 0xFFFF | kLookSpikes | kLookBodyMask; // What the models depend on
+// What can be unlocked while playing (profile.h). 0 = the free one, or nothing for the accessories
+inline constexpr int kPaintCount = 14, kHornCount = 14, kKillFxCount = 13, kAccessoryCount = 14, kCountryCount = 12;
+inline constexpr int kPaintFlag = 8, kHornAnthem = 8;                       // The two that depend on the country
+using LookCode = int64_t;                                                   // Everything the others need to know about a car
+inline constexpr int kLookPaintShift = 19, kLookHornShift = 23, kLookKillFxShift = 27, kLookAccessoryShift = 31, kLookCountryShift = 35; // Four bits each
+inline constexpr LookCode kLookMask = (LookCode{ 1 } << 39) - 1;
+constexpr int LookPaint(LookCode look)     { return static_cast<int>((look >> kLookPaintShift) & 15); }
+constexpr int LookHorn(LookCode look)      { return static_cast<int>((look >> kLookHornShift) & 15); }
+constexpr int LookKillFx(LookCode look)    { return static_cast<int>((look >> kLookKillFxShift) & 15); }
+constexpr int LookAccessory(LookCode look) { return static_cast<int>((look >> kLookAccessoryShift) & 15); }
+constexpr int LookCountry(LookCode look)   { return static_cast<int>((look >> kLookCountryShift) & 15); }
+constexpr int HornCode(LookCode look)      { return LookHorn(look) | (LookCountry(look) << 4); } // The anthem depends on the country
+constexpr LookCode MakeLook(int style, bool spikes, int body, int paint, int horn, int killFx, int accessory, int country) {
+    return static_cast<LookCode>((style & 0xFFFF) | (spikes ? kLookSpikes : 0) | ((body << kLookBodyShift) & kLookBodyMask)) | (static_cast<LookCode>(paint) << kLookPaintShift)
+         | (static_cast<LookCode>(horn) << kLookHornShift) | (static_cast<LookCode>(killFx) << kLookKillFxShift) | (static_cast<LookCode>(accessory) << kLookAccessoryShift)
+         | (static_cast<LookCode>(country) << kLookCountryShift);
+}
+// A look received from the network: whatever does not exist becomes the free one
+constexpr LookCode CleanLook(LookCode l) {
+    return MakeLook(static_cast<int>(l & 0xFFFF), (l & kLookSpikes) != 0, static_cast<int>((l & kLookBodyMask) >> kLookBodyShift), LookPaint(l) < kPaintCount ? LookPaint(l) : 0, LookHorn(l) < kHornCount ? LookHorn(l) : 0,
+                    LookKillFx(l) < kKillFxCount ? LookKillFx(l) : 0, LookAccessory(l) < kAccessoryCount ? LookAccessory(l) : 0, LookCountry(l) < kCountryCount ? LookCountry(l) : 0);
+}
+
+// What the player chose in the Garage, one for each vehicle. Looks and sounds only: same hits and same HP
+struct CarSetup {
+    int  look      = 2077;  // Style number: paint and equipment (0..65535)
+    int  body      = 0;     // Silhouette
+    int  paint     = 0;     // Special paint
+    int  horn      = 0;
+    int  killFx    = 0;
+    int  accessory = 0;
+    int  country   = 0;     // For the flag and the anthem
+    bool spikes    = true;  // Spiked bumper: impales the pedestrians
+    LookCode Full() const { return MakeLook(look, spikes, body, paint, horn, killFx, accessory, country); }
+    bool operator==(const CarSetup& o) const { return Full() == o.Full(); }
+};
+
+enum class VoiceMode : int { Off = 0, PushToTalk, Open };
 
 struct Settings {
     SpeedUnit     speedUnit     = SpeedUnit::KMH;
@@ -819,6 +890,11 @@ struct Settings {
     MusicMode     musicMode     = MusicMode::Auto;
     int           musicTrackIndex = 0;   // 0..kMusicTrackCount-1
     bool          muted         = false;
+    VoiceMode     voiceMode     = VoiceMode::Off;           // Voice between players, online only (voice.h)
+    int           voiceConsent  = 0;                        // 0: never asked, 1: agreed, 2: refused. No microphone without 1
+    bool          voiceOnKill   = true;                     // Both microphones open for a moment after a kill between two players
+    int           voiceVolume   = 100;                      // 0..100
+    int           voiceSensitivity = 70;                    // 0..100, open microphone: what is loud enough to be sent
     bool          fullscreen    = false;
     CameraMode    cameraMode    = CameraMode::Chase;
     VisualQuality visualQuality = VisualQuality::Realistic; // Sky & reflections
@@ -839,8 +915,7 @@ struct Settings {
     float         gpSteerSensitivity  = 1.0f;
     float         gpStickDeadzone     = 0.16f;
     ControlBinding binds[kActionCount] = {};                // Filled by the constructor
-    int           playerLook          = 2077;               // Style number of the car: paint and equipment (0..65535)
-    bool          playerSpikes        = true;               // Spiked bumper: impales the pedestrians
+    CarSetup      garage[kDmArchetypeCount] = {};           // One for each vehicle
     bool          showBlood           = true;
     bool          autoUpdate          = true;               // Looks for a newer release when the game starts
     char          playerName[16]  = "PILOTE";
@@ -855,7 +930,7 @@ struct Settings {
     int           dmTimeLimitSec     = 300;                 // 180 / 300 / 480 s
     int           dmKillLimit        = 15;                  // 10 / 15 / 25
     int           dmBotCount         = 10;                  // Total combatants: 6 / 8 / 10 / 12
-    uint32_t      dmCitySeed         = 2083u;               // 1..99999
+    uint32_t      dmCitySeed         = 2083u;               // 1..99999, drawn again for every match (see NextCitySeed)
     DmAmbiance    dmAmbiance         = DmAmbiance::NeonRain;
     DmCity        dmCity             = DmCity::Neon;
     DmArchetype   dmVehicleArchetype = DmArchetype::ArmoredMuscle;
@@ -864,9 +939,16 @@ struct Settings {
 
     Settings() { for (int i = 0; i < kActionCount; ++i) binds[i] = kActions[i].def; }
     const ControlBinding& Bind(GameAction a) const { return binds[static_cast<int>(a)]; }
-    // What the others see: the style number, and bit 16 for the spiked bumper
-    int FullLook() const { return (playerLook & 0xFFFF) | (playerSpikes ? kLookSpikes : 0); }
+    CarSetup&       Car()       { return garage[static_cast<int>(dmVehicleArchetype)]; } // Of the chosen vehicle
+    const CarSetup& Car() const { return garage[static_cast<int>(dmVehicleArchetype)]; }
+    LookCode        FullLook() const { return Car().Full(); } // What the others see
 };
+
+// Number of the city of the next match, always another one. roll: any random number
+inline uint32_t NextCitySeed(uint32_t current, uint32_t roll) {
+    const uint32_t next = roll % 99999u + 1u;
+    return next == current ? next % 99999u + 1u : next;
+}
 
 // Multiplayer network tuning
 struct NetParams {
@@ -890,6 +972,7 @@ inline const SkyCelestialParams   kSky{};
 inline const CelShadingParams     kCel{};
 inline const PostFxParams         kPost{};
 inline const MusicParams          kMusic{};
+inline const AudioParams          kAudio{};
 inline const NetParams            kNet{};
 inline const ControlParams        kControls{};
 inline const ProximityRadarParams kRadar{};
@@ -1043,7 +1126,7 @@ inline const char* DmWeaponLabel(DmWeaponKind w) {
         case DmWeaponKind::Mines:          return "MINES PROX.";
         case DmWeaponKind::Emp:            return "ONDE EMP";
         case DmWeaponKind::NitroRam:       return "BELIER NITRO";
-        case DmWeaponKind::SuperOrbital:   return "SALVE ORBITALE";
+        case DmWeaponKind::SuperOrbital:   return "MORTIER ORBITAL";
         case DmWeaponKind::Switch:         return "SWITCH";
         case DmWeaponKind::OrbitalStrike:  return "FRAPPE ORBITALE";
         case DmWeaponKind::HotPotato:      return "PATATE CHAUDE";
