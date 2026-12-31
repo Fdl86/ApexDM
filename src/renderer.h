@@ -17,7 +17,7 @@ public:
     // One shader per material: compiled during the loading screens, not in the first frame
     void PrepareShaders(const Settings& settings) const;
     void FinishShaders() const;
-    bool UsesFineShaders(const Settings& settings) const;
+    int ShaderFamily(const Settings& settings) const; // See gfx::FamilyOf
     bool BuildCityModels(CityArena& city) const; // GPU models of the city, lit by the main shader
     void Shutdown();
     // Camera & world render (shaders, post-FX & AA)

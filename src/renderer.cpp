@@ -1,4 +1,5 @@
 #include "renderer.h"
+#include "blackbox.h"
 #include "loading.h"
 #include "raymath.h"
 #include "rlgl.h"
@@ -3316,10 +3317,10 @@ bool Renderer::BuildCityModels(CityArena& city) const {
 }
 
 void Renderer::PrepareShaders(const Settings& settings) const {
-    if (shaderLoaded_) gfx::PrepareLit(UsesFineShaders(settings), real_.AllPhotos());
+    if (shaderLoaded_) gfx::PrepareLit(ShaderFamily(settings), real_.AllPhotos());
 }
 
-bool Renderer::UsesFineShaders(const Settings& settings) const { return settings.visualQuality == VisualQuality::Realistic && real_.Ready(); }
+int Renderer::ShaderFamily(const Settings& settings) const { return gfx::FamilyOf(settings.visualQuality == VisualQuality::Realistic && real_.Ready(), settings.celShading); }
 
 void Renderer::FinishShaders() const { gfx::FinishLit(); }
 
@@ -3725,7 +3726,8 @@ void Renderer::DrawDeathmatchWorld(const DeathmatchWorld& dm, const CityArena& a
     const DmCar& self = dm.GetPlayer();
     mirrorVisible_ = !attractMode && self.alive && mirrorReady_ &&
                      (camMode == CameraMode::Cockpit || settings.chaseRearviewMirror);
-    if (mirrorVisible_) RenderDeathmatchMirror(dm, arena, vehicles, settings);
+    if (mirrorVisible_) { blackbox::Draw("retroviseur"); RenderDeathmatchMirror(dm, arena, vehicles, settings); }
+    blackbox::Draw("preparation du monde");
 
     bool usePost = settings.postProcessing && postShaderLoaded_;
     const int  scale  = std::clamp(std::min(settings.renderScale, autoScale_), kGfx.scaleMin, 100);
@@ -3808,6 +3810,7 @@ void Renderer::DrawDeathmatchWorld(const DeathmatchWorld& dm, const CityArena& a
             for (float& c : pp.highTint)   c *= 1.0f - grey_;
             pp.bloom *= 1.0f - 0.75f * grey_;
         }
+        blackbox::Draw("finition de l'image");
         if (usePost) RunPostPasses(pp, settings);
         real_.UnbindShadows();
     }
@@ -3837,6 +3840,7 @@ void Renderer::DrawDeathmatchWorld(const DeathmatchWorld& dm, const CityArena& a
 
 void Renderer::DrawGarage(const VehicleAssets& vehicles, DmArchetype arch, LookCode look, float time) {
     if (!shaderLoaded_) return;
+    blackbox::Draw("garage");
     if (garageRT_.id == 0) {
         garageRT_ = LoadRenderTexture(1280, 620); // Twice the displayed size: smooth edges
         SetTextureFilter(garageRT_.texture, TEXTURE_FILTER_BILINEAR);
@@ -4547,6 +4551,7 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
         real_.UnbindShadows();
         gfx::SetLit(locShadow_, depthOnly, SHADER_UNIFORM_VEC4);
         gfx::SetPass(gfx::Pass::Shadow);
+        blackbox::Draw("ombres");
         // What stands still: the streets, the untouched buildings, the furniture in place
         auto still = [](const CityBuilding& b) { return b.state == CityBuildingState::Intact && b.hp >= b.maxHp && b.collapseTimer <= 0.0f; };
         auto drawBuildings = [&](int c, bool fixed) {
@@ -4652,6 +4657,8 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
 
     // ---------------------------------------------------------------- Sky map and mirrored city
     bool planar = false;
+    auto stage = [mirrorPass](const char* name) { if (!mirrorPass) blackbox::Draw(name); };
+    stage("ciel");
     const bool steady = depthCopyOn_ && !mirrorPass && settings.steadyImage && settings.antialiasing != AntiAliasing::Off;
     if (adv) {
         if (!mirrorPass) {
@@ -4688,6 +4695,7 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
         uniformCacheReady_ = false;
         SetCarDamageUniform(nullptr);
         gfx::SetPass(gfx::Pass::Mirror);
+        blackbox::Draw("reflets");
         BeginMode3D(camera_);
         view.Set(gfx::ViewProjection()); inView = true;
         rlSetCullFace(RL_CULL_FACE_FRONT);
@@ -4791,6 +4799,7 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
     bool skyDone = false;
 
     // ---------------------------------------------------------------- Opaque
+    stage("ville");
     const DmBillboards bb(camera_, view);
     if (arena.IsGpuReady()) {
         // Mirrored city under the street, seen through the wet ground (useless from inside a tunnel)
@@ -5003,6 +5012,7 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
         drawTraffic(u);
         if (u.convoy) SetRenderFlagsUniform(realistic, civilGloss, 0.0f, 0.0f);
     }
+    stage("voitures");
     // From far to near: the outline of a car goes over everything behind it, the other cars included
     std::vector<const DmCar*> carsBack;
     for (const auto& c : dm.GetCars()) carsBack.push_back(&c);
@@ -5038,6 +5048,7 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
         vehicles.DrawDetachedPart(dp.archetype, dp.look, dp.kind, dmM);
     }
 
+    stage("projectiles, bornes et gravats");
     // Rounds in flight, mines and supply crates
     SetRenderFlagsUniform(realistic, 0.0f, 6.0f, 0.0f);
     const WeaponModelSet& wm3 = vehicles.Weapons();
@@ -5147,6 +5158,7 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
     inView = false; // Halos and beams reach further than their source
     rlDrawRenderBatchActive();
     if (depthCopyOn_ && !mirrorPass) {
+        blackbox::Draw("occlusion et image stable");
         real_.CopyDepth(sceneRTWidth_, sceneRTHeight_);
         real_.Gather(camera_, gather_);
         real_.ApplyOcclusion();
@@ -5170,6 +5182,7 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
     rlDisableDepthMask();
     rlDisableBackfaceCulling();
 
+    stage("ecrans, zones et fumee");
     // Animated advertising screens (dead during a Blackout)
     if (fxShaderLoaded_ && !blackout && arena.IsGpuReady()) {
         const float modeScreen = 3.0f;
@@ -5403,6 +5416,7 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
         bb.Beam(Vector3Subtract(s.pos, Vector3Scale(f, 3.2f)), Vector3Subtract(s.pos, Vector3Scale(f, 11.0f)), 0.8f, Color{ 255, 60, 60, 120 }, Color{ 255, 60, 60, 0 });
         bb.Glow({ s.pos.x, s.pos.y - 0.7f, s.pos.z }, 1.7f, Color{ 60, 190, 255, 120 });
     }
+    stage("halos et enseignes");
     // Holographic passers-by strolling along the pavements: they scatter when a car comes close
     if (!blackout && !mirrorPass && arena.IsGpuReady() && arena.GetCity() == DmCity::Neon) {
         for (int i = 0; i < 220; ++i) {
@@ -5619,6 +5633,7 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
             }
         }
     }
+    stage("tirs, mortier et explosions");
     // Orbital strike: a thin beam marks each circle, then the column of fire comes down
     for (const auto& z : dm.GetStrike()) {
         const float age = dm.GetStrikeTime() - z.at, H = 190.0f;
@@ -5847,6 +5862,7 @@ void Renderer::RenderDeathmatchScene(const DeathmatchWorld& dm, const CityArena&
         rlDrawRenderBatchActive();
     }
 
+    stage("poussiere et pluie");
     // Overtime: shrinking electromagnetic wall
     if (dm.IsOvertime()) {
         const float r = dm.GetOvertimeRadius();

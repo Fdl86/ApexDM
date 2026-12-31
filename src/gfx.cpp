@@ -356,8 +356,8 @@ Model BuildModel(const std::vector<float>& pos, const std::vector<float>& nor, c
 
 namespace {
 
-enum Prog { kBase = 0, kGround, kFacade, kFacadeHurt, kFacadeMirror, kProp, kWater, kPaint, kCarPart, kFamily, // Then the same ones for the standard rendering
-            kDepth = 2 * kFamily, kDepthCut, kGlowing, kProgCount };
+enum Prog { kBase = 0, kGround, kFacade, kFacadeHurt, kFacadeMirror, kProp, kWater, kPaint, kCarPart, kFamily, // Then the same ones for the standard rendering, then for the realistic one with cel-shading
+            kDepth = 3 * kFamily, kDepthCut, kGlowing, kProgCount };
 
 struct Slot { std::string name; int type = 0, count = 0; bool matrix = false; std::vector<uint8_t> data; uint32_t version = 0; };
 struct Program {
@@ -370,7 +370,7 @@ struct Program {
 };
 
 Program                   gProg[kProgCount];
-std::atomic<bool>         gBusy[2] = {}; // This family of shaders is being prepared by a worker
+std::atomic<bool>         gBusy[3] = {}; // This family of shaders is being prepared by a worker
 std::vector<Slot>         gSlots;
 std::vector<int>          gSlotOf;      // Location in the main shader -> slot
 uint32_t                  gVersion = 1;
@@ -392,7 +392,7 @@ const char* kGlowFS  = "#version 330\nin vec4 col;\nout vec4 finalColor;\nvoid m
 
 // What a material never uses becomes a constant: the driver removes the code that depends on it
 std::string Specialise(int prog) {
-    const bool adv = prog < kFamily || prog == kDepthCut;
+    const bool adv = prog / kFamily != 1, cel = prog / kFamily == 2; // kDepthCut counts as advanced
     const int  k   = prog % kFamily;
     std::vector<std::pair<std::string, std::string>> r;
     auto is = [&](const char* a, const char* b) { r.emplace_back(a, b); };
@@ -402,7 +402,7 @@ std::string Specialise(int prog) {
     else {
         is("uShadow.x", "0.0");
         is("uReal.x", adv ? "1.0" : "0.0");
-        if (adv) { is("(uRenderFlags.x > 0.5)", "true"); is("uStyle.x", "0.0"); }
+        if (adv) { is("(uRenderFlags.x > 0.5)", "true"); is("uStyle.x", cel ? "1.0" : "0.0"); }
         if (adv && gPhotos) is("textureLod(uPhoto, vec3(0.5, 0.5, layer), 9.0).a > 0.02", "true");
         if (k != kFacadeHurt) {
             for (const char* u : { "uSlice.z", "uBite.w", "uFacade.x" }) is(u, "0.0");
@@ -541,9 +541,9 @@ void Use(Program& p) {
     p.all = gVersion;
 }
 
+// The standard shaders do both with and without cel-shading
 int Choose() {
     if (gPass == Pass::Shadow) return gDamaged || (gMode < 0.5f && gRetro > 0.2f && gRetro < 0.5f) ? kDepthCut : kDepth;
-    if (gAdvanced && gCel) return kBase;
     int k = kBase;
     if (gMode < 0.5f)      k = kProp;
     else if (gMode < 2.5f) k = kBase; // Glowing garlands: few pixels
@@ -553,12 +553,12 @@ int Choose() {
     else if (gMode < 8.5f) k = gDamaged ? kFacadeHurt : (gPass == Pass::Mirror ? kFacadeMirror : kFacade);
     else                   k = kPaint;
     if (gPass == Pass::Mirror && gDamaged && gMode > 7.5f && gMode < 8.5f) k = kBase;
-    return k == kBase ? kBase : k + (gAdvanced ? 0 : static_cast<int>(kFamily));
+    return k == kBase ? kBase : k + FamilyOf(gAdvanced, gCel) * static_cast<int>(kFamily);
 }
 
 Program& Current() {
     const int k = Choose();
-    if (k != kBase && !(k <= 2 * kFamily && gBusy[k > kFamily ? 1 : 0]) && Check(k)) return gProg[k]; // Still being prepared: the general one does it all
+    if (k != kBase && !(k < kDepth && gBusy[k / kFamily]) && Check(k)) return gProg[k]; // Still being prepared: the general one does it all
     return gProg[kBase];
 }
 
@@ -687,10 +687,10 @@ void SetLitMatrix(int loc, const Matrix& m) {
 
 void FlushBase() { if (gProg[kBase].id) Use(gProg[kBase]); }
 
-void PrepareLit(bool advanced, bool photos) {
+void PrepareLit(int family, bool photos) {
     gPhotos = photos;
     if (gFS.empty()) return;
-    for (int k = kGround; k < kFamily; ++k) bg::OnGpu([&] { Start(k + (advanced ? 0 : static_cast<int>(kFamily))); });
+    for (int k = kGround; k < kFamily; ++k) bg::OnGpu([&] { Start(k + family * static_cast<int>(kFamily)); });
 }
 
 void FinishLit() {
@@ -704,8 +704,7 @@ void FinishLit() {
     }
 }
 
-void PrepareOther(bool advanced) {
-    const int f = advanced ? 0 : 1;
+void PrepareOther(int f) {
     if (gFS.empty()) { gBusy[f] = false; return; }
     for (int k = kGround; k < kFamily && !bg::Leaving(); ++k) { // One at a time, between two pictures
         const int id = k + f * static_cast<int>(kFamily);
@@ -717,9 +716,9 @@ void PrepareOther(bool advanced) {
     gBusy[f] = false;
 }
 
-bool OtherBusy() { return gBusy[0] || gBusy[1]; }
+bool OtherBusy() { return gBusy[0] || gBusy[1] || gBusy[2]; }
 
-void ReserveOther(bool advanced) { gBusy[advanced ? 0 : 1] = true; }
+void ReserveOther(int family) { gBusy[family] = true; }
 
 void SetFamily(bool advanced, bool cel) { gAdvanced = advanced; gCel = cel; }
 void SetPass(Pass p) { gPass = p; }

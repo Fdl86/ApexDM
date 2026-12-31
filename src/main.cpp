@@ -20,6 +20,7 @@
 #include "renderer.h"
 #include "screen_blood.h"
 #include "hitch.h"
+#include "blackbox.h"
 #include "update.h"
 #include "vehicles.h"
 
@@ -642,9 +643,9 @@ int main(int argc, char** argv) {
         if (bootThread.joinable()) bootThread.join();
         booted = true;
         if (behind && !devRun && !leaving) { // The shaders of the other quality, so that changing it in the options is immediate
-            const bool spare = !renderer.UsesFineShaders(settings);
-            gfx::ReserveOther(spare);
-            spareThread = std::thread([spare, &spareDone]() { bg::Enter(); bg::TakeContext(1); gfx::PrepareOther(spare); gfx::DropScratch(); bg::LeaveContext(); spareDone = true; });
+            const int mine = renderer.ShaderFamily(settings);
+            for (int f = 0; f < gfx::kFamilies; ++f) if (f != mine) gfx::ReserveOther(f);
+            spareThread = std::thread([mine, &spareDone]() { bg::Enter(); bg::TakeContext(1); for (int f = 0; f < gfx::kFamilies; ++f) if (f != mine) gfx::PrepareOther(f); gfx::DropScratch(); bg::LeaveContext(); spareDone = true; });
             const int bootMs = static_cast<int>((GetTime() - bootFrom) * 1000.0);
             if (prepared && preparedMs == 0) NotePrepared(persistence.GetSavesDir(), card, std::max(1, bootMs));
             else if (prepared && bootMs > 1500 + 3 * preparedMs) { ForgetPrepared(persistence.GetSavesDir()); hitch.Note("Effets oublies par le pilote : prepares a part au prochain lancement"); }
@@ -852,7 +853,10 @@ int main(int argc, char** argv) {
         job.running = false;
         job.ready   = job.next.IsGpuReady() && !bg::Cancelled();
         if (!job.ready) dropCityJob();
-        else hitch.Note(TextFormat("Ville %s prete : %.0f ms", DmCityLabel(job.city), (GetTime() - job.t0) * 1000.0));
+        else {
+            hitch.Note(TextFormat("Ville %s prete : %.0f ms", DmCityLabel(job.city), (GetTime() - job.t0) * 1000.0));
+            blackbox::Event(TextFormat("Ville %s prete : %.0f ms", DmCityLabel(job.city), (GetTime() - job.t0) * 1000.0));
+        }
         if (job.ready) TraceLog(LOG_INFO, "[LOAD] ville %s : %.0f ms, plus longue pause %.1f ms", DmCityLabel(job.city), (GetTime() - job.t0) * 1000.0, bg::LongestJob(true) * 1000.0);
     };
     auto takeCity = [&]() { // The match must start again right after
@@ -900,6 +904,7 @@ int main(int argc, char** argv) {
     float  menuVeil    = 0.0f;
     size_t dressed     = 0;
 
+    int matchNo = 0; // For the journal
     auto startMatch = [&](bool background) { // The city must be there
         dmSettings = settings;
         dmSettings.dmMatchSeed = devRun ? 0u : static_cast<uint32_t>(GetRandomValue(1, 0x7FFFFFF)); // New rivals every match
@@ -907,6 +912,7 @@ int main(int argc, char** argv) {
         ensureCityBuilt(dmSettings);
         dmSettings.dmCity = city.GetCity(); dmSettings.dmCitySeed = city.GetSeed();
         dm.SetupMatch(city, dmSettings, background);
+        if (!background) blackbox::Event(TextFormat("Partie n. %d, solo, %s, plan %u", ++matchNo, DmCityLabel(dmSettings.dmCity), dmSettings.dmCitySeed));
         if (!background && !devRun) dm.BeginCountdown();
         if (background && !devRun) { behindMenus = Behind::Dressing; menuVeil = 1.0f; dressed = 0; }
         else                       { behindMenus = Behind::Shown;    menuVeil = 0.0f; buildCars(); }
@@ -949,6 +955,7 @@ int main(int argc, char** argv) {
         spectate = false;
         dm.SetupMultiplayerMatch(city, dmSettings, localSlot, net.GetPlayers(), net.IsHost());
         dm.BeginCountdown();
+        blackbox::Event(TextFormat("Partie n. %d, en ligne (%s, %d joueurs), %s, plan %u", ++matchNo, net.IsHost() ? "hote" : "invite", static_cast<int>(net.GetPlayers().size()), DmCityLabel(dmSettings.dmCity), dmSettings.dmCitySeed));
         const auto& lobby = net.GetPlayers();
         for (int i = 0; i < 8; ++i) humanSlot[i] = (i < static_cast<int>(lobby.size()) && lobby[i].connected);
         behindMenus = Behind::Shown; menuVeil = 0.0f;
@@ -1183,7 +1190,7 @@ int main(int argc, char** argv) {
         draw(settings, camMode, true, 90);   // Some paths only open after a while: water forgotten, shadows kept
         for (int c = 0; c < kCameraModeCount; ++c) draw(settings, static_cast<game::CameraMode>(c), false, 6);
         understudy::SetReady(1);
-        for (bool fine : { true, false }) if (!(called = called || understudy::Called(p))) gfx::PrepareOther(fine); // Materials that no picture above has shown
+        for (int f = 0; f < gfx::kFamilies; ++f) if (!(called = called || understudy::Called(p))) gfx::PrepareOther(f); // Materials that no picture above has shown
         for (int level = kGraphicsLevelCount - 1; level >= 0 && !called; --level) { // Levels and options the player may choose later on
             Settings s = settings;
             ApplyGraphicsLevel(s, level);
@@ -1307,6 +1314,7 @@ int main(int argc, char** argv) {
         auto stopped = [&]() { stop = stop || WindowShouldClose() || IsKeyPressed(KEY_ESCAPE) || IsGamepadButtonPressed(0, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT); return stop; };
         auto quiet = [&]() { ClearWindowState(FLAG_VSYNC_HINT); SetTargetFPS(0); };
         auto waitScreen = [&](const std::string& detail, float part) {
+            blackbox::Step("mesure des FPS, attente");
             BeginDrawing();
             ClearBackground(Color{ 8, 10, 20, 255 });
             ui.DrawUpdateScreen("MESURE DES FPS", detail + "   (Echap : arreter)", std::min(1.0f, (done + part) / total));
@@ -1323,6 +1331,8 @@ int main(int argc, char** argv) {
                 dm.BeginSmoothView(accumulator / kPhysics.fixedDt);
                 renderer.UpdateDeathmatchCamera(dt, dm, city, vehicles, camMode, false, false);
             }
+            blackbox::Frame();
+            blackbox::Step("mesure des FPS");
             BeginDrawing();
             if (timed) meter.BeginFrame();
             ClearBackground(BLACK);
@@ -1427,6 +1437,7 @@ int main(int argc, char** argv) {
         const double shownAt = GetTime();
         while (!report.rows.empty() && !WindowShouldClose() && !opt.benchmark) {
             if (GetTime() - shownAt > 0.5 && (GetKeyPressed() != 0 || IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || IsGamepadButtonPressed(0, GAMEPAD_BUTTON_RIGHT_FACE_DOWN))) break;
+            blackbox::Step("resultat de la mesure");
             BeginDrawing();
             ClearBackground(Color{ 8, 10, 20, 255 });
             ui.DrawBenchmark(report, path);
@@ -1451,8 +1462,41 @@ int main(int argc, char** argv) {
         if (waiting) hitch.Open(persistence.GetSavesDir(), "/freezes_menu.txt"); else hitch.Open(persistence.GetSavesDir());
         hitch.Note(std::string("Images lentes de cette partie. Carte : ") + gfx::CardName() + (bg::SharesCard() ? "" : "  (sans second acces)"));
     }
+    // What was going on, written while playing: the only trace left when the driver stops answering
+    static const char* kBoxTest = std::getenv("APEX_BOX"); // Tests: "on", "hang" = eight seconds of silence, "crash"
+    bool boxAsked = false;
+    int  boxTest  = 0;
+    auto tellBox  = [&](bool inMatch) {
+        if (!blackbox::IsOpen()) return;
+        static const char* kScreens[] = { "menu", "preparation du combat", "garage", "multijoueur", "liste des salons", "salon", "combat", "pause", "resultats" };
+        blackbox::Facts f;
+        const DmCar& me = dm.GetPlayer();
+        f.screen = kScreens[static_cast<int>(appState)];
+        f.city = city.GetCity(); f.seed = city.GetSeed();
+        f.match = inMatch; f.online = dm.IsMultiplayer(); f.host = f.online && net.IsHost();
+        f.match_no = matchNo; f.players = f.online ? static_cast<int>(net.GetPlayers().size()) : 1;
+        f.clock = dm.GetMatchTime(); f.speed = std::fabs(me.forwardSpeed) * 3.6f; f.pos = me.pos; f.weapon = DmWeaponLabel(me.secondaryWeapon);
+        f.cars = static_cast<int>(dm.GetCars().size());
+        for (const DmCar& c : dm.GetCars()) { f.carsAlive += c.alive; f.potatoes += c.potatoTimer > 0.0f; f.ghosts += c.ghostTimer > 0.0f; }
+        for (const DmProjectile& p : dm.GetProjectiles()) if (p.active) ++(p.shell >= 0 ? f.shells : p.kind == DmWeaponKind::HomingMissiles ? f.missiles : f.rockets);
+        for (const DmStrikeZone& z : dm.GetStrike()) f.strikes += !z.done;
+        for (const CityBuilding& b : city.GetBuildings()) f.falling += b.state == CityBuildingState::Collapsing;
+        f.mines = static_cast<int>(dm.GetMines().size()); f.vortices = static_cast<int>(dm.GetVortices().size());
+        f.tracers = static_cast<int>(dm.GetTracers().size()); f.shockwaves = static_cast<int>(dm.GetShockwaves().size());
+        f.particles = static_cast<int>(dm.GetParticles().size()); f.debris = static_cast<int>(dm.GetDebris().size());
+        f.bits = static_cast<int>(dm.GetBits().size()); f.wrecks = static_cast<int>(dm.GetWrecks().size());
+        blackbox::Tell(f);
+        blackbox::TellSettings(trial.On() ? trial.tried : settings, devRun || settings.fpsTarget == 0 || trial.On() ? 100 : autoScale.Percent());
+    };
     while (!WindowShouldClose() && !shouldQuit) {
         hitch.Begin();
+        if (!boxAsked && !waiting && (!devRun || kBoxTest)) { boxAsked = true; blackbox::Open(persistence.GetSavesDir(), gfx::CardName()); }
+        blackbox::Frame();
+        blackbox::Step("commandes");
+        if (kBoxTest && ++boxTest == 200) {
+            if (std::strcmp(kBoxTest, "hang") == 0)  std::this_thread::sleep_for(std::chrono::seconds(8));
+            if (std::strcmp(kBoxTest, "crash") == 0) { volatile int* nowhere = nullptr; *nowhere = 1; }
+        }
         if (!devRun && ++liveFrames == 180) Updater::Cleanup(); // This version runs: the previous one is no longer needed
         if (updateNotice && updater.GetState() != UpdateState::Checking) { // The answer came too late
             updateNotice = false;
@@ -1517,6 +1561,7 @@ int main(int argc, char** argv) {
         ui.UpdateMusicToast(frameDt);
         hitch.Mark("entrees");
         if (!devRun) {
+            blackbox::Step("preparation de la ville");
             followCity(frameDt);        hitch.Mark(job.running || !booted ? bg::progress.step.load() : "ville");
             updateBehindMenus(frameDt); hitch.Mark("decor");
             serveAsked();               hitch.Mark("partie");
@@ -1529,6 +1574,7 @@ int main(int argc, char** argv) {
 
         // Multiplayer session: Epic tick, UDP / P2P packets and lobby events
         if (kMultiplayerEnabled && !devRun) {
+            blackbox::Step("reseau");
             net.Update(frameDt);
             std::string reason;
             if (net.ConsumeDisconnectedEvent(reason)) { if (asked == Asked::Online) asked = Asked::Nothing; goToMenu(AppState::MultiplayerMenu); }
@@ -1542,6 +1588,7 @@ int main(int argc, char** argv) {
         }
 
         hitch.Mark("reseau");
+        blackbox::Step("menus");
         bool clickSfx = false;
         bool frozen   = false; // Solo pause
         ControlInput carCtrl{};
@@ -1855,6 +1902,7 @@ int main(int argc, char** argv) {
                 static bool staged = false;
                 if (!staged && shotClock > 0.9f) { staged = true; dm.StageForTest(opt.demo, city); }
             }
+            blackbox::Step("simulation");
             stepMatch(frameDt, carCtrl);
             if (opt.demo == 19 && devRun && shotClock > 0.9f) dm.StageForTest(19, city); // Kept up by hand
         }
@@ -2013,11 +2061,14 @@ int main(int argc, char** argv) {
         renderer.SetGrey(background || !worldShown ? 0.0f : HudAndMenus::GreyAmount(dm));
         if (!frozen) blood.Update(frameDt, dm, settings.showBlood && inMatch);
         hitch.Mark("camera");
+        blackbox::Step("son et voix");
         if (kMultiplayerEnabled && !devRun) updateVoice(frameDt, ctrl, inMatch && !spectate && dm.IsMultiplayer());
         audio.UpdateDeathmatch(dm, renderer.GetCamera(), settings, musicContext(), frameDt, inMatch, appState == AppState::Paused, net.Voice().KillPartner() >= 0);
         hitch.Mark("son");
 
         // --- Draw
+        tellBox(inMatch);
+        blackbox::Step("debut du dessin");
         BeginDrawing();
         if (IsWindowMinimized() || GetScreenWidth() <= 0 || GetScreenHeight() <= 0) {
             EndDrawing();
@@ -2031,6 +2082,7 @@ int main(int argc, char** argv) {
         if (worldShown) { if (!noWorld) renderer.DrawDeathmatchWorld(dm, city, vehicles, trial.On() ? trial.tried : settings, camMode, background); }
         else if (!loadingScreen && behindMenus == Behind::None) ui.DrawCityBackdrop(static_cast<int>(settings.dmCity), booted ? 0.35f + 0.65f * cityDone : 0.35f * cityDone);
         hitch.Mark("monde");
+        blackbox::Draw("interface");
         if (!loadingScreen && background && menuVeil > 0.0f) DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(BLACK, menuVeil));
         if (loadingScreen) {
             // While the game itself is starting, the shaders come first and the city after
@@ -2092,7 +2144,10 @@ int main(int argc, char** argv) {
             }
         }
         hitch.Mark("interface");
+        rlDrawRenderBatchActive(); // EndDrawing would do it: the interface is counted apart from the wait for the screen
+        blackbox::Draw("affichage a l'ecran");
         EndDrawing();
+        blackbox::Step("fin de l'image");
         if (revealIn > 0 && --revealIn == 0) { // Its picture is ready: over the first game, which then closes
             ClearWindowState(FLAG_WINDOW_HIDDEN);
 
@@ -2119,6 +2174,8 @@ int main(int argc, char** argv) {
     }
 
     if (handed) SetWindowState(FLAG_WINDOW_HIDDEN);
+    blackbox::Step("fermeture du jeu");
+    blackbox::Close(); // The player has left: what follows may take a while
     if (!devRun || !second) { net.Shutdown(); audio.Shutdown(); }
     if (!booted || job.running) SetWindowState(FLAG_WINDOW_HIDDEN); // Already closed for the player
     bg::Cancel(true);

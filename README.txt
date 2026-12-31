@@ -163,6 +163,8 @@ TRACES SUR LE PC
 ------------------------------------------------------------------------
 Ce projet ne modifie ni le PATH, ni le registre, ni %APPDATA%. Tout vit dans
 ce dossier : réglages et sauvegardes sont dans dist\saves\.
+Si le jeu ou le pilote graphique se bloque, un journal reste dans ce dossier :
+blocage_DATE.txt, créé au lancement suivant. Il n'est envoyé à personne.
 Restent gérés par Windows et le pilote, hors de notre contrôle : cache de
 shaders de la carte graphique, Prefetch, avis SmartScreen / Defender.
 En ligne, le SDK Epic garde un identifiant anonyme dans le profil Windows. Le

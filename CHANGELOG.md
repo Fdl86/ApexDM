@@ -2,6 +2,18 @@
 
 Une partie par version. GitHub affiche dans la release celle qui porte le numéro de `kGameVersion` (`src/config.h`).
 
+## 3.11.1
+
+**Journal de blocage**
+- Le jeu écrit maintenant, pendant la partie, ce qu'il est en train de faire : ville, étape du dessin, armes actives, mémoire. S'il ne répond plus, ou s'il s'arrête sur une erreur, ce journal reste sur le disque.
+- Au lancement suivant, il est gardé dans le dossier `saves`, sous le nom `blocage_DATE.txt` (les cinq derniers). C'est le fichier à transmettre si le jeu ou le pilote de la carte graphique plante. Il ne contient aucun nom de joueur et n'est jamais envoyé tout seul.
+
+**Cel-shading plus léger**
+- En qualité Réaliste, le cel-shading utilise enfin les mêmes effets allégés que le reste du jeu, pour la même image. Dans notre essai sur une RX 7800 XT : environ 33 % d'images par seconde en plus.
+
+**En ligne**
+- Compatible avec la 3.11.0.
+
 ## 3.11.0
 
 **Le Garage**

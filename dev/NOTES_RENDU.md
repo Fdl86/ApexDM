@@ -86,9 +86,11 @@ Aucun identifiant ni SDK Epic : `eos_config_local.h` est absent, le jeu en ligne
 ## Essai 5c : ce qui a change
 - Fils de travail avec leur propre acces a la carte (`loading.cpp`, 2 fenetres cachees partagees). `bg::OnGpu` : textures, tampons, programmes, sur le fil courant. `bg::OnMain` : VAO et FBO, non partages. `APEX_ONECONTEXT=1` coupe ce chemin (tout repasse par `Pump`).
 - Jamais d'attente minutee dans la boucle principale (`wait_for`, `sleep_for`) : granularite de 15,6 ms sous Windows.
-- `gfx::WarmShader` dessine une fois chaque programme sur le fil de travail ; `gfx::PrepareOther` prepare l'autre qualite apres le demarrage.
+- `gfx::WarmShader` dessine une fois chaque programme sur le fil de travail ; `gfx::PrepareOther` prepare les autres familles apres le demarrage.
 - Mesure du premier lancement etalee sur les images du menu (`startTrial`, `stepTrial`). Sauvegardes ecrites par un fil (`Persistence::Flush` pour attendre). Sons fabriques par un fil.
 - `hitch.h` : `saves/freezes.txt`, ecrit a la sortie normale, liste les images lentes et leur cause.
+- `blackbox.*` : `saves/journal_partie.txt`, ecrit par un fil pendant la partie, meme quand la boucle principale est bloquee. Nouvelle etape du dessin : `blackbox::Draw("nom")` a son debut (20 par image au plus), hors du retroviseur (`stage()`).
+- Trois familles de variantes (`gfx::FamilyOf`) : 0 = realiste, 1 = standard, 2 = realiste avec cel-shading. Comparer des FPS : les deux `game.exe` doivent porter le meme nom (dossiers separes), sinon le pilote AMD ne les traite pas pareil.
 - Pluie : impacts au sol ancres au monde (carre de 44 m qui se replie), plus autour de la camera.
 - Facades lointaines : `floor(fragColor.rg * 255.0 + 0.5)`. Sans le `+ 0.5`, le style changeait d'un pixel et d'une image a l'autre.
 - Rebords des tunnels : bloc dans `BuildRoadMeshes`, geometrie seulement, collisions inchangees.

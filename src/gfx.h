@@ -73,11 +73,14 @@ void SetLit(int loc, const void* value, int type, int count = 1); // Kept, then 
 void GetLit(int loc, void* value, int bytes);
 void SetLitMatrix(int loc, const Matrix& m);
 void FlushBase();                       // Before raylib draws by itself with the main shader
-void PrepareLit(bool advanced, bool photos); // Compiles the shaders of the materials ahead
+// Family of shaders: 0 = realistic, 1 = standard, 2 = realistic with cel-shading
+constexpr int kFamilies = 3;
+inline int FamilyOf(bool advanced, bool cel) { return !advanced ? 1 : cel ? 2 : 0; }
+void PrepareLit(int family, bool photos); // Compiles the shaders of the materials ahead
 void FinishLit();
 bool OtherBusy();                                    // PrepareOther is not finished
-void ReserveOther(bool advanced);                    // Main thread, before PrepareOther starts: the general shader is used meanwhile
-void PrepareOther(bool advanced);                    // Worker with its own access: the shaders of the other quality, ahead of a change in the options
+void ReserveOther(int family);                       // Main thread, before PrepareOther starts: the general shader is used meanwhile
+void PrepareOther(int family);                       // Worker with its own access: the shaders of another family, ahead of a change in the options
 void SetBinder(std::function<void()> bind);          // Puts the textures of the materials in their places
 void WarmShader(unsigned int program, bool shadow = false);               // Worker with its own access: first use of a shader, out of sight
 std::string CardName();

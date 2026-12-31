@@ -8,7 +8,7 @@
 namespace game {
 
 inline constexpr const char* kGameTitle   = "APEX DEATHMATCH";
-inline constexpr const char* kGameVersion = "3.11.0"; // First three numbers: GitHub adds the fourth one
+inline constexpr const char* kGameVersion = "3.11.1"; // First three numbers: GitHub adds the fourth one
 
 // Online and LAN play are kept in the code but stay unreachable from the menu until new Epic identifiers are supplied
 inline constexpr bool kMultiplayerEnabled = true;
